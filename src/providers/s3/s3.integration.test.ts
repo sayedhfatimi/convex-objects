@@ -79,7 +79,14 @@ const signedHeaders = (url: string) =>
   new URL(url).searchParams.get("X-Amz-SignedHeaders") ?? "";
 
 if (targets.length === 0) {
-  test.skip("S3 integration (set S3_TEST_TARGETS to run)", () => {});
+  // CI sets REQUIRE_S3_TARGETS=1: there a missing target fails the run.
+  if (process.env.REQUIRE_S3_TARGETS === "1") {
+    test("S3 integration needs S3_TEST_TARGETS", () => {
+      expect.fail("REQUIRE_S3_TARGETS=1, but S3_TEST_TARGETS is not set");
+    });
+  } else {
+    test.skip("S3 integration (set S3_TEST_TARGETS to run)", () => {});
+  }
 }
 
 describe.each(targets)("S3 adapter on $name", (t) => {
