@@ -6,7 +6,11 @@ import type { AdapterContext } from "../types.js";
 import { createS3Adapter } from "./index.js";
 import { resolveTarget } from "./target.js";
 
-/** `S3_TEST_TARGETS`: `[{ name, preset, endpoint, accessKeyId, secretAccessKey, bucket }]` (scripts/s3-up.sh prints it). */
+/**
+ * `S3_TEST_TARGETS`: `[{ name, preset, endpoint, accessKeyId, secretAccessKey,
+ * bucket, region?, cors? }]` (scripts/s3-up.sh prints it for MinIO and MaxIO;
+ * docs/verified-live.md shows one for real buckets).
+ */
 type TestTarget = {
   name: string;
   preset: Exclude<ProviderName, "convex">;
@@ -14,6 +18,10 @@ type TestTarget = {
   accessKeyId: string;
   secretAccessKey: string;
   bucket: string;
+  /** The bucket's region, where the provider signs with one (AWS S3, B2). */
+  region?: string;
+  /** The bucket has CORS rules (the example page's, say); default none. */
+  cors?: boolean;
 };
 
 const targets: TestTarget[] = JSON.parse(process.env.S3_TEST_TARGETS ?? "[]");
@@ -26,6 +34,7 @@ function setup(t: TestTarget) {
     provider: t.preset,
     endpoint: t.endpoint,
     bucket: t.bucket,
+    ...(t.region === undefined ? {} : { region: t.region }),
     keyPrefix: "",
     linkTtl: 3600,
     uploadTtl: 900,
@@ -452,9 +461,23 @@ describe.each(targets)("S3 adapter on $name", (t) => {
     expect((await adapter.head(ctx, doneKey))?.etag).toMatch(/-1"?$/);
   });
 
-  test("getCors returns null on a bucket without CORS", async () => {
-    expect(await adapter.getCors(ctx)).toBeNull();
-  });
+  test.skipIf(!caps.corsReadable)(
+    "getCors reads the bucket's rules: null without CORS",
+    async () => {
+      const rules = await adapter.getCors(ctx).catch((e: unknown) => e);
+      // R2 lets only an admin token read CORS rules, not the bucket-scoped
+      // object token the docs prescribe.
+      if (t.preset === "r2" && rules instanceof Error) {
+        expect(rules.message).toMatch(/AccessDenied/);
+        return;
+      }
+      if (t.cors) {
+        expect((rules as unknown[] | null)?.length).toBeGreaterThan(0);
+      } else {
+        expect(rules).toBeNull();
+      }
+    },
+  );
 
   test("a wrong secret fails with PROVIDER and the secret scrubbed", async () => {
     const bad: AdapterContext = {
@@ -501,7 +524,7 @@ describe.each(targets)("S3 adapter on $name", (t) => {
     const by = (r: Awaited<ReturnType<typeof named>>, n: string) =>
       r.checks.find((c) => c.name === n);
 
-    test("a bucket without CORS: everything works, cors reports no rules, the probe is gone", async () => {
+    test("a healthy bucket: everything works, cors reports what it can read, the probe is gone", async () => {
       const report = await named(store, openWith());
       for (const n of ["credentials", "bucket", "write", "read", "delete"]) {
         expect(by(report, n), JSON.stringify(report)).toMatchObject({
@@ -510,14 +533,24 @@ describe.each(targets)("S3 adapter on $name", (t) => {
       }
       expect(by(report, "clock")?.ok, JSON.stringify(report)).toBe(true);
       const cors = by(report, "cors");
-      if (caps.corsReadable) {
-        expect(cors).toMatchObject({ ok: false });
-        expect(cors?.detail).toMatch(/no CORS rules/);
-      } else {
+      if (!caps.corsReadable) {
         expect(cors).toMatchObject({ ok: true });
         expect(cors?.detail).toMatch(
           /not readable through this provider's API/,
         );
+      } else if (
+        t.preset === "r2" &&
+        /^not readable with this key/.test(cors?.detail ?? "")
+      ) {
+        // R2's object token can't read CORS: the dashboard's to show.
+        expect(cors).toMatchObject({ ok: true });
+      } else if (t.cors) {
+        expect(cors?.detail, JSON.stringify(report)).not.toMatch(
+          /no CORS rules/,
+        );
+      } else {
+        expect(cors).toMatchObject({ ok: false });
+        expect(cors?.detail).toMatch(/no CORS rules/);
       }
       const left = await adapter.list(ctx, ".convex-objects-check/", {
         limit: 10,
