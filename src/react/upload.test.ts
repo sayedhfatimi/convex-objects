@@ -326,6 +326,41 @@ describe("useUpload", () => {
     }
   });
 
+  it("a superseded upload does not overwrite the current upload's state", async () => {
+    FakeXhr.hold = true;
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    try {
+      const create = async () => ({ id: "o", target: putTarget });
+      const complete = vi.fn(async () => null);
+      const { result } = renderHook(() => useUpload({ create, complete }));
+      let first!: Promise<string>;
+      let second!: Promise<string>;
+      act(() => {
+        first = result.current.upload(file);
+        first.catch(() => {});
+      });
+      await vi.waitFor(() => expect(FakeXhr.all).toHaveLength(1));
+      act(() => {
+        second = result.current.upload(file);
+      });
+      await vi.waitFor(() => expect(FakeXhr.all).toHaveLength(2));
+      await act(async () => {
+        await expect(first).rejects.toMatchObject({ name: "AbortError" });
+      });
+      expect(result.current.state).toBe("uploading");
+      expect(result.current.error).toBeUndefined();
+      await act(async () => {
+        FakeXhr.all[1].finish();
+        await second;
+      });
+      expect(result.current.state).toBe("done");
+      expect(result.current.error).toBeUndefined();
+      expect(result.current.progress).toBe(100);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("a failing create ends in state error", async () => {
     const create = vi.fn(async () => {
       throw new Error("QUOTA_EXCEEDED");
