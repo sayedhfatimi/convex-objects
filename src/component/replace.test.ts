@@ -55,6 +55,14 @@ describe("replace with a component key", () => {
     expect(link).toContain(`fake://get/u/${id}?`);
 
     await upload(next, "new bytes", "image/webp");
+    // Landed but unverified: links, reads and HEADs still reach the old key.
+    expect(await t.run((ctx) => objects.downloadUrl(ctx, id))).toBe(link);
+    expect((await t.action((ctx) => objects.read(ctx, id)))?.url).toContain(
+      `fake://get/u/${id}?`,
+    );
+    expect(await t.action((ctx) => objects.head(ctx, id))).toMatchObject({
+      size: 3,
+    });
     await t.run((ctx) => objects.completeUpload(ctx, { id }));
     await settle();
 
