@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 — 2026-12-09
+
+### Fixed
+
+- The package no longer ships the compiled type tests (`dist/client/hooks.test-d.*`), which nothing imported.
+
 ## 0.1.0 — 2026-12-09
 
 The first release: an object storage component for Convex, over S3-compatible providers and Convex's own file storage.
