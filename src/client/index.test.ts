@@ -163,7 +163,7 @@ describe("config", () => {
     expect(await hash(a)).not.toBe(await hash(c));
   });
 
-  test("a config row is written only for a new hash, and the newest is current", async () => {
+  test("a config row is written only for a new hash; a known one is touched to be the newest", async () => {
     registerAdapter("s3", createFakeAdapter());
     const t = convexTest(appSchema, appModules);
     const component = register(t, "objects");

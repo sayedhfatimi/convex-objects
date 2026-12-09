@@ -31,7 +31,7 @@ export const objects = new Objects(components.objects, {
 });
 ```
 
-Create **one `Objects` instance per mount of the component** and import it everywhere. Each call records the configuration it was made with (the stores and the function handles, never a credential) under a hash, and each object row keeps the hash it was created under, so background work on that row uses that row's own settings. Two instances with different options on one mount therefore don't corrupt rows, but each call from one makes its configuration the newest again, so they churn the component's configuration table, and background work that isn't tied to one row reads whichever was written last. If you really need two sets of stores, mount the component twice (`app.use(objects, { name: "media" })`) and give each mount its own client.
+Create **one `Objects` instance per mount of the component** and import it everywhere. Each call records the configuration it was made with (the stores and the function handles, never a credential) under a hash, and each object row keeps the hash it was created under, so background work on that row uses that row's own settings. Two instances with different options on one mount therefore don't corrupt rows (a job, too, keeps the hash it was started under), but each call from one makes its configuration the newest again, so they churn the component's configuration table with a write on every switch. If you really need two sets of stores, mount the component twice (`app.use(objects, { name: "media" })`) and give each mount its own client.
 
 ## Stores
 
