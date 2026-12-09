@@ -40,9 +40,10 @@ export function FileLink({ id }: { id: string }) {
 
 Without `at`, a link signed in a query is valid for `ttl` from when the query last ran, not from when the page reads it.
 
-`at` picks the bucket, but it can't move a link's validity: the component clamps it to within five minutes of its own clock. Two consequences:
+`at` picks the bucket, and the component clamps it to within five minutes of its own clock, so it can shift a link's validity by at most five minutes either way. Three consequences:
 
-- A client whose clock is more than five minutes off gets its `at` corrected, so its link's window can start up to five minutes earlier or later than the client expects: up to five minutes less, or more, than `ttl` from the client's point of view.
+- A link signed for an `at` five minutes ahead stays valid up to `ttl` plus ten minutes from the server's clock (its bucket starts up to five minutes ahead, and the link lasts `ttl` plus five minutes from there), never longer.
+- A client whose clock is more than five minutes off gets its `at` corrected to that bound, so its link's window can start up to five minutes earlier or later than the client expects: up to five minutes less, or more, than `ttl` from the client's point of view.
 - Every link is signed for `ttl` plus the five-minute bucket, capped at the provider's longest lifetime. When `ttl` is within five minutes of that limit (`ttl > maxLinkTtl − 300` seconds), the cap wins, and the link may be valid up to five minutes less than `ttl`.
 
 Links signed in a mutation or an action take the same options; outside a subscription there is nothing to tick.
