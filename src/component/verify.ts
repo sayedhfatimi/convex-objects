@@ -1,5 +1,4 @@
-import { vOnCompleteArgs } from "@convex-dev/workpool";
-import { createFunctionHandle } from "convex/server";
+import { vOnCompleteArgs, Workpool } from "@convex-dev/workpool";
 import { v } from "convex/values";
 import { adapterKindOf } from "../providers/presets.js";
 import { adapterFor } from "../providers/registry.js";
@@ -13,7 +12,6 @@ import {
   type ObjectId,
   ObjectsError,
   type ObjectsErrorData,
-  type RuntimeConfig,
   type S3Credentials,
   type StoreConfig,
 } from "../shared/types.js";
@@ -27,53 +25,49 @@ import {
   internalQuery,
   type MutationCtx,
 } from "./_generated/server.js";
-import { current, type NamedStore, storeOf } from "./config.js";
+import { configForRow } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { enqueueUploaded } from "./hooks.js";
 import { adjust, reserve } from "./usage.js";
 
 /** 1 s, 2 s, 4 s, 8 s between attempts: a provider hiccup, not an outage. */
 const RETRY = { maxAttempts: 5, initialBackoffMs: 1000, base: 2 };
-const MAX_PARALLELISM = 10;
+
+const verifyPool = new Workpool(components.verify, { maxParallelism: 10 });
 
 export type CompletedParts = { partNumber: number; etag: string }[];
 
 /**
- * Queues one `verify.run` per upload on the `verify` pool, in one call. Each
- * job carries its own id as `onComplete` context, so a run that ends failed
- * or canceled after its retries fails its row (`finished`). Workpool's
- * `enqueueActionBatch` shares one context across a batch, so this builds the
- * batch itself through the pool's own `enqueueBatch`, with the settings the
- * `Workpool` class would pass.
+ * Queues one `verify.run` per upload on the `verify` pool, in one call, and
+ * records each job's id on its row (`verifyWorkId`): Workpool shares one
+ * `onComplete` context across a batch, so `finished` finds the row by its
+ * job id instead.
  */
 export async function enqueueVerify(
   ctx: MutationCtx,
   jobs: { id: Id<"objects">; parts?: CompletedParts }[],
 ): Promise<void> {
   if (jobs.length === 0) return;
-  const fnHandle = await createFunctionHandle(internal.verify.run);
-  const onComplete = await createFunctionHandle(internal.verify.finished);
-  const runAt = Date.now();
-  await ctx.runMutation(components.verify.lib.enqueueBatch, {
-    config: { maxParallelism: MAX_PARALLELISM },
-    items: jobs.map((fnArgs) => ({
-      fnHandle,
-      fnName: "verify:run",
-      fnType: "action" as const,
-      fnArgs,
-      runAt,
-      retryBehavior: RETRY,
-      onComplete: { fnHandle: onComplete, context: { id: fnArgs.id } },
-    })),
-  });
+  const workIds = await verifyPool.enqueueActionBatch(
+    ctx,
+    internal.verify.run,
+    jobs,
+    { retry: RETRY, onComplete: internal.verify.finished },
+  );
+  for (const [i, job] of jobs.entries()) {
+    await ctx.db.patch(job.id, { verifyWorkId: workIds[i] });
+  }
 }
 
-/** The store a row names in the current config, or `null` when it is gone from it. */
-function storeIn(config: RuntimeConfig, name: string): NamedStore | null {
-  return config.stores[name] ? storeOf(config, name) : null;
-}
+/** Appended to a failure when the row's config is gone, so nothing could be cleaned up. */
+const NOT_CLEANED_UP =
+  "the config it was created under is missing, so its bytes were not cleaned up";
 
-/** What a verification run needs of a pending row; `null` once it is no longer pending. */
+/**
+ * What a verification run needs of a pending row, with its store's config
+ * from the config the row was created under (`null` if that config is
+ * missing); `null` once the row is no longer pending.
+ */
 export const load = internalQuery({
   args: { id: v.id("objects") },
   returns: v.union(
@@ -85,13 +79,13 @@ export const load = internalQuery({
       contentType: v.optional(v.string()),
       uploadId: v.optional(v.string()),
       storeConfig: v.union(v.null(), vStoreConfig),
-      credentialsHandle: v.string(),
+      credentialsHandle: v.optional(v.string()),
     }),
   ),
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
     if (row === null || row.status !== "pending") return null;
-    const config = await current(ctx);
+    const found = await configForRow(ctx, row);
     const { key, tenant, contentType, uploadId } = row;
     return {
       store: row.store,
@@ -99,8 +93,10 @@ export const load = internalQuery({
       ...(tenant === undefined ? {} : { tenant }),
       ...(contentType === undefined ? {} : { contentType }),
       ...(uploadId === undefined ? {} : { uploadId }),
-      storeConfig: config.stores[row.store] ?? null,
-      credentialsHandle: config.credentialsHandle,
+      storeConfig: found?.store.config ?? null,
+      ...(found === null
+        ? {}
+        : { credentialsHandle: found.config.credentialsHandle }),
     };
   },
 });
@@ -153,11 +149,12 @@ export const run = internalAction({
   handler: async (ctx, { id, parts }) => {
     const job = await ctx.runQuery(internal.verify.load, { id });
     if (job === null) return null;
-    const { store: name, storeConfig, key } = job;
-    if (storeConfig === null) {
+    const { store: name, storeConfig, key, credentialsHandle } = job;
+    if (storeConfig === null || credentialsHandle === undefined) {
       await ctx.runMutation(internal.verify.reject, {
         id,
-        reason: `store "${name}" is not in the current config, so the upload can't be verified`,
+        reason: "the upload can't be verified",
+        uploadOpen: true,
       });
       return null;
     }
@@ -171,9 +168,13 @@ export const run = internalAction({
     const adapter = adapterFor(storeConfig);
     let secrets: string[] = [];
     try {
-      const actx = await adapterContext(ctx, { ...job, storeConfig }, (c) => {
-        secrets = secretsOf(c);
-      });
+      const actx = await adapterContext(
+        ctx,
+        { ...job, storeConfig, credentialsHandle },
+        (c) => {
+          secrets = secretsOf(c);
+        },
+      );
       if (job.uploadId !== undefined) {
         const refused = await join(
           adapter,
@@ -296,10 +297,10 @@ export const joined = internalMutation({
  * The upload passed the provider checks: the row becomes `ready` with the
  * real size and etag, usage moves from the declared size to the real one,
  * expiry is scheduled (its own `expiresAt`, else the store's `expireAfter`
- * from now), and the app's `onUploaded` is queued. Returns why it can't be
- * accepted instead (a real size past the quota, a store gone from the
- * config), for the run to delete the bytes and reject it; `null` when the
- * row is settled, or no longer pending (left alone).
+ * from now), and the app's `onUploaded` is queued, all per the config the
+ * row was created under. Returns why it can't be accepted instead (a real
+ * size past the quota), for the run to delete the bytes and reject it;
+ * `null` when the row is settled, or no longer pending (left alone).
  */
 export const accept = internalMutation({
   args: { id: v.id("objects"), size: v.number(), etag: v.string() },
@@ -309,18 +310,16 @@ export const accept = internalMutation({
     if (row === null || row.status !== "pending" || row.key === undefined) {
       return null;
     }
-    const config = await current(ctx);
-    const store = storeIn(config, row.store);
-    if (store === null) {
-      return `store "${row.store}" is not in the current config`;
-    }
-    // The quota is re-checked against the real size: a declared size is
-    // only the uploader's word.
+    const found = await configForRow(ctx, row);
+    if (found === null) return "the upload can't be accepted";
+    const { config, store } = found;
+    // The quota's bytes are re-checked against the real size: a declared
+    // size is only the uploader's word. The count was settled at creation.
     const declared = row.declaredSize ?? 0;
     const delta = size - declared;
     if (delta > 0) {
       try {
-        await reserve(ctx, store, row.tenant, row.owner, delta, 0);
+        await reserve(ctx, store, row.tenant, row.owner, delta, 0, "bytes");
       } catch (e) {
         if (!(e instanceof ObjectsError) || e.data.code !== "QUOTA") throw e;
         return `${size} bytes stored, ${declared} declared: ${e.data.message}`;
@@ -360,22 +359,28 @@ export const accept = internalMutation({
   },
 });
 
-/** Marks a pending row `failed` with `reason` and releases its reservation (when its store is known). */
+/**
+ * Marks a pending row `failed` with `reason` and releases its reservation,
+ * per the config it was created under. `bytesGone` says its bytes were
+ * deleted or its multipart aborted, so `uploadId` is cleared; otherwise it
+ * stays for a later cleanup. With its config missing, nothing can be
+ * released or cleaned up, and the failure says so.
+ */
 async function fail(
   ctx: MutationCtx,
   row: Doc<"objects">,
-  store: NamedStore | null,
   reason: string,
-  keepUploadId = false,
+  bytesGone: boolean,
 ): Promise<void> {
+  const found = await configForRow(ctx, row);
   await ctx.db.patch(row._id, {
     status: "failed",
-    failure: reason,
+    failure: found === null ? `${reason}; ${NOT_CLEANED_UP}` : reason,
     pendingExpiresAt: undefined,
-    ...(keepUploadId ? {} : { uploadId: undefined }),
+    ...(bytesGone && found !== null ? { uploadId: undefined } : {}),
   });
-  if (store !== null) {
-    await adjust(ctx, store, row.tenant, row.owner, {
+  if (found !== null) {
+    await adjust(ctx, found.store, row.tenant, row.owner, {
       bytes: -(row.declaredSize ?? 0),
       count: -1,
     });
@@ -383,42 +388,47 @@ async function fail(
 }
 
 /**
- * The upload failed verification and its bytes are gone (deleted, or the
- * multipart aborted): the row is `failed` with the reason and its quota is
- * released.
+ * The upload failed: the row is `failed` with the reason and its quota is
+ * released. Its bytes are gone (deleted, or the multipart aborted) unless
+ * `uploadOpen` says the multipart upload could not be aborted.
  */
 export const reject = internalMutation({
-  args: { id: v.id("objects"), reason: v.string() },
+  args: {
+    id: v.id("objects"),
+    reason: v.string(),
+    uploadOpen: v.optional(v.boolean()),
+  },
   returns: v.null(),
-  handler: async (ctx, { id, reason }) => {
+  handler: async (ctx, { id, reason, uploadOpen }) => {
     const row = await ctx.db.get(id);
     if (row === null || row.status !== "pending") return null;
-    const store = storeIn(await current(ctx), row.store);
-    await fail(ctx, row, store, reason);
+    await fail(ctx, row, reason, uploadOpen !== true);
     return null;
   },
 });
 
 /**
- * The pool's verdict on a run. A run that ended `failed` (its retries used
- * up) or `canceled` without settling its row fails it with the scrubbed
- * reason. Its bytes may still be on the provider: an open multipart upload
- * keeps its `uploadId` on the row for cleanup.
+ * The pool's verdict on a run, matched to its row by `verifyWorkId`. A run
+ * that ended `failed` (its retries used up) or `canceled` without settling
+ * its row fails it with the scrubbed reason. Its bytes may still be on the
+ * provider: an open multipart upload keeps its `uploadId` for cleanup.
  */
 export const finished = internalMutation({
-  args: vOnCompleteArgs(v.object({ id: v.id("objects") })),
+  args: vOnCompleteArgs(),
   returns: v.null(),
-  handler: async (ctx, { context, result }) => {
+  handler: async (ctx, { workId, result }) => {
     if (result.kind === "success") return null;
-    const row = await ctx.db.get(context.id);
+    const row = await ctx.db
+      .query("objects")
+      .withIndex("by_verifyWorkId", (q) => q.eq("verifyWorkId", workId))
+      .unique();
     if (row === null || row.status !== "pending") return null;
     let reason = "verification was canceled";
     if (result.kind === "failed") {
       const data = result.errorData as Partial<ObjectsErrorData> | undefined;
       reason = `verification failed: ${typeof data?.message === "string" ? data.message : result.error}`;
     }
-    const store = storeIn(await current(ctx), row.store);
-    await fail(ctx, row, store, reason, true);
+    await fail(ctx, row, reason, false);
     return null;
   },
 });

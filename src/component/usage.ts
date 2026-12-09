@@ -57,9 +57,10 @@ async function write(
 
 /**
  * Counts `count` new objects of `bytes` in total against the store's quota,
- * pending uploads included, or throws `QUOTA` (and writes nothing). A store
- * without a quota is never touched, so busy writers don't contend on a
- * counter.
+ * pending uploads included, or throws `QUOTA` (and writes nothing). With
+ * `check: "bytes"` only the byte limits are checked (a verified upload's
+ * real size, its count already settled). A store without a quota is never
+ * touched, so busy writers don't contend on a counter.
  */
 export async function reserve(
   ctx: MutationCtx,
@@ -68,6 +69,7 @@ export async function reserve(
   owner: string,
   bytes: number,
   count = 1,
+  check: "all" | "bytes" = "all",
 ): Promise<void> {
   const scopes = scopesOf(store, owner);
   const updates = [];
@@ -78,7 +80,11 @@ export async function reserve(
       count: (row?.count ?? 0) + count,
     };
     const who = s.scope === "owner" ? "owner" : "tenant";
-    if (s.limits.count !== undefined && next.count > s.limits.count) {
+    if (
+      check === "all" &&
+      s.limits.count !== undefined &&
+      next.count > s.limits.count
+    ) {
       throw new ObjectsError(
         "QUOTA",
         `the ${who}'s quota of ${s.limits.count} objects in store "${store.name}" is used up`,
