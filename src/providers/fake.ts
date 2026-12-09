@@ -1,5 +1,6 @@
 import { type Capabilities, ObjectsError } from "../shared/types.js";
 import { FULL_CAPABILITIES } from "./presets.js";
+import { checkStoredHeaders } from "./s3/http.js";
 import type { ObjectAdapter, PutBody } from "./types.js";
 
 export type FakeObject = {
@@ -37,7 +38,12 @@ const fakeUrl = (
     .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
     .join("&")}`;
 
-/** An in-memory adapter for component tests. */
+/**
+ * An in-memory adapter for component tests. Its `capabilities` option drives
+ * what it refuses, as a real adapter would: `responseOverrides`,
+ * `expiringLinks` and `storedHeaders` (`Cache-Control`/`Content-Disposition`
+ * on presigned PUTs, writes, copies and multipart starts).
+ */
 export function createFakeAdapter(opts?: {
   capabilities?: Partial<Capabilities>;
 }): ObjectAdapter & {
@@ -113,6 +119,7 @@ export function createFakeAdapter(opts?: {
 
     async presignPut(_ctx, key, o) {
       guard("presignPut");
+      checkStoredHeaders(capabilities, o);
       const headers: Record<string, string> = {};
       if (o.contentType) headers["content-type"] = o.contentType;
       return {
@@ -175,6 +182,7 @@ export function createFakeAdapter(opts?: {
     },
     async put(_ctx, key, body, o) {
       guard("put");
+      checkStoredHeaders(capabilities, o);
       const bytes = await bytesOf(body);
       const meta: Partial<FakeObject> = {};
       if (o.contentType !== undefined) meta.contentType = o.contentType;
@@ -217,6 +225,7 @@ export function createFakeAdapter(opts?: {
     },
     async copy(_ctx, fromKey, toKey, o) {
       guard("copy");
+      checkStoredHeaders(capabilities, o);
       const src = need(fromKey);
       const meta: Partial<FakeObject> = { ...src };
       if (o?.contentType !== undefined) meta.contentType = o.contentType;
@@ -224,8 +233,9 @@ export function createFakeAdapter(opts?: {
       return { etag: store(toKey, src.body, meta).etag };
     },
 
-    async createMultipart(_ctx, key) {
+    async createMultipart(_ctx, key, o) {
       guard("createMultipart");
+      checkStoredHeaders(capabilities, o);
       const id = `upload-${++uploadSeq}`;
       uploads.set(id, { key, parts: new Map() });
       return id;

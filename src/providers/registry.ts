@@ -26,6 +26,11 @@ export function registerAdapter(
   registered.set(kind, adapter);
 }
 
+/** Drops every adapter `registerAdapter` set, restoring the built-in ones. */
+export function resetAdapters(): void {
+  registered.clear();
+}
+
 /** Convex file storage has its own adapter; every other provider speaks S3. */
 export function adapterFor(store: StoreConfig): ObjectAdapter {
   const kind: AdapterKind = adapterKindOf(store);
