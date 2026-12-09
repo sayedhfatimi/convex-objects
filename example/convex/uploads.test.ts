@@ -94,8 +94,8 @@ describe("example uploads", () => {
     expect(mine.page.map((o) => o.id)).toEqual([id]);
   });
 
-  test("an unauthenticated caller is refused", async () => {
-    const { t, ready } = setup();
+  test("an unauthenticated caller is refused by every function", async () => {
+    const { t, info, ready } = setup();
     const { id } = await ready();
     await expect(
       t.action(api.uploads.startUpload, {
@@ -112,6 +112,16 @@ describe("example uploads", () => {
         paginationOpts: { numItems: 10, cursor: null },
       }),
     ).rejects.toThrow(/sign in/);
+    await expect(t.mutation(api.uploads.finishUpload, { id })).rejects.toThrow(
+      /sign in/,
+    );
+    await expect(t.mutation(api.uploads.remove, { id })).rejects.toThrow(
+      /sign in/,
+    );
+    await expect(
+      t.mutation(api.uploads.moveTo, { id, store: "maxio" }),
+    ).rejects.toThrow(/sign in/);
+    expect(await info(id)).toMatchObject({ status: "ready", store: "local" });
   });
 
   test("another user can't read, list, finish, delete or move the object", async () => {

@@ -20,18 +20,23 @@ const s3Common = {
 } as const;
 
 /**
- * `local` is the MinIO container `scripts/probes-up.sh` starts, `convex` is
- * this deployment's file storage. `s3`, `r2`, `b2` and `maxio` are declared
- * only when their env vars are set. Credentials are never here: the
+ * `convex` is this deployment's file storage, always declared. `local` (the
+ * MinIO container `scripts/probes-up.sh` starts, whose env lines it prints),
+ * `maxio`, `s3`, `r2` and `b2` are declared only when their env vars are
+ * set. Credentials are never here: the
  * `credentials` query below reads them per call.
  */
 const stores: Record<string, StoreInput> = {
-  local: {
-    provider: "minio",
-    endpoint: env.LOCAL_S3_ENDPOINT ?? "http://127.0.0.1:19100",
-    bucket: env.LOCAL_S3_BUCKET ?? "co-test",
-    ...s3Common,
-  },
+  ...(env.LOCAL_S3_ENDPOINT && env.LOCAL_S3_BUCKET
+    ? {
+        local: {
+          provider: "minio",
+          endpoint: env.LOCAL_S3_ENDPOINT,
+          bucket: env.LOCAL_S3_BUCKET,
+          ...s3Common,
+        },
+      }
+    : {}),
   convex: { provider: "convex", maxSize: "100 MB" },
   ...(env.MAXIO_ENDPOINT && env.MAXIO_BUCKET
     ? {

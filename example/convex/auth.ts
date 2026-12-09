@@ -80,6 +80,11 @@ async function subjectOf(
  * A token for a new anonymous subject, or for the same subject again when
  * `previous` is a token this app signed (so a page keeps its objects across
  * token refreshes). Nobody can choose a subject.
+ *
+ * DEMO ONLY: anyone may call this and get an identity, so it authenticates
+ * nobody. It exists so the example page has a `ctx.auth` subject to
+ * authorise; do not copy it into a real app, which uses its own auth
+ * provider (Clerk, Convex Auth, …).
  */
 export const signIn = action({
   args: { previous: v.optional(v.string()) },

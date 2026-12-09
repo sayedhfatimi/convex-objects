@@ -52,6 +52,12 @@ async function fetchToken({
   }
 }
 
+/**
+ * `isAuthenticated` is always true because the page can always sign in:
+ * `fetchToken` mints an anonymous token on demand, so there is no signed-out
+ * state to report. Convex still checks the token; if `fetchToken` returns
+ * `null` (sign-in failed) the provider shows `<Unauthenticated>`.
+ */
 function useAnonymousAuth() {
   const fetchAccessToken = useCallback(fetchToken, []);
   return useMemo(
@@ -90,7 +96,10 @@ function App() {
 }
 
 function Upload({ stores }: { stores: string[] }) {
-  const [store, setStore] = useState("local");
+  const [chosen, setChosen] = useState<string | undefined>();
+  // `local` when the deployment declares it, else the first store.
+  const store =
+    chosen ?? (stores.includes("local") ? "local" : (stores[0] ?? "convex"));
   const startUpload = useAction(api.uploads.startUpload);
   const finishUpload = useMutation(api.uploads.finishUpload);
   const { upload, progress, state, error, abort } = useUpload({
@@ -114,7 +123,7 @@ function Upload({ stores }: { stores: string[] }) {
       </p>
       <label>
         Store{" "}
-        <select value={store} onChange={(e) => setStore(e.target.value)}>
+        <select value={store} onChange={(e) => setChosen(e.target.value)}>
           {stores.map((s) => (
             <option key={s} value={s}>
               {s}
