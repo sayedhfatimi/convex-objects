@@ -19,6 +19,11 @@ export type AdapterContext = {
   /** Defaults to the global `fetch`; tests inject their own. */
   fetch?: typeof fetch;
   /**
+   * Called with the headers of every reply a signed request got, success or
+   * error, so the bucket check can read the provider's `Date`.
+   */
+  onReply?: (headers: Headers) => void;
+  /**
    * Convex storage only: reads a file's system-table metadata. Actions can't
    * read `_storage`, so the component binds this to its `storageMeta` query.
    * `etag` of a stored file is its `sha256`.

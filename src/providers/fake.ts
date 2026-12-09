@@ -2,7 +2,12 @@ import { compareUtf8 } from "../shared/keys.js";
 import { type Capabilities, ObjectsError } from "../shared/types.js";
 import { FULL_CAPABILITIES } from "./presets.js";
 import { checkStoredHeaders } from "./s3/http.js";
-import type { ObjectAdapter, PutBody } from "./types.js";
+import type {
+  AdapterContext,
+  CorsRule,
+  ObjectAdapter,
+  PutBody,
+} from "./types.js";
 
 export type FakeObject = {
   body: Uint8Array;
@@ -62,6 +67,10 @@ export function createFakeAdapter(opts?: {
   /** Open multipart uploads by upload id. */
   uploads: Map<string, FakeUpload>;
   fail(method: string, times: number, error: ObjectsError): void;
+  /** The rules `getCors` answers (`null`: the bucket has none; the default). */
+  setCors(rules: CorsRule[] | null): void;
+  /** The `Date` (ms since the epoch) every reply reports to `ctx.onReply`; none by default. */
+  setServerDate(ms: number | undefined): void;
 } {
   const capabilities: Capabilities = {
     ...FULL_CAPABILITIES,
@@ -72,8 +81,13 @@ export function createFakeAdapter(opts?: {
   const failures = new Map<string, { times: number; error: ObjectsError }>();
   let uploadSeq = 0;
   let clock = 0;
+  let cors: CorsRule[] | null = null;
+  let serverDate: number | undefined;
 
-  const guard = (method: string) => {
+  const guard = (method: string, ctx?: AdapterContext) => {
+    if (serverDate !== undefined) {
+      ctx?.onReply?.(new Headers({ date: new Date(serverDate).toUTCString() }));
+    }
     const f = failures.get(method);
     if (f && f.times > 0) {
       f.times -= 1;
@@ -146,6 +160,12 @@ export function createFakeAdapter(opts?: {
     fail(method, times, error) {
       failures.set(method, { times, error });
     },
+    setCors(rules) {
+      cors = rules;
+    },
+    setServerDate(ms) {
+      serverDate = ms;
+    },
 
     async presignPut(_ctx, key, o) {
       guard("presignPut");
@@ -192,7 +212,7 @@ export function createFakeAdapter(opts?: {
     },
 
     async head(_ctx, key) {
-      guard("head");
+      guard("head", _ctx);
       const o = objects.get(key);
       if (!o) return null;
       return {
@@ -203,7 +223,7 @@ export function createFakeAdapter(opts?: {
       };
     },
     async get(_ctx, key, o) {
-      guard("get");
+      guard("get", _ctx);
       const obj = need(key, o?.ifMatch);
       const headers: Record<string, string> = { etag: obj.etag };
       if (obj.contentType) headers["content-type"] = obj.contentType;
@@ -217,7 +237,7 @@ export function createFakeAdapter(opts?: {
       return new Response(obj.body.slice(), { status: 200, headers });
     },
     async put(_ctx, key, body, o) {
-      guard("put");
+      guard("put", _ctx);
       checkStoredHeaders(capabilities, o);
       const bytes = await bytesOf(body);
       const meta: Partial<FakeObject> = {};
@@ -228,7 +248,7 @@ export function createFakeAdapter(opts?: {
       return { etag: store(key, bytes, meta).etag };
     },
     async list(_ctx, prefix, o) {
-      guard("list");
+      guard("list", _ctx);
       // As S3: in UTF-8 byte order.
       const keys = [...objects.keys()]
         .filter(
@@ -253,7 +273,7 @@ export function createFakeAdapter(opts?: {
         : { items };
     },
     async delete(_ctx, key) {
-      guard("delete");
+      guard("delete", _ctx);
       objects.delete(key);
     },
     async deleteMany(_ctx, keys) {
@@ -336,9 +356,9 @@ export function createFakeAdapter(opts?: {
       upload(uploadId);
       uploads.delete(uploadId);
     },
-    async getCors() {
-      guard("getCors");
-      return null;
+    async getCors(ctx) {
+      guard("getCors", ctx);
+      return cors;
     },
   };
 }

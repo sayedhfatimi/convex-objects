@@ -14,6 +14,7 @@ import { capabilitiesOf } from "../providers/presets.js";
 import { resolveTarget } from "../providers/s3/target.js";
 import { assertSafeKey } from "../shared/keys.js";
 import {
+  type CheckReport,
   type CredentialPurpose,
   type DeletedEvent,
   type JobItem,
@@ -35,6 +36,9 @@ import { vCredentialPurpose } from "../shared/validators.js";
 
 export type {
   Capabilities,
+  CheckName,
+  CheckReport,
+  CheckResult,
   CredentialPurpose,
   DeletedEvent,
   ErrorCode,
@@ -240,6 +244,13 @@ export type ProviderMeta = {
   etag: string;
   contentType?: string;
   lastModified: number;
+};
+
+export type CheckInput = {
+  store: string;
+  /** The app origins browsers upload from (`https://app.example.com`); their CORS is checked where the provider lets the API read it. */
+  origins: string[];
+  tenant?: string;
 };
 
 export type ListProviderInput = {
@@ -890,6 +901,23 @@ export class Objects {
     cursor?: string;
   }> {
     return await ctx.runAction(this.component.server.list, {
+      config: await this.config(),
+      ...input,
+    });
+  }
+
+  /**
+   * The read-only bucket check, from an action: credentials accepted, bucket
+   * reachable, a probe object written, read and deleted, the provider's
+   * clock, and (where the provider exposes CORS through its API) whether each
+   * origin may PUT and GET with the headers uploads need, `ETag` exposed.
+   * Every failure says what to fix in the provider's dashboard. It never
+   * changes the bucket: no CORS rule, no setting. The probe object lives
+   * under `<keyPrefix>.convex-objects-check/`, is never registered and is
+   * always deleted.
+   */
+  async check(ctx: ActionCtx, input: CheckInput): Promise<CheckReport> {
+    return await ctx.runAction(this.component.check.run, {
       config: await this.config(),
       ...input,
     });
