@@ -272,13 +272,14 @@ export type ListProviderInput = {
 };
 
 /**
- * What `copy` takes: one object, or every registered object under a prefix,
- * and where it goes. `to.keyPrefix` (needs `appKeys`) is put in front of
- * each key (a prefix copy swaps `prefix` for it); without it the
- * destination chooses each key.
+ * What `copy` takes: one object, or every registered object under a prefix
+ * whose tenant is `tenant` (none: only objects without a tenant), and where
+ * it goes. `to.keyPrefix` (needs `appKeys`) is put in front of each key (a
+ * prefix copy swaps `prefix` for it); without it the destination chooses
+ * each key.
  */
 export type CopyInput = {
-  from: ObjectRef | { store: string; prefix: string };
+  from: ObjectRef | { store: string; prefix: string; tenant?: string };
   to: { store: string; keyPrefix?: string };
   /** The copies' owner; default each source's. */
   owner?: string;

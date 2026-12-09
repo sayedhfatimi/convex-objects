@@ -628,7 +628,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             from:
               | string
               | { key: string; store: string; tenant?: string }
-              | { prefix: string; store: string };
+              | { prefix: string; store: string; tenant?: string };
             keepSource: boolean;
             owner?: string;
             to: { keyPrefix?: string; store: string };

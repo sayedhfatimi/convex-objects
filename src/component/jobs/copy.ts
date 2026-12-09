@@ -27,15 +27,16 @@ import { MAX_SERVER_COPY } from "./transfer.js";
 /** Rows a paged copy reads per page. */
 export const PAGE = 100;
 
+/** A prefix copy's source: the registered objects under `prefix` whose tenant is `tenant` (none: tenantless ones only). */
+export type PrefixSource = { store: string; prefix: string; tenant?: string };
+
 export type CopyParams = {
-  from: ObjectRef | string | { store: string; prefix: string };
+  from: ObjectRef | string | PrefixSource;
   to: { store: string; keyPrefix?: string };
   owner?: string;
 };
 
-export const isPrefix = (
-  from: CopyParams["from"],
-): from is { store: string; prefix: string } =>
+export const isPrefix = (from: CopyParams["from"]): from is PrefixSource =>
   typeof from === "object" && "prefix" in from;
 
 const describe = (ref: ObjectRef | string) =>
@@ -117,7 +118,8 @@ function checkFits(dest: NamedStore, row: Doc<"objects">): void {
  * Starts copying (`keepSource`) or moving objects to another store (or
  * another key in the same one), as a job; returns its id. `from` is one
  * object (id or `{ store, key, tenant? }`) or every registered object under
- * `{ store, prefix }`, read in pages of 100 over the register. Each object
+ * `{ store, prefix, tenant? }` of that tenant (none: only tenantless ones,
+ * as key lookups), read in pages of 100 over the register. Each object
  * goes to `to.keyPrefix` + its key (a prefix copy swaps `prefix` for
  * `to.keyPrefix`), which needs `appKeys`; without `keyPrefix` the
  * destination chooses the key (`keyPrefix + id`, or a Convex storage id).
@@ -135,7 +137,11 @@ export const copy = mutation({
     config: vRuntimeConfig,
     from: v.union(
       vObjectRef,
-      v.object({ store: v.string(), prefix: v.string() }),
+      v.object({
+        store: v.string(),
+        prefix: v.string(),
+        tenant: v.optional(v.string()),
+      }),
     ),
     to: v.object({ store: v.string(), keyPrefix: v.optional(v.string()) }),
     keepSource: v.boolean(),
@@ -192,7 +198,7 @@ export const copy = mutation({
 
 /**
  * Reads the next page of a prefix copy (100 rows over `by_store_key`) and
- * queues an item for each live object in it; the next page is read once
+ * queues an item for each live object of the job's tenant in it; the next page is read once
  * these have settled (`advance`).
  */
 export const page = internalMutation({
@@ -215,7 +221,7 @@ export const page = internalMutation({
     });
     let queued = 0;
     for (const row of result.page) {
-      if (row.key === undefined) continue;
+      if (row.key === undefined || row.tenant !== from.tenant) continue;
       if (row.status !== "ready" && row.status !== "replacing") continue;
       const item = await insertItem(ctx, jobId, {
         key: row.key,

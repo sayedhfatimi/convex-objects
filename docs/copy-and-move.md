@@ -28,6 +28,8 @@ export const archiveCopy = mutation({
 });
 ```
 
+A prefix copy (`from: { store, prefix, tenant? }`) takes only the objects of the tenant you pass, as a key lookup would: without `tenant`, only objects without one. Pass the tenant from your own authorisation, never from a client argument. A prefix `move` filters the same way.
+
 Watch a job with [`job`](reference/jobs.md#job) (its status and progress: objects and bytes done, items failed) and [`jobItems`](reference/jobs.md#jobitems) (each object's own state). A job id says nothing about who started it, so keep that in your own table, as `jobs` does here, and check it before reporting progress:
 
 ```ts

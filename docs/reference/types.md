@@ -563,7 +563,7 @@ The argument of [`check`](check.md#check). Each field is documented there, with 
 
 ```ts
 export type CopyInput = {
-  from: ObjectRef | { store: string; prefix: string };
+  from: ObjectRef | { store: string; prefix: string; tenant?: string };
   to: { store: string; keyPrefix?: string };
   /** The copies' owner; default each source's. */
   owner?: string;

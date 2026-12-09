@@ -214,6 +214,45 @@ describe("copy and move", () => {
     expect(fake.objects.has("b/night/000")).toBe(false);
   }, 120_000);
 
+  test("a prefix copy or move takes only its tenant's objects (none: only tenantless ones)", async () => {
+    const { t, objects, ready, row, rows, settle } = stores();
+    const mine = await ready({ key: "a/p/1", tenant: "org_1" }, "x");
+    const none = await ready({ key: "a/p/2" }, "y");
+    const theirs = await ready({ key: "a/p/3", tenant: "org_2" }, "z");
+    await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: { store: "files", prefix: "a/p/", tenant: "org_1" },
+        to: { store: "backup", keyPrefix: "b/p/" },
+      }),
+    );
+    await settle();
+    const copied = () =>
+      rows("objects").then((all) =>
+        all
+          .filter((r) => r.store === "backup")
+          .map((r) => [r.key, r.tenant])
+          .sort(),
+      );
+    expect(await copied()).toEqual([["b/p/1", "org_1"]]);
+    await t.run((ctx) =>
+      objects.move(ctx, {
+        from: { store: "files", prefix: "a/p/" },
+        to: { store: "backup", keyPrefix: "b/q/" },
+      }),
+    );
+    await settle();
+    expect(await copied()).toEqual([
+      ["b/p/1", "org_1"],
+      ["b/q/2", undefined],
+    ]);
+    expect(await row(none.id)).toMatchObject({ store: "backup", key: "b/q/2" });
+    expect(await row(mine.id)).toMatchObject({ store: "files", key: "a/p/1" });
+    expect(await row(theirs.id)).toMatchObject({
+      store: "files",
+      key: "a/p/3",
+    });
+  });
+
   test("a copy whose key is taken fails that item and the job carries on", async () => {
     const { t, objects, ready, rows, settle } = stores();
     await ready({ key: "a/1" }, "one");
