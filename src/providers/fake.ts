@@ -1,5 +1,5 @@
 import { type Capabilities, ObjectsError } from "../shared/types.js";
-import { PRESETS } from "./presets.js";
+import { FULL_CAPABILITIES } from "./presets.js";
 import type { ObjectAdapter, PutBody } from "./types.js";
 
 export type FakeObject = {
@@ -45,7 +45,7 @@ export function createFakeAdapter(opts?: {
   fail(method: string, times: number, error: ObjectsError): void;
 } {
   const capabilities: Capabilities = {
-    ...PRESETS.s3.capabilities,
+    ...FULL_CAPABILITIES,
     ...opts?.capabilities,
   };
   const objects = new Map<string, FakeObject>();

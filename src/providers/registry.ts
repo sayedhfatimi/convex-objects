@@ -1,4 +1,5 @@
 import type { StoreConfig } from "../shared/types.js";
+import { adapterKindOf } from "./presets.js";
 import type { ObjectAdapter } from "./types.js";
 
 export { capabilitiesOf } from "./presets.js";
@@ -17,7 +18,7 @@ export function registerAdapter(
 
 /** Convex file storage has its own adapter; every other provider speaks S3. */
 export function adapterFor(store: StoreConfig): ObjectAdapter {
-  const kind: AdapterKind = store.provider === "convex" ? "convex" : "s3";
+  const kind: AdapterKind = adapterKindOf(store);
   const adapter = adapters.get(kind);
   if (!adapter) throw new Error(`no ${kind} adapter registered`);
   return adapter;

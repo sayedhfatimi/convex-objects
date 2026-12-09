@@ -27,7 +27,8 @@ const multipart = (equalParts = false): Capabilities["multipart"] => ({
   equalParts,
 });
 
-const full: Capabilities = {
+/** Every capability on: the S3 reference set, also the fake adapter's default. */
+export const FULL_CAPABILITIES: Capabilities = {
   list: true,
   multipart: multipart(),
   maxSinglePut: 5 * GiB,
@@ -45,7 +46,7 @@ const full: Capabilities = {
 
 /** Documented to work on every S3-compatible store; the rest is unproven until probed. */
 const baseline: Capabilities = {
-  ...full,
+  ...FULL_CAPABILITIES,
   serverSideCopy: true,
   uploadPartCopy: false,
   signedContentType: false,
@@ -57,7 +58,7 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
   s3: {
     endpoint: (s) => `https://s3.${s.region}.amazonaws.com`,
     addressing: "virtual",
-    capabilities: full,
+    capabilities: FULL_CAPABILITIES,
     verified: false,
   },
   r2: {
@@ -69,7 +70,7 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
     regionDefault: "auto",
     addressing: "path",
     capabilities: {
-      ...full,
+      ...FULL_CAPABILITIES,
       multipart: multipart(true),
       maxSinglePut: 5 * GiB - 5 * MiB,
     },
@@ -78,20 +79,24 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
   b2: {
     endpoint: (s) => `https://s3.${s.region}.backblazeb2.com`,
     addressing: "path",
-    capabilities: { ...full, corsReadable: false, responseOverrides: false },
+    capabilities: {
+      ...FULL_CAPABILITIES,
+      corsReadable: false,
+      responseOverrides: false,
+    },
     verified: false,
   },
   minio: {
     regionDefault: "us-east-1",
     addressing: "path",
-    capabilities: full,
+    capabilities: FULL_CAPABILITIES,
     verified: false,
   },
   maxio: {
     regionDefault: "us-east-1",
     addressing: "path",
     capabilities: {
-      ...full,
+      ...FULL_CAPABILITIES,
       signedContentType: false,
       responseOverrides: false,
     },
@@ -119,7 +124,11 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
     endpoint: () => "https://storage.googleapis.com",
     regionDefault: "auto",
     addressing: "path",
-    capabilities: { ...full, batchDelete: false, uploadPartCopy: false },
+    capabilities: {
+      ...FULL_CAPABILITIES,
+      batchDelete: false,
+      uploadPartCopy: false,
+    },
     verified: false,
   },
   custom: {
@@ -154,11 +163,16 @@ export const CONVEX_CAPABILITIES: Capabilities = {
 
 /** The preset's capabilities with the store's override applied; only `custom` may override. */
 export function capabilitiesOf(store: StoreConfig): Capabilities {
-  if (store.provider === "convex") return CONVEX_CAPABILITIES;
   if (store.capabilities && store.provider !== "custom") {
     throw new Error(
       `capabilities override is only allowed for provider custom, not ${store.provider}`,
     );
   }
+  if (store.provider === "convex") return CONVEX_CAPABILITIES;
   return { ...PRESETS[store.provider].capabilities, ...store.capabilities };
+}
+
+/** Which adapter serves a store: Convex file storage has its own, everything else speaks S3. */
+export function adapterKindOf(store: StoreConfig): "s3" | "convex" {
+  return store.provider === "convex" ? "convex" : "s3";
 }
