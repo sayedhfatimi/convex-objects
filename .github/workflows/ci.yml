@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      # `bun run build:codegen` is not run here: `convex codegen` needs a
+      # Convex deployment, which CI does not have. The generated files
+      # (`src/component/_generated`, `example/convex/_generated`) are
+      # committed instead. Regenerate locally when a function changes.
+      - name: Lint, typecheck and test
+        run: bun run check
+      - name: Build
+        run: bun run build
+
+  # Stub: Task 15 fills this with MinIO and MaxIO service containers and runs
+  # `bun run test:integration`.
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "integration tests arrive with the provider suite"
