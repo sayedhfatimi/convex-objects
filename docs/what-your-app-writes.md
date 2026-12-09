@@ -1,6 +1,6 @@
 # What your app writes
 
-This page shows everything your app writes to use the component: the `Objects` client, its store declarations, the `credentials` query and the two hooks.
+This page shows everything your app writes to use the component: the [`Objects`](reference/objects-client.md#objects) client, its store declarations, the [`credentials`](reference/hooks.md#credentials) query and the two hooks.
 
 Every Convex sample on these pages is copied from [`example/convex/readmeExamples.ts`](../example/convex/readmeExamples.ts), and the guides' from [`example/convex/guides/`](../example/convex/guides); every React sample is copied from [`example/web/docs.tsx`](../example/web/docs.tsx) or [`example/web/guides/`](../example/web/guides). All are type-checked against the real API by `bun run check`, which also holds each copy to its source.
 
@@ -107,7 +107,7 @@ A store's `provider` picks a preset: its endpoint pattern, addressing, region de
 
 The component never holds a key. It calls your `credentials` query each time it signs a link or calls a provider, with `{ store, tenant, purpose }`, uses the answer for that one call and keeps nothing. It is a **query** because links are signed in the component's queries and mutations, which can't call actions; so it reads keys that are already there (environment variables, or your own tables) and never fetches. For keys that do need a network call (STS, a KMS), see [Credentials that need network calls](security.md#credentials-that-need-network-calls).
 
-`envCredentials` builds the common case from the names of environment variables, and a store it doesn't list gets `null`. Your query can mix it with your own lookups:
+[`envCredentials`](reference/hooks.md#envcredentials) builds the common case from the names of environment variables, and a store it doesn't list gets `null`. Your query can mix it with your own lookups:
 
 ```ts
 /** The stores whose keys sit in env vars, by the variables' names. */
@@ -156,7 +156,7 @@ A Convex-storage store needs no credentials. [Credentials and the security model
 
 ## Hooks
 
-`onUploaded` runs once an upload is verified (also for a new version from `replace`, with `replaced: true`, and for an object the sweep completed, with `completedBy: "sweep"`); `onDeleted` runs once an object's bytes are gone from the provider. Each is your own internal mutation, run in its own transaction. Declare them with the component's validators, `vUploadedEvent` and `vDeletedEvent`, and they pass to the options as they are, with no cast:
+[`onUploaded`](reference/hooks.md#onuploaded) runs once an upload is verified (also for a new version from [`replace`](reference/uploads.md#replace), with `replaced: true`, and for an object the sweep completed, with `completedBy: "sweep"`); [`onDeleted`](reference/hooks.md#ondeleted) runs once an object's bytes are gone from the provider. Each is your own internal mutation, run in its own transaction. Declare them with the component's validators, [`vUploadedEvent`](reference/types.md#vuploadedevent) and [`vDeletedEvent`](reference/types.md#vdeletedevent), and they pass to the options as they are, with no cast:
 
 ```ts
 /** Your table: each user's files, kept by the hooks below. */

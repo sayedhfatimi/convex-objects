@@ -1,0 +1,209 @@
+# The register
+
+Read what the register holds about objects, change an object's metadata, and delete objects. Every method here is on `Objects`; construct it as described in [Objects client](objects-client.md#objects). Types are in [Types](types.md).
+
+The register is the component's table of every object: its store, key, owner, tenant, status, size and type. These methods read and write the register; none of them returns a link (see [Downloads](downloads.md)) or reads the provider (see [Server-side](server-side.md)).
+
+## `get`
+
+```ts
+get(ctx: QueryCtx | MutationCtx | ActionCtx, ref: ObjectRef): Promise<ObjectInfo | null>;
+```
+
+One object, as the register holds it. It works from a query, a mutation or an action.
+
+**Parameters:**
+
+- `ctx` (`QueryCtx | MutationCtx | ActionCtx`), required.
+- `ref` ([`ObjectRef`](types.md#objectref)), required. The object, by id or `{ store, key, tenant? }`.
+
+**Returns:** `Promise<ObjectInfo | null>`: the object ([`ObjectInfo`](types.md#objectinfo)), in any status, or `null` when the ref names nothing registered.
+
+**Behaviour:**
+
+- A key-form ref sees only objects whose tenant is its `tenant`; one without a `tenant` sees only objects without one. Of the objects ever registered at that key for the tenant, it returns the live one (`pending`, `ready`, `replacing` or `deleting`), or else the newest tombstone or failure.
+- An id that is not an object id gives `null`, as an unknown one does.
+- The row a move leaves behind at its source is never returned: the object is the one at its new place, under the same id.
+- Use it to check that the caller may touch an object before you pass its id on: `owner` and `tenant` are as your app gave them.
+
+**Example:**
+
+```ts
+/** The caller's own object, or `null`: someone else's reads as unknown. */
+async function mine(
+  ctx: Pick<QueryCtx, "auth" | "runQuery">,
+  id: string,
+): Promise<ObjectInfo | null> {
+  const owner = await ownerOf(ctx);
+  const object = await objects.get(ctx, id as ObjectId);
+  return object?.owner === owner ? object : null;
+}
+```
+
+**See also:** [`getByKey`](#getbykey), [`list`](#list), [Who may do what](../what-your-app-writes.md#who-may-do-what).
+
+## `getByKey`
+
+```ts
+getByKey(ctx: QueryCtx | MutationCtx | ActionCtx, store: string, key: string, tenant?: string): Promise<ObjectInfo | null>;
+```
+
+The object registered at a key, as [`get`](#get) with the ref `{ store, key, tenant }`. It works from a query, a mutation or an action.
+
+**Parameters:**
+
+- `ctx` (`QueryCtx | MutationCtx | ActionCtx`), required.
+- `store` (`string`), required. The store's name.
+- `key` (`string`), required. The key, exactly as registered.
+- `tenant` (`string`), optional. The tenant whose objects to look in. Without it, only objects without a tenant are seen.
+
+**Returns:** `Promise<ObjectInfo | null>`, as for `get`.
+
+**Behaviour:**
+
+- Lookups by key are scoped to the tenant, so one tenant can't read another's object by guessing its key. Key uniqueness is not: a key is taken once per store, whatever the tenant ([`createUpload`](uploads.md#createupload)).
+
+**See also:** [Keys across tenants](../tenants-and-quotas.md#keys-across-tenants).
+
+## `list`
+
+```ts
+list(ctx: QueryCtx | MutationCtx | ActionCtx, args: ListArgs): Promise<PaginationResult<ObjectInfo>>;
+```
+
+One owner's objects, a page at a time, in every status. It works from a query, a mutation or an action.
+
+**Parameters:**
+
+- `ctx` (`QueryCtx | MutationCtx | ActionCtx`), required.
+- `args` ([`ListArgs`](types.md#listargs)), required. Its fields:
+  - `owner` (`string`), required. The owner, as your app gave it on upload.
+  - `tenant` (`string`), optional. The owner's tenant. Without it, only objects without a tenant are listed.
+  - `store` (`string`), optional. Only objects in this store. Without it, every store.
+  - `paginationOpts` (`PaginationOptions`), required. Convex's pagination options, `{ numItems, cursor }`.
+
+**Returns:** `Promise<PaginationResult<ObjectInfo>>`: Convex's page shape, `{ page, isDone, continueCursor }`, with each object as an [`ObjectInfo`](types.md#objectinfo).
+
+**Behaviour:**
+
+- Every status is listed: `pending` uploads, `failed` ones and tombstones too, until a tombstone is purged after the store's [`tombstoneRetention`](stores.md#storestombstoneretention).
+- In one store, objects come oldest first. Across stores they come by store name, then oldest first within each store.
+- The row a move leaves behind is never listed.
+
+**Example:**
+
+```ts
+/** The caller's objects, oldest first, every status included. */
+export const myObjects = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (
+    ctx,
+    { paginationOpts },
+  ): Promise<PaginationResult<ObjectInfo>> => {
+    const owner = await ownerOf(ctx);
+    return await objects.list(ctx, { owner, paginationOpts });
+  },
+});
+```
+
+**See also:** [`get`](#get), [`listProvider`](server-side.md#listprovider).
+
+## `updateMetadata`
+
+```ts
+updateMetadata(ctx: MutationCtx | ActionCtx, ref: ObjectRef, input: UpdateMetadataInput): Promise<void>;
+```
+
+Replace a `ready` object's app metadata, change its content type, or both. It works from a mutation or an action.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `ref` ([`ObjectRef`](types.md#objectref)), required. The object, by id or `{ store, key, tenant? }`.
+- `input` ([`UpdateMetadataInput`](types.md#updatemetadatainput)), required. Its fields:
+  - `metadata` (`Record<string, unknown>`), optional. The object's new app metadata, replacing the old whole. Left out, it stays as it is.
+  - `contentType` (`string`), optional. A new content type. Left out, or the same type as now, the type stays as it is.
+
+**Returns:** `Promise<void>`, once the metadata is written and any type change is queued.
+
+**Errors:**
+
+- `no object registered there`: `ref` names no registered object. The code is `NOT_FOUND`.
+- `only a ready object's metadata can change`: the object is not `ready`, or a replacement of it is open. The code is `NOT_READY`; the message reads `object <id> is <status>: only a ready object's metadata can change`, with `being replaced` for the status of an object with an open replacement.
+- `is immutable: its objects' content type can't change`: a type change on an [`immutable`](stores.md#storesimmutable) store. The code is `IMMUTABLE`.
+- `is not supported by this store`: a type change on a provider without `serverSideCopy` (`custom`, Convex storage). The code is `CAPABILITY`; the message reads `changing an object's content type is not supported by this store (serverSideCopy)`.
+- `which changing its content type would drop`: a type change on an object uploaded with its own `Content-Disposition`. A plain `Error`.
+- `is not a content type`: the new type is not of the form `type/subtype`. The code is `TYPE_REFUSED`.
+- `" does not accept`: the store's `accept` doesn't take the new type. The code is `TYPE_REFUSED`.
+
+**Behaviour:**
+
+- Metadata lives in the register only, and is written in the call's own transaction.
+- A type change is written on the provider by a server-side copy of the object onto itself with the new type (and the store's `cacheControl`), queued in the background. The object takes the new type, and the copy's ETag, once the copy succeeds. If its retries run out, the type is unchanged and `failure` says why, starting `the content type change failed: `.
+- An object [`adopt`](jobs.md#adopt) registered has no `contentType`; this is how to give it one.
+
+**See also:** [`ObjectInfo`](types.md#objectinfo), [Adoption](../adoption.md#adopt-what-is-already-there).
+
+## `delete`
+
+```ts
+delete(ctx: MutationCtx | ActionCtx, ref: ObjectRef): Promise<void>;
+```
+
+Delete one object. It works from a mutation or an action, and returns once the delete is queued.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `ref` ([`ObjectRef`](types.md#objectref)), required. The object, by id or `{ store, key, tenant? }`.
+
+**Returns:** `Promise<void>`.
+
+**Behaviour:**
+
+- A `pending`, `ready` or `replacing` object becomes `deleting` at once, so it gets no more links, and its provider delete is queued: its key, an open replacement's key, and any multipart upload still open, which is aborted.
+- The provider delete is retried until it succeeds (when its retries run out, it is tried again an hour later, and so on). Then the object becomes a tombstone (`deleted`, with `deletedAt`), its quota share is released and [`onDeleted`](hooks.md#ondeleted) runs.
+- A tombstone stays listable for the store's [`tombstoneRetention`](stores.md#storestombstoneretention), then is purged.
+- An unregistered ref, and an object already `deleting`, `deleted` or `failed`, are left alone, so a repeated delete is harmless.
+- Its key stays taken until the provider delete has run and no upload link could still write to it (up to the store's `uploadTtl`); on an `immutable` store, for good.
+
+**Example:**
+
+```ts
+/** Deletes the caller's file: a tombstone once its bytes are gone. */
+export const deleteFile = mutation({
+  args: { id: v.string() },
+  handler: async (ctx, { id }): Promise<null> => {
+    await requireMine(ctx, id);
+    await objects.delete(ctx, id as ObjectId);
+    return null;
+  },
+});
+```
+
+**See also:** [`deleteMany`](#deletemany), [`deletePrefix`](server-side.md#deleteprefix), [Deletes and tombstones](../housekeeping.md#deletes-and-tombstones).
+
+## `deleteMany`
+
+```ts
+deleteMany(ctx: MutationCtx | ActionCtx, refs: ObjectRef[]): Promise<void>;
+```
+
+Delete many objects, each as [`delete`](#delete) deletes one. It works from a mutation (at most 500 refs) or an action (any number, in transactions of 500).
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `refs` ([`ObjectRef[]`](types.md#objectref)), required. The objects, by id or `{ store, key, tenant? }`, in any mix.
+
+**Returns:** `Promise<void>`.
+
+**Errors:**
+
+- `delete takes at most`: from a mutation, `refs` has more than 500 entries. A plain `Error`; the message reads `delete takes at most 500 refs, got <n>: call deleteMany from an action to split a longer list`.
+
+**Behaviour:**
+
+- From an action, a list over 500 is split into transactions of 500, committed one by one.
+
+**See also:** [`delete`](#delete), [`deletePrefix`](server-side.md#deleteprefix).

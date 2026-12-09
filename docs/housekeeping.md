@@ -6,7 +6,7 @@ None of it needs a cron of yours. Each object schedules its own next check (when
 
 ## Expiry
 
-An object can carry an `expiresAt` (milliseconds since the epoch), and a store can give every new object one with `expireAfter`. When it comes, the object is deleted exactly as `delete` would delete it: its bytes go, it becomes a tombstone and `onDeleted` runs.
+An object can carry an `expiresAt` (milliseconds since the epoch), and a store can give every new object one with [`expireAfter`](reference/stores.md#storesexpireafter). When it comes, the object is deleted exactly as [`delete`](reference/register.md#delete) would delete it: its bytes go, it becomes a tombstone and [`onDeleted`](reference/hooks.md#ondeleted) runs.
 
 ```ts
 /** Short-lived files: each is deleted a week after its upload. */
@@ -41,11 +41,11 @@ export const startScratchUpload = mutation({
 });
 ```
 
-`expireAfter` counts from when the first upload is verified, and applies at the first upload only. A `replace` keeps the expiry the object had (or none) unless it passes its own `expiresAt`, which takes effect once the new version is verified. A move keeps the object's expiry too.
+`expireAfter` counts from when the first upload is verified, and applies at the first upload only. A [`replace`](reference/uploads.md#replace) keeps the expiry the object had (or none) unless it passes its own `expiresAt`, which takes effect once the new version is verified. A move keeps the object's expiry too.
 
 ## Deletes and tombstones
 
-`delete` (and `deleteMany`, 500 per transaction, split from an action) takes ids or `{ store, key, tenant? }` refs:
+`delete` (and [`deleteMany`](reference/register.md#deletemany), 500 per transaction, split from an action) takes ids or `{ store, key, tenant? }` refs:
 
 ```ts
 /** Deletes the caller's file: a tombstone once its bytes are gone. */
@@ -61,17 +61,17 @@ export const deleteFile = mutation({
 
 The object becomes `deleting` at once, so it gets no more links, and the provider delete is queued. It is retried until it succeeds (after the retries run out, again an hour later, and so on). Then the object becomes a **tombstone** (`deleted`), its quota is released and `onDeleted` runs. An unknown ref, or an object already deleting or deleted, is left alone, so a repeated delete is harmless. A `pending` upload can be deleted too: its multipart upload, if any, is aborted.
 
-Tombstones stay listable for the store's `tombstoneRetention` (30 days by default), so your app can see what was removed and when, and are then purged. A failed upload is kept the same way once its stray bytes are cleaned up.
+Tombstones stay listable for the store's [`tombstoneRetention`](reference/stores.md#storestombstoneretention) (30 days by default), so your app can see what was removed and when, and are then purged. A failed upload is kept the same way once its stray bytes are cleaned up.
 
 ## Uploads nobody finished
 
-A `pending` object whose `pendingTtl` (24 hours by default) runs out is swept: if valid bytes arrived, it completes as if `completeUpload` had been called (`completedBy: "sweep"`); otherwise any multipart upload is aborted, stray bytes are deleted and the object fails. An upload whose single-`PUT` link is still live waits until it expires first. Keep `pendingTtl` longer than your slowest upload plus its report.
+A `pending` object whose [`pendingTtl`](reference/stores.md#storespendingttl) (24 hours by default) runs out is swept: if valid bytes arrived, it completes as if [`completeUpload`](reference/uploads.md#completeupload) had been called (`completedBy: "sweep"`); otherwise any multipart upload is aborted, stray bytes are deleted and the object fails. An upload whose single-`PUT` link is still live waits until it expires first. Keep `pendingTtl` longer than your slowest upload plus its report.
 
 Convex storage has one more sweep, for files uploaded and never registered: [Convex file storage](get-started/convex-storage.md#files-nobody-finished).
 
 ## Delete a prefix
 
-`deletePrefix` deletes every registered object under a prefix whose tenant is the one passed, as a job over the register (never the provider's listing), and returns its id:
+[`deletePrefix`](reference/server-side.md#deleteprefix) deletes every registered object under a prefix whose tenant is the one passed, as a job over the register (never the provider's listing), and returns its id:
 
 ```ts
 /** Deletes everything the tenant has under one project, as a job. */
@@ -93,4 +93,4 @@ export const deleteProject = mutation({
 
 Each object is deleted as `delete` deletes it, and keys go to the provider in batches of 1000 where it supports batch deletes. The job is **`done` only once every object it took is a tombstone**, so when it reports done the bytes are gone. A provider delete that keeps failing keeps the job `running`, retried hourly, with that object's item `queued`.
 
-It deletes only what is registered. Bytes nobody registered stay in the bucket; `reconcile` finds them ([Adoption](adoption.md#find-drift)).
+It deletes only what is registered. Bytes nobody registered stay in the bucket; [`reconcile`](reference/jobs.md#reconcile) finds them ([Adoption](adoption.md#find-drift)).

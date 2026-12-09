@@ -1,0 +1,441 @@
+# Jobs
+
+Copy and move objects between stores, transfer an object to or from a URL, register what is already in a bucket, find drift, and watch the jobs that do this work. Every method here is on `Objects`; construct it as described in [Objects client](objects-client.md#objects). Types are in [Types](types.md).
+
+A job is a row in the component with a status (`running`, `done` or `failed`), progress counters and one item per object. `copy`, `move`, `adopt`, `reconcile` and [`deletePrefix`](server-side.md#deleteprefix) start a job that runs in the background and return its id at once. `copyToUrl`, `restoreFromUrl` and `createFromUrl` run inline in the calling action and return once done; they keep a job row too. A job id says nothing about who started it: keep that in your own table, and check it before reporting progress.
+
+## `copy`
+
+```ts
+copy(ctx: MutationCtx | ActionCtx, input: CopyInput): Promise<string>;
+```
+
+Start copying one object, or every registered object under a prefix, to a store, as a job. It works from a mutation or an action, and returns the job's id.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `input` ([`CopyInput`](types.md#copyinput)), required. Its fields:
+  - `from` (`ObjectRef | { store: string; prefix: string }`), required. One object, by id or `{ store, key, tenant? }`, or every registered object under `prefix` in `store`.
+  - `to` (`{ store: string; keyPrefix?: string }`), required. Where the copies go:
+    - `store` (`string`), required. The destination store, which may be the source's.
+    - `keyPrefix` (`string`), optional. Put in front of each source key to make the copy's key (a prefix copy swaps `prefix` for it). It must be under the destination's `keyPrefix`, and needs `appKeys`. Without it the destination chooses each key.
+  - `owner` (`string`), optional. The copies' owner. Defaults to each source's owner.
+
+**Returns:** `Promise<string>`: the job's id. Watch it with [`job`](#job) and [`jobItems`](#jobitems).
+
+**Errors:** the job is not started when the call throws.
+
+- `unknown store "`: the destination (or a prefix copy's source store) is not declared. The code is `NOT_FOUND`.
+- `is not supported by this store`: `to.keyPrefix` on a destination without `appKeys` (Convex storage). The code is `CAPABILITY`; the message reads `copying to a chosen key prefix is not supported by this store (appKeys)`. For one object, also `storedHeaders` when it has its own `Content-Disposition` and the destination drops it, and `multipart` when it is past the single-upload limit of a destination without multipart.
+- `invalid key prefix: "`: `to.keyPrefix` is not under the destination's `keyPrefix`. The code is `KEY_INVALID`.
+- `the destination keys would fall under the source prefix "`: a prefix copy within one store whose copies' keys would be read again as sources. A plain `Error`.
+- `no object at`: a one-object `from` names no registered object. The code is `NOT_FOUND`.
+- `only a ready object can be transferred`: a one-object `from` is not `ready`. The code is `NOT_READY`.
+- `bytes is over store "`: a one-object `from` is over the destination's `maxSize`. The code is `TOO_LARGE`.
+- `" does not accept`: the destination's `accept` doesn't take a one-object `from`'s type. The code is `TYPE_REFUSED`.
+
+**Behaviour:**
+
+- Each copy is a new object (`origin: "copy"`) in the source's tenant, with the source's type and metadata, owned by `owner` or the source's owner. It is checked against the destination's limits, types and quota as an upload is, and becomes `ready`, with [`onUploaded`](hooks.md#onuploaded), once its bytes there are verified. The source is untouched.
+- A prefix copy reads the register under the prefix, 100 objects a page, and copies each `ready` one. An item that fails (over a limit, a refused type, a source replaced mid-copy) is recorded in [`jobItems`](#jobitems) and the job carries on.
+- Same provider and same access key: the provider copies server-side, with no bytes through Convex. Otherwise the bytes stream through an action, never held in memory: in one `PUT` up to the destination store's [`streamCopyMax`](stores.md#storesstreamcopymax), past it as a multipart upload, one part per step, resuming after a failure without re-sending finished parts.
+- Every copy pins its source with `If-Match` on the ETag it started from, so a source replaced while it is copied fails that item rather than mixing two versions.
+- Convex storage works as a source and as a destination. On a self-hosted backend this needs `CONVEX_CLOUD_ORIGIN` reachable from inside the backend.
+
+**Example:**
+
+```ts
+/** Copies the caller's file to the archive: a new object, the original untouched. */
+export const archiveCopy = mutation({
+  args: { id: v.string() },
+  handler: async (ctx, { id }): Promise<string> => {
+    const { owner } = await requireMine(ctx, id);
+    const jobId = await objects.copy(ctx, {
+      from: id as ObjectId,
+      to: { store: "archive" },
+    });
+    await ctx.db.insert("jobs", { owner, jobId });
+    return jobId;
+  },
+});
+```
+
+**See also:** [`move`](#move), [Copy and move](../copy-and-move.md), [`CopyInput`](types.md#copyinput).
+
+## `move`
+
+```ts
+move(ctx: MutationCtx | ActionCtx, input: Omit<CopyInput, "owner">): Promise<string>;
+```
+
+Start moving one object, or every registered object under a prefix, to a store, as a job that keeps each object's id. It works from a mutation or an action, and returns the job's id.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `input` ([`CopyInput`](types.md#copyinput) without `owner`), required. Its fields:
+  - `from` (`ObjectRef | { store: string; prefix: string }`), required. As for [`copy`](#copy).
+  - `to` (`{ store: string; keyPrefix?: string }`), required. As for `copy`.
+
+**Returns:** `Promise<string>`: the job's id.
+
+**Errors:** as for [`copy`](#copy).
+
+**Behaviour:**
+
+- Each object is copied as `copy` copies it, then repointed to the destination once its bytes there are verified, and its source bytes are deleted. Its id, owner, tenant, metadata and expiry stay, so every reference your app holds stays valid.
+- A move fires no hooks: the object is the same, in a new place. The row it leaves at the source is hidden from every read and purged once the source bytes are cleaned up, and runs no `onDeleted`.
+- Under a quota, a move within one store counts the object twice until it finishes.
+- To change provider for a whole store, move every object under the prefix `""`.
+
+**Example:**
+
+```ts
+/** Moves every object of one store to another provider, ids unchanged. */
+export const moveAllToArchive = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<string> =>
+    await objects.move(ctx, {
+      from: { store: "uploads", prefix: "" },
+      to: { store: "archive" },
+    }),
+});
+```
+
+**See also:** [`copy`](#copy), [Move](../copy-and-move.md#move), [Changing provider](../providers/changing-provider.md).
+
+## `copyToUrl`
+
+```ts
+copyToUrl(ctx: ActionCtx, ref: ObjectRef, target: UrlTarget & { headers?: Record<string, string> }): Promise<string>;
+```
+
+Stream an object to a write URL someone else signed, such as a backup target whose credentials your deployment never holds. It needs an action, runs inline, and returns the job's id once done.
+
+**Parameters:**
+
+- `ctx` (`ActionCtx`), required.
+- `ref` ([`ObjectRef`](types.md#objectref)), required. A `ready` object, by id or `{ store, key, tenant? }`.
+- `target` ([`UrlTarget`](types.md#urltarget) with `headers`), required. Its fields:
+  - `url` (`string`), required. The URL to `PUT` the object to.
+  - `allowPrivateNetwork` (`boolean`), optional. Lifts the URL guard's `https` and address rules for this call only.
+  - `headers` (`Record<string, string>`), optional. Headers to send with the `PUT`, such as those its signer requires.
+
+**Returns:** `Promise<string>`: the job's id, once the `PUT` succeeded.
+
+**Errors:** the job is `failed` when the call throws.
+
+- `the URL is refused:`: the URL guard refused `url`. The code is `URL_REFUSED`; the message names the rule and the host, as in `the URL is refused: private address (host 10.0.0.5)`.
+- `no object at`: `ref` names no registered object. The code is `NOT_FOUND`.
+- `only a ready object can be transferred`: the object is not `ready`. The code is `NOT_READY`.
+- `the destination redirected; upload links must not redirect`: the URL answered the `PUT` with a redirect. The code is `PROVIDER`.
+- `the URL answered HTTP`: the URL answered with an error status. The code is `PROVIDER`, with `data.status`; the message reads `the URL answered HTTP <status> on PUT`.
+- `could not be reached on`: the request failed before an answer. The code is `PROVIDER`; the message names only the URL's scheme and host.
+- `the source answered`: the source sent another length than the object's size. The code is `PROVIDER`.
+
+**Behaviour:**
+
+- One `PUT` with `content-length` and your `headers`, streamed from the source, never held in memory. It can't resume, so one action's run time bounds it.
+- The URL and its headers are never stored: the job row holds only status and progress, and errors name only the URL's scheme and host.
+- An S3 source is read with `If-Match` on its ETag, so the object sent is the version the call started from.
+
+**Example:**
+
+```ts
+/** Backs a file up to a write URL another system signed: this app holds no backup credential. */
+export const backUp = internalAction({
+  args: { id: v.string(), url: v.string() },
+  handler: async (ctx, { id, url }): Promise<string> =>
+    await objects.copyToUrl(ctx, id as ObjectId, { url }),
+});
+```
+
+**See also:** [`UrlTarget`](types.md#urltarget), [URL transfers](../copy-and-move.md#url-transfers), [The URL guard](../copy-and-move.md#the-url-guard).
+
+## `restoreFromUrl`
+
+```ts
+restoreFromUrl(ctx: ActionCtx, ref: ObjectRef, source: UrlTarget): Promise<string>;
+```
+
+Refill an object's bytes from a URL, such as a backup's signed `GET`, keeping its id. It needs an action, runs inline, and returns the job's id once done.
+
+**Parameters:**
+
+- `ctx` (`ActionCtx`), required.
+- `ref` ([`ObjectRef`](types.md#objectref)), required. A `ready` object with no replacement open, by id or `{ store, key, tenant? }`.
+- `source` ([`UrlTarget`](types.md#urltarget)), required. Its fields:
+  - `url` (`string`), required. The URL to `GET` the bytes from. It must answer with `content-length`.
+  - `allowPrivateNetwork` (`boolean`), optional. Lifts the URL guard's `https` and address rules for this call only.
+
+**Returns:** `Promise<string>`: the job's id, once the object holds the restored bytes.
+
+**Errors:** the job is `failed` when the call throws.
+
+- `the URL is refused:`: the URL guard refused `url` or a redirect. The code is `URL_REFUSED`.
+- `no object at`: `ref` names no registered object. The code is `NOT_FOUND`.
+- `only a ready object can be transferred`: the object is not `ready`. The code is `NOT_READY`.
+- `is being replaced`: the object has a replacement open. The code is `NOT_READY`.
+- `source has no length`: the URL's answer has no `content-length`. The code is `PROVIDER`, with `data.status` 411.
+- `the URL answered HTTP`: the URL answered with an error status. The code is `PROVIDER`.
+- `could not be reached on`: the request failed before an answer. The code is `PROVIDER`.
+- `bytes is over store "`: the length is over the store's `maxSize` or the provider's single-upload limit. The code is `TOO_LARGE`.
+- `'s quota of`: the new size would take the owner or the tenant over a quota. The code is `QUOTA`.
+- `the object changed while it was restored`: a replace started on the object during the restore. The code is `NOT_READY`.
+- `nothing was found at the destination`: after the write, the provider held nothing at the key. The code is `PROVIDER`. Bytes of another length or type fail the same way, with the reason as the message.
+
+**Behaviour:**
+
+- The restore is opened as a replace is, before a byte is written: the size checked, the quota reserved. On an S3 store the bytes overwrite the object's own key, so the object is `replacing` meanwhile; on Convex storage they go to a new file and the object keeps serving its old one.
+- The bytes are verified (length, type, `maxSize`) and the object takes them, keeping its type, expiry and id. No hook runs: the object is the same object.
+- If the restore fails once its write to an S3 key has started, the object is `failed` and its previous version is gone, unless a `HEAD` still finds the previous version there, when it stays `ready` on it. Before the write starts, a failure leaves the object as it was.
+
+**Example:**
+
+```ts
+/** Refills a file's bytes from a backup's signed GET, keeping its id. */
+export const restore = internalAction({
+  args: { id: v.string(), url: v.string() },
+  handler: async (ctx, { id, url }): Promise<string> =>
+    await objects.restoreFromUrl(ctx, id as ObjectId, { url }),
+});
+```
+
+**See also:** [`copyToUrl`](#copytourl), [`reconcile`](#reconcile), [URL transfers](../copy-and-move.md#url-transfers).
+
+## `createFromUrl`
+
+```ts
+createFromUrl(ctx: ActionCtx, input: CreateFromUrlInput): Promise<{ jobId: string; id: ObjectId }>;
+```
+
+Register a new object and fill it from a URL. It needs an action, runs inline, and returns once the object is `ready`.
+
+**Parameters:**
+
+- `ctx` (`ActionCtx`), required.
+- `input` ([`CreateFromUrlInput`](types.md#createfromurlinput)), required. Its fields:
+  - `store` (`string`), required. A store name from the `stores` option.
+  - `owner` (`string`), required. The object's owner, from your app's own authorisation.
+  - `tenant` (`string`), optional. The object's tenant.
+  - `key` (`string`), optional. A key your app chooses, under the store's `keyPrefix`. Without it the component chooses, as for an upload.
+  - `url` (`string`), required. The URL to `GET` the bytes from. It must answer with `content-length`.
+  - `allowPrivateNetwork` (`boolean`), optional. Lifts the URL guard's `https` and address rules for this call only.
+  - `contentType` (`string`), required. The object's type, which the store must accept and the bytes must be stored with.
+
+**Returns:** `Promise<{ jobId: string; id: ObjectId }>`: the job's id and the new object's id.
+
+**Errors:** when the call throws after the object was registered, the object is `failed` and the job too.
+
+- `the URL is refused:`: the URL guard refused `url` or a redirect. The code is `URL_REFUSED`.
+- `unknown store "`: `store` is not declared. The code is `NOT_FOUND`. The checks [`createUpload`](uploads.md#createupload) makes on the type, the key and the quota apply too, with the same messages and codes.
+- `source has no length`: the URL's answer has no `content-length`. The code is `PROVIDER`.
+- `the URL answered HTTP`: the URL answered with an error status. The code is `PROVIDER`.
+- `could not be reached on`: the request failed before an answer. The code is `PROVIDER`.
+- `bytes is over store "`: the length is over the store's `maxSize` or the provider's single-upload limit. The code is `TOO_LARGE`.
+- `nothing was found at the destination`: after the write, the provider held nothing at the key. The code is `PROVIDER`. Bytes of another length or type fail the same way, with the reason as the message.
+
+**Behaviour:**
+
+- The object is registered as `pending` (`origin: "url"`) before the URL is fetched. Its length is checked against `maxSize`, the single-upload limit and the quota before a byte is written; then it is written in one streamed `PUT`, verified, and accepted as an upload is: `ready`, its expiry scheduled, [`onUploaded`](hooks.md#onuploaded) queued.
+- The URL is never stored. One action's run time bounds the transfer.
+- The URL guard can't resolve names, so a public name that resolves to a private address gets through. When a URL comes from a user, check it against your own rules first, as the example does.
+
+**Example:**
+
+```ts
+/** Imports a file from a URL the caller gives, into their uploads. */
+export const importFromUrl = action({
+  args: { url: v.string(), contentType: v.string() },
+  handler: async (
+    ctx,
+    { url, contentType },
+  ): Promise<{ jobId: string; id: ObjectId }> => {
+    const owner = await ownerOf(ctx);
+    const { protocol, hostname } = new URL(url);
+    if (protocol !== "https:" || !IMPORT_HOSTS.includes(hostname)) {
+      throw new Error("imports are allowed only from the listed hosts");
+    }
+    return await objects.createFromUrl(ctx, {
+      store: "uploads",
+      owner,
+      url,
+      contentType,
+    });
+  },
+});
+```
+
+**See also:** [`UrlTarget`](types.md#urltarget), [The URL guard](../copy-and-move.md#the-url-guard).
+
+## `adopt`
+
+```ts
+adopt(ctx: MutationCtx | ActionCtx, input: AdoptInput): Promise<string>;
+```
+
+Register the objects already in a store under a prefix, as a job. It works from a mutation or an action, and returns the job's id.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `input` ([`AdoptInput`](types.md#adoptinput)), required. Its fields:
+  - `store` (`string`), required. A store name from the `stores` option.
+  - `prefix` (`string`), required. What to adopt, under the store's `keyPrefix`.
+  - `owner` (`string | FunctionReference<"query", "internal", { store: string; keys: string[] }, (string | null)[]>`), required. A fixed owner for every object, or your internal query that maps a batch of keys (at most 250) to their owners, in order, `null` to skip a key. Decided by your app's own rules, never by a caller.
+  - `tenant` (`string`), optional. The adopted objects' tenant, and whose objects the job reports `missing`. Without it, tenantless objects.
+
+**Returns:** `Promise<string>`: the job's id.
+
+**Errors:**
+
+- `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
+- `is not supported by this store`: the store is on Convex storage, which can't list. The code is `CAPABILITY`; the message reads `adopting objects is not supported by this store (list)`.
+- `invalid prefix: "`: `prefix` is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
+
+**Behaviour:**
+
+- The provider is listed a page of 1000 keys at a time and merged with the register. Each key not yet registered becomes a `ready` object with `origin: "adopted"`: its key exactly as listed, the listing's size and ETag, `readyAt` its last-modified time, counted in the store's quota. Nothing is copied or renamed, and no hook runs.
+- An adopted object has no `contentType`, because a listing doesn't return one. Set it with [`updateMetadata`](register.md#updatemetadata).
+- Skipped and counted in `progress.skipped`: keys the register can't take (a folder placeholder such as `dir/`, an empty segment), keys the owner query maps to `null`, and keys a delete still holds.
+- Registered objects of `tenant` under the prefix that the provider no longer has become `missing` items in [`jobItems`](#jobitems).
+- A second run registers nothing new, so it is safe to repeat. An owner query that answers a list of another length than its keys fails the job.
+
+**Example:**
+
+```ts
+/** Registers what is already under `legacy/` in the uploads bucket. */
+export const adoptLegacy = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<string> =>
+    await objects.adopt(ctx, {
+      store: "uploads",
+      prefix: "legacy/",
+      owner: internal.readmeExamples.legacyOwners,
+    }),
+});
+```
+
+**See also:** [`reconcile`](#reconcile), [Adoption](../adoption.md).
+
+## `reconcile`
+
+```ts
+reconcile(ctx: MutationCtx | ActionCtx, input: Omit<AdoptInput, "owner">): Promise<string>;
+```
+
+Report the drift between a prefix in a store and the register, as a job that writes no object. It works from a mutation or an action, and returns the job's id.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `input` ([`AdoptInput`](types.md#adoptinput) without `owner`), required. Its fields:
+  - `store` (`string`), required. A store name from the `stores` option.
+  - `prefix` (`string`), required. What to compare, under the store's `keyPrefix`.
+  - `tenant` (`string`), optional. Whose registered objects to check. Without it, only tenantless objects.
+
+**Returns:** `Promise<string>`: the job's id.
+
+**Errors:**
+
+- `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
+- `is not supported by this store`: the store is on Convex storage, which can't list. The code is `CAPABILITY`; the message reads `reconciling the register is not supported by this store (list)`.
+- `invalid prefix: "`: `prefix` is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
+
+**Behaviour:**
+
+- Keys adoption would register are counted in `progress.objects`, and keys it would skip in `progress.skipped`.
+- Registered objects of the `tenant` passed whose bytes the provider no longer has become `missing` items in [`jobItems`](#jobitems). Run it once per tenant to cover them all. What to do about a missing object (delete it, restore it with [`restoreFromUrl`](#restorefromurl)) is your app's call.
+
+**Example:**
+
+```ts
+/** Reports a tenant's drift: objects registered under its prefix that the bucket no longer has. */
+export const reconcileTenant = internalMutation({
+  args: { tenant: v.string() },
+  handler: async (ctx, { tenant }): Promise<string> =>
+    await objects.reconcile(ctx, {
+      store: "team",
+      prefix: `${tenant}/`,
+      tenant,
+    }),
+});
+```
+
+**See also:** [`adopt`](#adopt), [Find drift](../adoption.md#find-drift).
+
+## `job`
+
+```ts
+job(ctx: QueryCtx | MutationCtx | ActionCtx, jobId: string): Promise<JobStatus | null>;
+```
+
+A job's status and progress. It works from a query, a mutation or an action.
+
+**Parameters:**
+
+- `ctx` (`QueryCtx | MutationCtx | ActionCtx`), required.
+- `jobId` (`string`), required. An id a job-starting method returned.
+
+**Returns:** `Promise<JobStatus | null>`: the job ([`JobStatus`](types.md#jobstatus)), or `null` for an unknown id. Never the job's parameters, since a URL may be a write capability.
+
+**Behaviour:**
+
+- `progress` counts objects done, bytes moved and items failed; for `adopt` and `reconcile` it also counts keys `skipped`.
+- A `deletePrefix` job is `done` only once every object it took is deleted at the provider.
+- A job ends `failed` when every one of its items failed (`error` is then the first one's reason), or when one of its steps can't go on after its retries ran out.
+
+**Example:**
+
+```ts
+/** A job's progress, for the caller who started it; `null` for anyone else. */
+export const jobProgress = query({
+  args: { jobId: v.string() },
+  handler: async (ctx, { jobId }): Promise<JobStatus | null> => {
+    const owner = await ownerOf(ctx);
+    const row = await ctx.db
+      .query("jobs")
+      .withIndex("by_job", (q) => q.eq("jobId", jobId))
+      .unique();
+    if (row === null || row.owner !== owner) return null;
+    return await objects.job(ctx, jobId);
+  },
+});
+```
+
+**See also:** [`jobItems`](#jobitems), [Copy](../copy-and-move.md#copy).
+
+## `jobItems`
+
+```ts
+jobItems(ctx: QueryCtx | MutationCtx | ActionCtx, jobId: string, args: { status?: JobItemStatus; paginationOpts: PaginationOptions }): Promise<PaginationResult<JobItem>>;
+```
+
+A job's items, a page at a time, optionally of one status. It works from a query, a mutation or an action.
+
+**Parameters:**
+
+- `ctx` (`QueryCtx | MutationCtx | ActionCtx`), required.
+- `jobId` (`string`), required. An id a job-starting method returned.
+- `args` (`{ status?: JobItemStatus; paginationOpts: PaginationOptions }`), required. Its fields:
+  - `status` ([`JobItemStatus`](types.md#jobitemstatus)), optional. Only items of this status, such as `"failed"` or `"missing"`. Without it, every item.
+  - `paginationOpts` (`PaginationOptions`), required. Convex's pagination options, `{ numItems, cursor }`.
+
+**Returns:** `Promise<PaginationResult<JobItem>>`: Convex's page shape, `{ page, isDone, continueCursor }`, with each item as a [`JobItem`](types.md#jobitem). An unknown job id gives an empty, finished page.
+
+**Example:**
+
+```ts
+/** The objects a reconcile job found missing, a page at a time. */
+export const missingObjects = internalQuery({
+  args: { jobId: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (
+    ctx,
+    { jobId, paginationOpts },
+  ): Promise<PaginationResult<JobItem>> =>
+    await objects.jobItems(ctx, jobId, { status: "missing", paginationOpts }),
+});
+```
+
+**See also:** [`job`](#job), [`reconcile`](#reconcile).

@@ -22,6 +22,6 @@ Measured with `convex export --include-file-storage` and `convex import --replac
 - The import restores the component's tables with the **same document ids and creation times**, its files with the **same storage ids**, and the bytes. Object ids, and every reference your app holds to them, stay valid.
 - **Storage URLs change** between deployments (the host differs, and the component's id in the URL), which is why the component stores only storage ids and never a URL, and why you shouldn't store a Convex-storage link either: sign a fresh one.
 
-Objects in S3-compatible stores are not in the export: only their rows are. After importing into a deployment that uses other buckets, copy the bytes across (with your provider's tools, or `restoreFromUrl` from signed links to the old bucket), or point the stores at the same buckets.
+Objects in S3-compatible stores are not in the export: only their rows are. After importing into a deployment that uses other buckets, copy the bytes across (with your provider's tools, or [`restoreFromUrl`](reference/jobs.md#restorefromurl) from signed links to the old bucket), or point the stores at the same buckets.
 
 An export taken without `--include-file-storage` has the rows of Convex-storage objects but not their files.

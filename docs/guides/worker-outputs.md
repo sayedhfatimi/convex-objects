@@ -30,9 +30,9 @@ export const outputs: StoreInput = {
 };
 ```
 
-`pendingTtl` is how long a file may wait for its report before the sweep looks at it; `uploadTtl` is how long the worker has to send each file after asking for its link.
+[`pendingTtl`](../reference/stores.md#storespendingttl) is how long a file may wait for its report before the sweep looks at it; [`uploadTtl`](../reference/stores.md#storesuploadttl) is how long the worker has to send each file after asking for its link.
 
-Its key, in your `credentials` query's map:
+Its key, in your [`credentials`](../reference/hooks.md#credentials) query's map:
 
 ```ts
 /** Its key, read from env vars: an entry in your `credentials` query's map. */
@@ -141,11 +141,11 @@ export const outputsSent = mutation({
 });
 ```
 
-A worker that crashes after sending, before reporting, loses nothing: when a file's `pendingTtl` runs out, the sweep finds its bytes and completes it as if it had been reported (`onUploaded` sees `completedBy: "sweep"`). A file whose bytes never arrived fails, and its key is freed once its cleanup has run.
+A worker that crashes after sending, before reporting, loses nothing: when a file's `pendingTtl` runs out, the sweep finds its bytes and completes it as if it had been reported ([`onUploaded`](../reference/hooks.md#onuploaded) sees `completedBy: "sweep"`). A file whose bytes never arrived fails, and its key is freed once its cleanup has run.
 
 ## The manifest
 
-A small control object (which files the run has, when it finished) is written and registered in one step with `put`, from an action. Writing it again, when a run is extended, replaces it and keeps its id:
+A small control object (which files the run has, when it finished) is written and registered in one step with [`put`](../reference/server-side.md#put), from an action. Writing it again, when a run is extended, replaces it and keeps its id:
 
 ```ts
 /**
@@ -200,4 +200,4 @@ export const runLinks = query({
 });
 ```
 
-`downloadUrls` signs up to 500 links in one query, so a page can show a year of daily files at once.
+[`downloadUrls`](../reference/downloads.md#downloadurls) signs up to 500 links in one query, so a page can show a year of daily files at once.

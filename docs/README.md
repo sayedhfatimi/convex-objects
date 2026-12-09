@@ -47,7 +47,7 @@ These are the pages of the convex-objects documentation, in reading order. They 
 - [Server-side](reference/server-side.md): `put`, `read`, `head`, `listProvider`, `deletePrefix`.
 - [Jobs](reference/jobs.md): `copy`, `move`, `copyToUrl`, `restoreFromUrl`, `createFromUrl`, `adopt`, `reconcile`, `job`, `jobItems`.
 - [Bucket check](reference/check.md): `check`.
-- [Hooks and callbacks](reference/hooks.md): `credentials`, `onUploaded`, `onDeleted`, `envCredentials`.
+- [Hooks and callbacks](reference/hooks.md): `credentials`, `onUploaded`, `onDeleted`, `envCredentials`, `credentialsArgs`.
 - [React](reference/react.md): `uploadTo`, `useUpload`, `useTimeBucket`.
 - [Types](reference/types.md): every exported type, `ObjectsError` and the validators.
 - [Testing](reference/testing.md): the `@sayedhfatimi/convex-objects/test` helper.

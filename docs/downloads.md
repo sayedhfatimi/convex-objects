@@ -4,7 +4,7 @@ This page explains how download links are signed, why a link signed in a query n
 
 ## Links only for registered objects
 
-`downloadUrl` returns a signed `GET` for an object that is `ready` or `replacing`, by id or by `{ store, key, tenant? }`. What a `replacing` object serves depends on its key: with a key the component chose, the new version goes to a fresh key, so links keep serving the verified previous version; with a key your app chose, the new version overwrites the object in place, so once the uploader's `PUT` lands, every link to it serves the new bytes before they are verified ([Uploads](uploads.md#replacing-an-object)). For anything else (an unknown id, a key nobody registered, a pending, failed or deleted object) it returns `null`, never a link. Decide first whether the caller may read the object: the component can't.
+[`downloadUrl`](reference/downloads.md#downloadurl) returns a signed `GET` for an object that is `ready` or `replacing`, by id or by `{ store, key, tenant? }`. What a `replacing` object serves depends on its key: with a key the component chose, the new version goes to a fresh key, so links keep serving the verified previous version; with a key your app chose, the new version overwrites the object in place, so once the uploader's `PUT` lands, every link to it serves the new bytes before they are verified ([Uploads](uploads.md#replacing-an-object)). For anything else (an unknown id, a key nobody registered, a pending, failed or deleted object) it returns `null`, never a link. Decide first whether the caller may read the object: the component can't.
 
 ```ts
 /**
@@ -21,7 +21,7 @@ export const fileUrl = query({
 });
 ```
 
-A link lives for the store's `linkTtl` (an hour by default) or the `ttl` you pass, and never longer than the provider allows (7 days on SigV4 providers). On Convex storage a link is the file's serving URL, which doesn't expire; a `ttl` there throws `CAPABILITY`.
+A link lives for the store's [`linkTtl`](reference/stores.md#storeslinkttl) (an hour by default) or the `ttl` you pass, and never longer than the provider allows (7 days on SigV4 providers). On Convex storage a link is the file's serving URL, which doesn't expire; a `ttl` there throws `CAPABILITY`.
 
 ## Links signed in a query, and the ticking `at`
 
@@ -70,7 +70,7 @@ On a provider without them (B2, MaxIO, Spaces, Wasabi, Railway, `custom` and Con
 
 ## Many links at once
 
-`downloadUrls` signs a batch in one call, in order, with `null` in place of each object that gets no link. Refs by key fit data laid out by date or name. Here any member of a tenant reads its daily files:
+[`downloadUrls`](reference/downloads.md#downloadurls) signs a batch in one call, in order, with `null` in place of each object that gets no link. Refs by key fit data laid out by date or name. Here any member of a tenant reads its daily files:
 
 ```ts
 /** Links to the tenant's daily files, for any member, in order; `null` for a day not there. */
@@ -92,7 +92,7 @@ One query signs at most 500; from an action a longer list is split, all signed f
 
 ## Public URLs
 
-A store with `publicBaseUrl` (a CDN or custom domain in front of the bucket) gives each `ready` object a stable, unsigned URL: the base plus the encoded key. Use it for files that are public by design; pair it with `cacheControl` and `immutable` so a cached file never changes under its URL:
+A store with [`publicBaseUrl`](reference/stores.md#storespublicbaseurl) (a CDN or custom domain in front of the bucket) gives each `ready` object a stable, unsigned URL: the base plus the encoded key. Use it for files that are public by design; pair it with [`cacheControl`](reference/stores.md#storescachecontrol) and [`immutable`](reference/stores.md#storesimmutable) so a cached file never changes under its URL:
 
 ```ts
 /** Public files behind your CDN: stable unsigned URLs, never overwritten. */
@@ -115,8 +115,8 @@ export const assetUrl = query({
 });
 ```
 
-`publicUrl` returns `null` as `downloadUrl` does, and throws `CAPABILITY publicUrls` on a store without `publicBaseUrl`. Making the bucket or the CDN public is your provider set-up, not the component's.
+[`publicUrl`](reference/downloads.md#publicurl) returns `null` as `downloadUrl` does, and throws `CAPABILITY publicUrls` on a store without `publicBaseUrl`. Making the bucket or the CDN public is your provider set-up, not the component's.
 
 ## Reading on the server
 
-An action that needs the bytes itself uses `read`, which returns a fresh five-minute link and the headers to fetch it with, a byte range included: [Server-side work](server-side.md).
+An action that needs the bytes itself uses [`read`](reference/server-side.md#read), which returns a fresh five-minute link and the headers to fetch it with, a byte range included: [Server-side work](server-side.md).
