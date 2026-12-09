@@ -407,7 +407,12 @@ export async function checkStore(
 
   // CORS, where the provider lets the API read it.
   const needed = corsHeadersNeeded(store.config, caps);
-  const wanted = `PUT and GET from each app origin, with AllowedHeaders ${needed.join(", ")} and ExposeHeaders: ETag`;
+  // An upload's own Content-Disposition is signed into its link: not every
+  // store's uploads set one, so it is a hint, not a requirement.
+  const disposition = caps.storedHeaders
+    ? "; if uploads to this store set contentDisposition, allow content-disposition too"
+    : "";
+  const wanted = `PUT and GET from each app origin, with AllowedHeaders ${needed.join(", ")} and ExposeHeaders: ETag${disposition}`;
   if (!caps.corsReadable) {
     record(
       "cors",
@@ -445,7 +450,7 @@ export async function checkStore(
             : problems.join("; "),
           problems.length === 0
             ? undefined
-            : `In the bucket's CORS configuration: ${[...new Set(fixes)].join("; ")}`,
+            : `In the bucket's CORS configuration: ${[...new Set(fixes)].join("; ")}${disposition}`,
         );
       }
     } catch (e) {
