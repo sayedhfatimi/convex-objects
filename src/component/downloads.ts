@@ -187,8 +187,8 @@ async function signerFor(
 /**
  * A link for each ref, in order. `null` for a ref that is unregistered (for
  * a key-form ref, within its tenant), whose row isn't `ready` (a
- * `replacing` row's new bytes are unverified), or whose row's store the caller's config doesn't declare (a
- * retired store, another `Objects` instance's store): `null` rather than an
+ * `replacing` row's new bytes are unverified), or whose row's store the
+ * caller's config doesn't declare (a retired store, another `Objects` instance's store): `null` rather than an
  * error, because a ref the caller can't resolve with its own config and
  * credentials never gets a link.
  */
