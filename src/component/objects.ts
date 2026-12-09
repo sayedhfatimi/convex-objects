@@ -18,7 +18,7 @@ import {
 import { configForRow, recordConfig } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { resolveRef } from "./queries.js";
-import { checkType, essence } from "./uploadChecks.js";
+import { checkType, checkTypeLength, essence } from "./uploadChecks.js";
 import { adapterContext, RETRY, verifyPool } from "./verify.js";
 
 /**
@@ -42,6 +42,7 @@ export const updateMetadata = mutation({
   returns: v.null(),
   handler: async (ctx, { config, ref, metadata, contentType }) => {
     await recordConfig(ctx, config);
+    if (contentType !== undefined) checkTypeLength(contentType);
     const row = await resolveRef(ctx, ref);
     if (row === null) {
       throw new ObjectsError("NOT_FOUND", "no object registered there");
@@ -105,8 +106,8 @@ export const retypeTarget = internalQuery({
     v.object({
       store: v.string(),
       key: v.string(),
-      tenant: v.optional(v.string()),
       etag: v.optional(v.string()),
+      tenant: v.optional(v.string()),
       storeConfig: vStoreConfig,
       credentialsHandle: v.string(),
     }),
@@ -119,8 +120,8 @@ export const retypeTarget = internalQuery({
     return {
       store: row.store,
       key: row.key,
-      ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
       ...(row.etag === undefined ? {} : { etag: row.etag }),
+      ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
       storeConfig: found.store.config,
       credentialsHandle: found.config.credentialsHandle,
     };
@@ -151,8 +152,8 @@ export const retype = internalAction({
         key,
         contentType,
         etag,
-      });
         ...(job.etag === undefined ? {} : { expected: job.etag }),
+      });
       return null;
     } catch (e) {
       throw scrubError(e, secrets);
@@ -171,14 +172,14 @@ export const retyped = internalMutation({
     key: v.string(),
     contentType: v.string(),
     etag: v.string(),
-  },
     expected: v.optional(v.string()),
+  },
   returns: v.null(),
   handler: async (ctx, { id, key, contentType, etag, expected }) => {
     const row = await ctx.db.get(id);
     if (row?.status !== "ready" || row.key !== key) return null;
-    await ctx.db.patch(id, { contentType, etag, failure: undefined });
     if (row.etag !== expected) return null;
+    await ctx.db.patch(id, { contentType, etag, failure: undefined });
     return null;
   },
 });

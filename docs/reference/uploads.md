@@ -33,6 +33,7 @@ Register one upload as `pending` and return where its bytes go. It works from a 
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
 - `size must be a whole number of bytes, got`: `size` is negative or not a whole number. A plain `Error`.
 - `is not a content type`: `contentType` is not of the form `type/subtype`. The code is `TYPE_REFUSED`.
+- `a content type is at most`: `contentType`, parameters included, is longer than 255 characters. The code is `TYPE_REFUSED`; the message reads `a content type is at most 255 characters, got <n>`. The same bound applies wherever a content type is declared: `uploadLinks`, `replace`, `put`, `createFromUrl` and `updateMetadata`.
 - `" does not accept`: the store's `accept` doesn't take the type. The code is `TYPE_REFUSED`; the message reads `store "<store>" does not accept <type> (accepts <list>)`.
 - `bytes is over store "`: `size` is over a limit. The code is `TOO_LARGE`; the message reads `<size> bytes is over store "<store>"'s limit of <maxSize>`, or names the provider's `single-upload limit` (Convex storage) or `multipart limit` (10,000 parts of the largest part size).
 - `invalid key:`: `key` breaks a key rule (empty, not well-formed Unicode (a lone surrogate), longer than 1024 bytes, a control character, a backslash, an empty, `.` or `..` segment), or is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
