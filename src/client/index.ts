@@ -1118,7 +1118,10 @@ export class Objects {
     })) as PaginationResult<JobItem>;
   }
 
-  /** An owner's objects (every status), oldest first; optionally in one store. */
+  /**
+   * An owner's objects (every status); optionally in one store. In one
+   * store oldest first; without `store`, by store name, then oldest first.
+   */
   async list(
     ctx: RunQueryCtx,
     args: ListArgs,

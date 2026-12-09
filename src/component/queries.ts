@@ -142,7 +142,11 @@ export const get = query({
   },
 });
 
-/** An owner's objects, every status, oldest first; optionally in one store. Never a row a move left behind. */
+/**
+ * An owner's objects, every status; optionally in one store. In one store
+ * oldest first; without `store`, by store name, then oldest first. Never a
+ * row a move left behind.
+ */
 export const list = query({
   args: {
     owner: v.string(),

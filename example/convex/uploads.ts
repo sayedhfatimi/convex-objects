@@ -111,7 +111,7 @@ export const downloadUrl = query({
   },
 });
 
-/** The caller's objects, oldest first (tombstones included). */
+/** The caller's objects, tombstones included: by store, then oldest first. */
 export const listMine = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (
