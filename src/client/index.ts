@@ -898,7 +898,7 @@ export class Objects {
     target: { url: string; headers?: Record<string, string> },
   ): Promise<string> {
     return await asMutation(ctx).runMutation(
-      this.component.jobs.copy.copyToUrl,
+      this.component.jobs.urls.copyToUrl,
       { config: await this.config(), ref, ...target },
     );
   }
@@ -913,7 +913,7 @@ export class Objects {
     source: { url: string },
   ): Promise<string> {
     return await asMutation(ctx).runMutation(
-      this.component.jobs.copy.restoreFromUrl,
+      this.component.jobs.urls.restoreFromUrl,
       { config: await this.config(), ref, ...source },
     );
   }
@@ -928,7 +928,7 @@ export class Objects {
     input: CreateFromUrlInput,
   ): Promise<{ jobId: string; id: ObjectId }> {
     const { jobId, id } = await asMutation(ctx).runMutation(
-      this.component.jobs.copy.createFromUrl,
+      this.component.jobs.urls.createFromUrl,
       { config: await this.config(), ...input },
     );
     return { jobId, id: id as ObjectId };
