@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Location>https://example-bucket.s3.eu-west-1.amazonaws.com/u/podcast-episode-12.mp3</Location>
+  <Bucket>example-bucket</Bucket>
+  <Key>u/podcast-episode-12.mp3</Key>
+  <ETag>&quot;3858f62230ac3c915f300c664312c11f-9&quot;</ETag>
+</CompleteMultipartUploadResult>
