@@ -189,9 +189,10 @@ export default defineSchema({
 
   /**
    * Background jobs (copies, moves, URL transfers, adoption and
-   * reconciliation, prefix deletes). `params` are the job's own arguments, by kind; a URL
-   * and its headers (a write capability someone else signed) are dropped
-   * from them once the job finishes. Never a credential.
+   * reconciliation, prefix deletes). `params` are the job's own arguments,
+   * by kind. A URL transfer's URL and headers (a write capability someone
+   * else signed) are never stored: they are only arguments of the action
+   * that runs it. Never a credential.
    */
   jobs: defineTable({
     kind: vJobKind,
