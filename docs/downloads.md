@@ -4,7 +4,7 @@ This page explains how download links are signed, why a link signed in a query n
 
 ## Links only for registered objects
 
-`downloadUrl` returns a signed `GET` for an object that is `ready` (or `replacing`, which still serves its previous version), by id or by `{ store, key, tenant? }`. For anything else (an unknown id, a key nobody registered, a pending, failed or deleted object) it returns `null`, never a link. Decide first whether the caller may read the object: the component can't.
+`downloadUrl` returns a signed `GET` for an object that is `ready` or `replacing`, by id or by `{ store, key, tenant? }`. What a `replacing` object serves depends on its key: with a key the component chose, the new version goes to a fresh key, so links keep serving the verified previous version; with a key your app chose, the new version overwrites the object in place, so once the uploader's `PUT` lands, every link to it serves the new bytes before they are verified ([Uploads](uploads.md#replacing-an-object)). For anything else (an unknown id, a key nobody registered, a pending, failed or deleted object) it returns `null`, never a link. Decide first whether the caller may read the object: the component can't.
 
 ```ts
 /**

@@ -143,6 +143,7 @@ export function VideoUploader() {
   const current = useRef<string | null>(null);
   const { upload, progress, state, error, abort } = useUpload({
     create: async (file) => {
+      current.current = null; // a new upload: forget the last one's id
       const started = await start({
         title,
         contentType: file.type,

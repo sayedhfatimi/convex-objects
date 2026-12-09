@@ -7,7 +7,7 @@ The first release, 0.1.0: an object storage component for Convex, over S3-compat
 ### Added
 
 - The `Objects` client: one register of every object (id, owner, optional tenant, status, size, type, metadata, origin), with links signed only for registered objects, and lookups by id or by `{ store, key, tenant? }`.
-- Stores declared in code, on eleven provider presets: Amazon S3, Cloudflare R2, Backblaze B2, MinIO, MaxIO, DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage, `custom` and Convex file storage. Each preset declares its capabilities, and asking a store for one it lacks throws `CAPABILITY`. Every preset is experimental until its live probe passes.
+- Stores declared in code, on ten provider presets (Amazon S3, Cloudflare R2, Backblaze B2, MinIO, MaxIO, DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage and `custom`) and Convex file storage. Each preset declares its capabilities, and asking a store for one it lacks throws `CAPABILITY`. Every preset is experimental until its live probe passes.
 - Credentials from the app's own `credentials` query, per call, used in memory and never stored; `envCredentials` builds it from environment variable names.
 - Uploads: `createUpload` (a signed `PUT`, signed parts from an action for large files, or a Convex upload URL), `uploadLinks` for many app-chosen keys, `completeUpload` for one or a batch, and verification of size, type and quota before an object is `ready`. Upload links sign the declared size and `If-None-Match: *` where the provider honours them, and live for the store's `uploadTtl` (15 minutes by default).
 - `replace`, keeping an object's id; `updateMetadata`.
