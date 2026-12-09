@@ -29,7 +29,11 @@ SITE_PORT="$((PORT + 1))"
 docker network inspect "$NETWORK" >/dev/null 2>&1 ||
   docker network create "$NETWORK" >/dev/null
 
-if [ -n "$(docker ps -q --filter "name=^co-convex$")" ]; then
+# A running co-convex is reused only if it runs CONVEX_IMAGE; one on any
+# other image is replaced (its data goes with it).
+running_image="$(docker inspect -f '{{.Config.Image}}' co-convex 2>/dev/null || true)"
+if [ -n "$(docker ps -q --filter "name=^co-convex$")" ] &&
+  [ "$running_image" = "$CONVEX_IMAGE" ]; then
   echo "reusing co-convex" >&2
 else
   docker rm -f co-convex >/dev/null 2>&1 || true
