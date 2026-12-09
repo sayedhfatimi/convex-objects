@@ -230,7 +230,16 @@ afterEach(() => {
 });
 
 if (!minioTarget || !maxioTarget) {
-  test.skip("end to end (set S3_TEST_TARGETS with a minio and a maxio target)", () => {});
+  // CI sets REQUIRE_S3_TARGETS=1: there a missing target fails the run.
+  if (process.env.REQUIRE_S3_TARGETS === "1") {
+    test("end to end needs a minio and a maxio target in S3_TEST_TARGETS", () => {
+      expect.fail(
+        "REQUIRE_S3_TARGETS=1, but S3_TEST_TARGETS lacks a minio or a maxio target",
+      );
+    });
+  } else {
+    test.skip("end to end (set S3_TEST_TARGETS with a minio and a maxio target)", () => {});
+  }
 }
 
 describe.runIf(minioTarget && maxioTarget)(
