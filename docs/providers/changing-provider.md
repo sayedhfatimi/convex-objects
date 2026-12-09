@@ -35,15 +35,15 @@ export const moveAllToArchive = internalMutation({
 });
 ```
 
-**Watch the job** with `job` until it is `done`, and look at any failed items with `jobItems` and `status: "failed"`. Move each failed object again, by id, once you have seen why it failed.
+**Watch the job** with [`job`](../reference/jobs.md#job) until it is `done`, and look at any failed items with [`jobItems`](../reference/jobs.md#jobitems) and `status: "failed"`. Move each failed object again, by id, once you have seen why it failed.
 
 **Remove the old store** from your declarations once nothing is registered there, and delete the bucket at the provider when you are sure.
 
 ## What to expect
 
-- A move fires no hooks: `onUploaded` and `onDeleted` are for new and gone objects, and a moved object is neither.
+- A move fires no hooks: [`onUploaded`](../reference/hooks.md#onuploaded) and [`onDeleted`](../reference/hooks.md#ondeleted) are for new and gone objects, and a moved object is neither.
 - Each object keeps its metadata, content type, owner, tenant and expiry. Its key is chosen afresh by the destination store, as for an upload, unless you pass `to.keyPrefix` (on a provider with `appKeys`), which keeps each key under that prefix instead.
-- Across providers the bytes stream through Convex actions; objects over the destination's `streamCopyMax` go up in parts, one per step, and resume after a failure. Large stores take time, and cost the egress of the source provider.
+- Across providers the bytes stream through Convex actions; objects over the destination's [`streamCopyMax`](../reference/stores.md#storesstreamcopymax) go up in parts, one per step, and resume after a failure. Large stores take time, and cost the egress of the source provider.
 - An object replaced while it is being moved fails that item (each copy pins its source's ETag); move it again.
 - Under a quota, a move within one store counts each object twice until it finishes. A move to another store counts it against the destination's quota.
 - Moving to or from Convex storage on a self-hosted backend needs `CONVEX_CLOUD_ORIGIN` reachable from inside the backend ([Self-hosting](../self-hosting.md)).

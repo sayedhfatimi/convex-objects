@@ -24,7 +24,7 @@ export default app;
 
 ## One store and its credentials
 
-Write `convex/objects.ts`: one `Objects` client for the whole app, the stores it uses, and the `credentials` query that hands the component each store's key when it needs it. This one declares a single private store on Cloudflare R2 and reads its key from two environment variables:
+Write `convex/objects.ts`: one [`Objects`](../reference/objects-client.md#objects) client for the whole app, the stores it uses, and the [`credentials`](../reference/hooks.md#credentials) query that hands the component each store's key when it needs it. This one declares a single private store on Cloudflare R2 and reads its key from two environment variables:
 
 <!-- sample: condensed -->
 ```ts
@@ -63,7 +63,7 @@ export const credentials = internalQuery({
 
 Set the two variables on your deployment (`bunx convex env set R2_ACCESS_KEY_ID …`). The bucket needs a CORS rule before a browser can upload to it, and a key scoped to it: [Buckets](buckets.md) has both for each provider, and the [bucket check](../bucket-check.md) tells you what is still wrong. To try the component without a bucket, declare a store on Convex's own file storage instead: [Convex file storage](convex-storage.md).
 
-Every store is checked when `Objects` is constructed, so a declaration the provider can't serve (an R2 store without `accountId`, a `cacheControl` on a provider that drops it) fails when your functions load, not at the first upload.
+Every store is checked when `Objects` is constructed, so a declaration the provider can't serve (an R2 store without [`accountId`](../reference/stores.md#storesaccountid), a [`cacheControl`](../reference/stores.md#storescachecontrol) on a provider that drops it) fails when your functions load, not at the first upload.
 
 ## A first upload
 
@@ -98,7 +98,7 @@ async function requireMine(
 }
 ```
 
-An upload is two calls with the bytes in between. `startUpload` registers a `pending` object and returns where the browser sends its bytes (a signed `PUT` straight to the bucket); `finishUpload` reports them sent, and the component checks what arrived (it exists, fits `maxSize`, has the declared type) before the object becomes `ready`:
+An upload is two calls with the bytes in between. `startUpload` registers a `pending` object and returns where the browser sends its bytes (a signed `PUT` straight to the bucket); `finishUpload` reports them sent, and the component checks what arrived (it exists, fits [`maxSize`](../reference/stores.md#storesmaxsize), has the declared type) before the object becomes `ready`:
 
 ```ts
 /** Starts the caller's upload and returns where the browser sends the bytes. */
@@ -139,7 +139,7 @@ export const finishUpload = mutation({
 });
 ```
 
-In the browser, `useUpload` from `@sayedhfatimi/convex-objects/react` runs both, sends the bytes with progress, and picks a single `PUT`, a multipart upload or a Convex upload from what `startUpload` returned:
+In the browser, [`useUpload`](../reference/react.md#useupload) from `@sayedhfatimi/convex-objects/react` runs both, sends the bytes with progress, and picks a single `PUT`, a multipart upload or a Convex upload from what `startUpload` returned:
 
 ```tsx
 /** Uploads one file through your two mutations, with progress. */

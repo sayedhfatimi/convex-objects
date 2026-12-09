@@ -1,0 +1,278 @@
+# Uploads
+
+Register uploads, hand the uploader a signed target, report the bytes sent, and replace an object with a new version. Every method here is on `Objects`; construct it as described in [Objects client](objects-client.md#objects). Types are in [Types](types.md).
+
+An upload has two calls around the bytes. `createUpload` (or `uploadLinks`, or `replace`) registers it and returns a target; the browser or worker sends the bytes straight to the provider; `completeUpload` reports them sent, and the component verifies what arrived before the object is `ready`.
+
+## `createUpload`
+
+```ts
+createUpload(ctx: MutationCtx | ActionCtx, input: CreateUploadInput): Promise<{ id: ObjectId; target: UploadTarget }>;
+```
+
+Register one upload as `pending` and return where its bytes go. It works from a mutation or an action; a multipart upload starts only from an action.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `input` ([`CreateUploadInput`](types.md#createuploadinput)), required. Its fields:
+  - `store` (`string`), required. A store name from the [`stores`](objects-client.md#stores) option.
+  - `owner` (`string`), required. Whom the object belongs to, from your app's own authorisation, never from client arguments. Quotas count per owner.
+  - `tenant` (`string`), optional. The object's tenant. Without it the object has none.
+  - `contentType` (`string`), required. The declared type, of the form `type/subtype`. The store's [`accept`](stores.md#storesaccept) must take it, and the bytes must be stored with it.
+  - `size` (`number`), required. The declared size in bytes, a whole number. Checked against [`maxSize`](stores.md#storesmaxsize) and the quota now, and against the real size at verification.
+  - `key` (`string`), optional. A key your app chooses, under the store's [`keyPrefix`](stores.md#storeskeyprefix). Without it the component chooses: `keyPrefix` followed by the object's id on an S3 store, the storage id on Convex storage.
+  - `metadata` (`Record<string, unknown>`), optional. Your own data, kept in the register only.
+  - `expiresAt` (`number`), optional. When the object is deleted, in epoch milliseconds. Wins over the store's [`expireAfter`](stores.md#storesexpireafter).
+  - `contentDisposition` (`string`), optional. The object's own `Content-Disposition`, which every download then carries. Needs `storedHeaders`.
+
+**Returns:** `Promise<{ id: ObjectId; target: UploadTarget }>`: the new object's id ([`ObjectId`](types.md#objectid)) and where its bytes go ([`UploadTarget`](types.md#uploadtarget)).
+
+**Errors:** nothing is registered when the call throws.
+
+- `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
+- `size must be a whole number of bytes, got`: `size` is negative or not a whole number. A plain `Error`.
+- `is not a content type`: `contentType` is not of the form `type/subtype`. The code is `TYPE_REFUSED`.
+- `" does not accept`: the store's `accept` doesn't take the type. The code is `TYPE_REFUSED`; the message reads `store "<store>" does not accept <type> (accepts <list>)`.
+- `bytes is over store "`: `size` is over a limit. The code is `TOO_LARGE`; the message reads `<size> bytes is over store "<store>"'s limit of <maxSize>`, or names the provider's `single-upload limit` (Convex storage) or `multipart limit` (10,000 parts of the largest part size).
+- `invalid key:`: `key` breaks a key rule (empty, longer than 1024 bytes, a control character, a backslash, an empty, `.` or `..` segment), or is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
+- `is already registered in store`: `key` is taken in the store, by any tenant. The code is `KEY_TAKEN`; the message reads `key "<key>" is already registered in store "<store>"`.
+- `is not supported by this store`: the store's provider lacks a capability the call needs. The code is `CAPABILITY`, with `data.capability` naming it: `appKeys` for a `key` on Convex storage, `storedHeaders` for a `contentDisposition` on MaxIO or Convex storage, `multipart` for a size past the single-`PUT` limit on a provider without multipart.
+- `multipart uploads start from an action`: from a mutation, `size` is at or past the store's `multipartThreshold` or the provider's single-`PUT` limit. The code is `CAPABILITY`, with `data.capability` `multipart`.
+- `'s quota of`: the upload would take the owner or the tenant over a [`quota`](stores.md#storesquota). The code is `QUOTA`; the message reads `the owner's quota of <n> objects in store "<store>" is used up`, or `the tenant's quota of <bytes> bytes in store "<store>" would be exceeded`.
+- `credentials callback failed`: your [`credentials`](hooks.md#credentials) query threw. The code is `CREDENTIALS`.
+- `credentials callback returned none for store "`: your query returned `null` for an S3 store. The code is `CREDENTIALS`.
+- `credentials callback returned no usable credentials for store "`: your query returned something other than [`S3Credentials`](types.md#s3credentials). The code is `CREDENTIALS`.
+- `is required for provider`: neither the store nor the credentials name a bucket. A plain `Error`; the message reads `store <store>: bucket is required for provider <provider>`.
+
+From an action, a multipart upload calls the provider to start it. If the provider refuses, the call throws its error (`PROVIDER`, scrubbed of credentials), and the object is `failed` with its quota released.
+
+**Behaviour:**
+
+- The target is a signed `PUT` (`kind: "put"`: send the bytes to `url` with every header in `headers`), a signed URL per part (`kind: "multipart"`: send each `partSize` slice to its URL and keep each reply's `ETag`), or a Convex upload URL (`kind: "convex"`: `POST` the file and keep the `storageId` it answers). [`uploadTo`](react.md#uploadto) sends any of them.
+- Upload links live for the store's [`uploadTtl`](stores.md#storesuploadttl) (15 minutes by default), counted from this call, whatever `linkTtl` is.
+- Where the provider can, the declared size is signed as `content-length` (`signedContentLength`), and a link to a key no object has ever held signs `If-None-Match: *` (`conditionalPut`), so it writes once.
+- The object is `pending` and holds its declared size in the quota until it is verified, fails, or its [`pendingTtl`](stores.md#storespendingttl) runs out and the sweep settles it.
+- Keys: `KEY_TAKEN` is per store across tenants, because tenants sharing a bucket would otherwise overwrite one object; prefix app keys with the tenant. A key stays taken while the provider may still be owed a delete for it (after a failed upload or a delete, up to `uploadTtl`), and on an [`immutable`](stores.md#storesimmutable) store for good.
+- Multipart, from an action: the object is registered first, then the provider's upload is started and every part signed, each part link for `uploadTtl`. Report it with its parts' ETags; the bucket's CORS rule must expose `ETag` for a browser to read them.
+
+**Example:**
+
+```ts
+/** Starts the caller's upload and returns where the browser sends the bytes. */
+export const startUpload = mutation({
+  args: { contentType: v.string(), size: v.number() },
+  handler: async (
+    ctx,
+    { contentType, size },
+  ): Promise<{ id: ObjectId; target: UploadTarget }> => {
+    const owner = await ownerOf(ctx); // from the identity, never an argument
+    return await objects.createUpload(ctx, {
+      store: "uploads",
+      owner,
+      contentType,
+      size,
+    });
+  },
+});
+```
+
+**See also:** [`completeUpload`](#completeupload), [`useUpload`](react.md#useupload), [Uploads](../uploads.md), [Video uploads](../guides/video-uploads.md).
+
+## `uploadLinks`
+
+```ts
+uploadLinks(ctx: MutationCtx | ActionCtx, input: UploadLinksInput): Promise<{ ids: ObjectId[]; targets: UploadTarget[] }>;
+```
+
+Register many uploads to keys your app chooses, and sign a `PUT` for each, in order. It works from a mutation (at most 500 items) or an action (any number, in transactions of 500).
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `input` ([`UploadLinksInput`](types.md#uploadlinksinput)), required. Its fields:
+  - `store` (`string`), required. A store name from the `stores` option.
+  - `owner` (`string`), required. Every object's owner, from your app's own authorisation.
+  - `tenant` (`string`), optional. Every object's tenant.
+  - `items` (`{ key: string; contentType: string; size?: number }[]`), required. One per upload:
+    - `key` (`string`), required. A key under the store's `keyPrefix`.
+    - `contentType` (`string`), required. The declared type.
+    - `size` (`number`), optional. The declared size in bytes. Required on a store with a quota.
+
+**Returns:** `Promise<{ ids: ObjectId[]; targets: UploadTarget[] }>`: an id and a `kind: "put"` target for each item, in the order of `items`.
+
+**Errors:** as [`createUpload`](#createupload), per item, and these:
+
+- `createBatch takes at most`: from a mutation, `items` has more than 500 entries. A plain `Error`; call it from an action to split a longer list.
+- `is not supported by this store`: the store is on Convex storage, which has no `appKeys`. The code is `CAPABILITY`; the message reads `app-chosen keys is not supported by this store (appKeys)`.
+- `has a quota, so every item needs a size`: an item has no `size` on a store with a quota. The code is `QUOTA`.
+- `multipart uploads start from an action`: an item is at or past the store's `multipartThreshold`. The code is `CAPABILITY`, from a mutation or an action alike: every item must fit one `PUT`. Use `createUpload` from an action for larger files.
+
+**Behaviour:**
+
+- One transaction takes at most 500 items: the quota is reserved for all of them at once, and every link shares one signing. From an action, a longer list is split into transactions of 500, committed one by one, so a failure partway (a `KEY_TAKEN` in the third chunk, say) leaves the earlier chunks registered: their objects stay `pending`, holding quota, until their `pendingTtl` runs out and the sweep completes or discards them.
+- Each link is hardened as `createUpload`'s is, and lives for the store's `uploadTtl`.
+- Report the batch with `completeUpload({ ids })`.
+
+**Example:**
+
+```ts
+export const outputLinks = action({
+  args: {
+    run: v.string(),
+    files: v.array(
+      v.object({ name: v.string(), contentType: v.string(), size: v.number() }),
+    ),
+  },
+  handler: async (
+    ctx,
+    { run, files },
+  ): Promise<{ ids: ObjectId[]; targets: UploadTarget[] }> => {
+    const worker = await ctx.runQuery(
+      internal.guides.workerOutputs.callingWorker,
+    );
+    return await objects.uploadLinks(ctx, {
+      store: "outputs",
+      owner: worker,
+      items: files.map(({ name, contentType, size }) => ({
+        key: `runs/${worker}/${run}/${name}`,
+        contentType,
+        size,
+      })),
+    });
+  },
+});
+```
+
+**See also:** [`completeUpload`](#completeupload), [Many uploads at once](../uploads.md#many-uploads-at-once), [Worker outputs](../guides/worker-outputs.md).
+
+## `completeUpload`
+
+```ts
+completeUpload(ctx: MutationCtx | ActionCtx, input: CompleteUploadInput): Promise<void>;
+```
+
+Report uploads sent, so the component verifies them. It works from a mutation (at most 500 ids) or an action (any number, in transactions of 500), and returns once the verification is queued, not once it is done.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `input` ([`CompleteUploadInput`](types.md#completeuploadinput)), required. Either one upload by `id`, with its `parts` or `storageId`, or many by `ids`:
+  - `id` ([`ObjectId`](types.md#objectid)), optional. One upload, or a replacement, to report.
+  - `parts` (`{ partNumber: number; etag: string }[]`), optional. With `id`, for a multipart upload: each part's number and the `ETag` its `PUT` answered. Required for a multipart upload, refused for any other.
+  - `storageId` (`string`), optional. With `id`, for Convex storage: the `storageId` the upload URL answered. Required on a Convex store, refused on an S3 store.
+  - `ids` (`ObjectId[]`), optional. Many single-`PUT` uploads, such as a worker's batch from `uploadLinks`.
+
+**Returns:** `Promise<void>`. Read the outcome with [`get`](register.md#get): the object becomes `ready` or `failed`.
+
+**Errors:**
+
+- `completeUpload takes at most`: from a mutation, `ids` has more than 500 entries. A plain `Error`; call it from an action to split a longer list.
+- `no pending upload or replacement with id`: an id names no object awaiting an upload: unknown, already verified, failed or deleted. The code is `NOT_FOUND`.
+- `is multipart: complete it with its parts`: a multipart upload was reported without `parts`. A plain `Error`.
+- `is not multipart: it takes no parts`: `parts` was given for a single-`PUT` upload. A plain `Error`.
+- `complete it with its storageId`: an upload to a Convex store was reported without `storageId`. A plain `Error`.
+- `a storageId is only for Convex stores`: `storageId` was given for an upload to an S3 store. A plain `Error`.
+- `no Convex file with id`: `storageId` names no file of the component. The code is `NOT_FOUND`.
+- `was stored before upload`: the file was stored before the upload was created, so it can't be this upload's. The code is `KEY_INVALID`.
+- `is already registered in store`: another object, in any Convex store, already holds the file. The code is `KEY_TAKEN`.
+
+**Behaviour:**
+
+- An id already reported is skipped, not queued again, so a worker's retry is harmless.
+- For each upload the component joins a multipart upload's parts at the provider, then checks the object: it must exist, fit the store's `maxSize`, be stored with the declared type, and its real size must still fit the quota. It then becomes `ready` with its real size and ETag, and [`onUploaded`](hooks.md#onuploaded) runs. Otherwise its bytes are deleted from the provider, and it becomes `failed` with the reason in `failure`, its quota released.
+- A `PUT` retried after its first attempt landed gets HTTP 412 where the link signed `If-None-Match: *`; report the upload anyway, and the bytes that are there are verified.
+- An upload nobody reports is settled by the sweep when its `pendingTtl` runs out, with `completedBy: "sweep"` in the hook's event.
+
+**Example:**
+
+```ts
+/** Reports the caller's upload sent; the component then verifies it. */
+export const finishUpload = mutation({
+  args: {
+    id: v.string(),
+    parts: v.optional(
+      v.array(v.object({ partNumber: v.number(), etag: v.string() })),
+    ),
+    storageId: v.optional(v.string()),
+  },
+  handler: async (ctx, { id, parts, storageId }): Promise<null> => {
+    await requireMine(ctx, id);
+    await objects.completeUpload(ctx, {
+      id: id as ObjectId,
+      ...(parts === undefined ? {} : { parts }), // multipart
+      ...(storageId === undefined ? {} : { storageId }), // Convex storage
+    });
+    return null;
+  },
+});
+```
+
+**See also:** [`createUpload`](#createupload), [`uploadTo`](react.md#uploadto), [How an upload works](../uploads.md#how-an-upload-works).
+
+## `replace`
+
+```ts
+replace(ctx: MutationCtx | ActionCtx, ref: ObjectRef, input: ReplaceInput): Promise<{ id: ObjectId; target: UploadTarget }>;
+```
+
+Start a new version of a `ready` object, keeping its id, and return where the new version goes; report it with `completeUpload({ id })` (on Convex storage with its `storageId`, multipart with its `parts`). It works from a mutation or an action; a multipart replacement starts only from an action.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `ref` ([`ObjectRef`](types.md#objectref)), required. The object to replace, by id or `{ store, key, tenant? }`.
+- `input` ([`ReplaceInput`](types.md#replaceinput)), required. Its fields:
+  - `contentType` (`string`), required. The new version's type, which the store must accept.
+  - `size` (`number`), required. The new version's declared size in bytes, verified as on upload.
+  - `expiresAt` (`number`), optional. A new expiry, in epoch milliseconds, from when the new version is verified. Without it the object keeps the expiry it had, or none.
+
+**Returns:** `Promise<{ id: ObjectId; target: UploadTarget }>`: the object's own id, and where the new version goes, as for [`createUpload`](#createupload).
+
+**Errors:**
+
+- `no object at`: `ref` names no registered object. The code is `NOT_FOUND`.
+- `is immutable: its objects can't be replaced`: the object's store is [`immutable`](stores.md#storesimmutable). The code is `IMMUTABLE`.
+- `only a ready object can be replaced`: the object is not `ready` (nor `replacing`). The code is `NOT_READY`; the message reads `object <id> is <status>: only a ready object can be replaced`.
+- `is verifying its replacement`: an earlier replacement was reported and is being verified. The code is `NOT_READY`.
+- `the previous replacement is still being checked; retry later`: an earlier replacement's verification ran out of retries, and the sweep has yet to settle it. The code is `NOT_READY`.
+- `has too many replacements in flight; retry after the upload link expires`: four superseded replacements still have live upload links. The code is `QUOTA`.
+- `size must be a whole number of bytes, got`: as for `createUpload`. A plain `Error`.
+- `bytes is over store "`: the new version is over the store's `maxSize` or the provider's limit. The code is `TOO_LARGE`.
+- `is not a content type`: as for `createUpload`. The code is `TYPE_REFUSED`.
+- `" does not accept`: the store's `accept` doesn't take the new type. The code is `TYPE_REFUSED`.
+- `multipart uploads start from an action`: from a mutation, the new version is at or past the store's `multipartThreshold`. The code is `CAPABILITY`.
+- `'s quota of`: the larger size would take the owner or the tenant over a quota. The code is `QUOTA`.
+- `credentials callback failed`: your `credentials` query threw, or the other credentials errors of `createUpload`. The code is `CREDENTIALS`.
+
+**Behaviour:**
+
+What links serve until the new version is verified depends on who chose the object's key:
+
+- **A key the component chose** (and every Convex-storage object): the new version goes to a fresh key (a new file on Convex storage). The object stays `ready` and every link keeps serving the verified old version. Once the new version is verified the object moves to it and the old key is deleted; a failed replace leaves the old version intact and serving.
+- **A key your app chose:** the provider overwrites the object in place, and the object is `replacing` until the new version is verified. Links are still signed for a `replacing` object, for its one key: once the uploader's `PUT` lands, every link to the object, signed before or during the replace, serves the new bytes **before they are verified**. If verification fails, the object becomes `failed` and its previous version is gone, overwritten by the bytes that failed.
+
+An app that must never serve unverified bytes should let the component choose the keys of objects it replaces.
+
+- Once verified, the object takes the new size, ETag and type, and [`onUploaded`](hooks.md#onuploaded) runs with `replaced: true`.
+- A replace not yet reported is superseded by the next one (to a new fresh key for a component key). The quota holds the larger of the old and new sizes until the new one is verified, plus each superseded replacement's size until its upload link expires.
+- A link to a fresh key signs `If-None-Match: *` where the provider honours it; a replace of an app-chosen key never does, since overwriting is the point.
+- The object keeps its own `Content-Disposition`, if it was uploaded with one, and its expiry unless `expiresAt` is passed: the store's `expireAfter` applies at the first upload only.
+
+**Example:**
+
+```ts
+/** Starts a new version of the caller's file; finish it with `finishUpload`. Its id stays the same. */
+export const startReplace = mutation({
+  args: { id: v.string(), contentType: v.string(), size: v.number() },
+  handler: async (
+    ctx,
+    { id, contentType, size },
+  ): Promise<{ id: ObjectId; target: UploadTarget }> => {
+    await requireMine(ctx, id);
+    return await objects.replace(ctx, id as ObjectId, { contentType, size });
+  },
+});
+```
+
+**See also:** [`completeUpload`](#completeupload), [`put`](server-side.md#put), [Replacing an object](../uploads.md#replacing-an-object).

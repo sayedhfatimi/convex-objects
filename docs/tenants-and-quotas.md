@@ -31,7 +31,7 @@ async function memberOf(ctx: {
 }
 ```
 
-The tenant reaches your `credentials` query too, so one store declaration can serve a bucket per tenant: the store names no bucket, and each tenant's credentials name theirs ([Credentials and the security model](security.md#a-bucket-per-tenant)):
+The tenant reaches your [`credentials`](reference/hooks.md#credentials) query too, so one store declaration can serve a bucket per tenant: the store names no bucket, and each tenant's credentials name theirs ([Credentials and the security model](security.md#a-bucket-per-tenant)):
 
 ```ts
 /**
@@ -50,7 +50,7 @@ export const team: StoreInput = {
 
 ## Keys across tenants
 
-Lookups by key are **scoped to the tenant**: `getByKey` and every `{ store, key, tenant }` ref see only objects of that tenant, and a ref without a tenant sees only objects without one. One tenant can't read another's object by guessing its key.
+Lookups by key are **scoped to the tenant**: [`getByKey`](reference/register.md#getbykey) and every `{ store, key, tenant }` ref see only objects of that tenant, and a ref without a tenant sees only objects without one. One tenant can't read another's object by guessing its key.
 
 Key **uniqueness** is not scoped: a key can be registered once per store, whatever the tenant, and a second upload to it throws `KEY_TAKEN`. In a shared bucket two tenants holding one key would be writing one physical object, so the component refuses the second. Start every app-chosen key with the tenant:
 
@@ -97,12 +97,12 @@ export const dayLinks = query({
 
 ## Quotas
 
-A store may limit what each owner, and each tenant, holds: bytes, a count of objects, or both, in its `quota`. The `team` store in the Tenants section limits each member to 10 GB, and each tenant to 1 TB and a million objects.
+A store may limit what each owner, and each tenant, holds: bytes, a count of objects, or both, in its [`quota`](reference/stores.md#storesquota). The `team` store in the Tenants section limits each member to 10 GB, and each tenant to 1 TB and a million objects.
 
 - `perOwner` counts each owner's objects within a tenant; `perTenant` counts the whole tenant's (objects without a tenant count together).
 - A quota is checked when an upload is registered, against everything counted so far **including pending uploads**, and checked again with the real size once the bytes are verified; an upload over it throws `QUOTA`, or fails verification.
-- Pending uploads hold their declared size until they are verified, fail, or run out their `pendingTtl`. `uploadLinks` without a `size` is allowed only on a store without a quota.
-- A `replace` holds the larger of the old and new sizes until it is verified ([Uploads](uploads.md#replacing-an-object)); a move within one store counts the object twice until it finishes ([Copy and move](copy-and-move.md#move)).
+- Pending uploads hold their declared size until they are verified, fail, or run out their [`pendingTtl`](reference/stores.md#storespendingttl). [`uploadLinks`](reference/uploads.md#uploadlinks) without a `size` is allowed only on a store without a quota.
+- A [`replace`](reference/uploads.md#replace) holds the larger of the old and new sizes until it is verified ([Uploads](uploads.md#replacing-an-object)); a move within one store counts the object twice until it finishes ([Copy and move](copy-and-move.md#move)).
 - Deleting releases the object's share once its bytes are gone. Adopted objects count from the moment they are registered.
 
 Totals are counters the component keeps as objects change, never summed on read, so a quota check costs the same at ten objects or ten million.

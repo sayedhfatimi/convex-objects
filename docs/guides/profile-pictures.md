@@ -2,13 +2,13 @@
 
 People upload a profile picture from the browser, and everyone signed in sees it next to their name. A new picture replaces the old one, and the old one is deleted.
 
-The key idea: a picture becomes the profile's only once its bytes are verified. The browser sends the file straight to the bucket, but the profile is changed in your `onUploaded` hook, which runs only after the component has checked what arrived. The store's `accept` and `maxSize` refuse the wrong file before any bytes move, and the check catches anything that slipped past.
+The key idea: a picture becomes the profile's only once its bytes are verified. The browser sends the file straight to the bucket, but the profile is changed in your [`onUploaded`](../reference/hooks.md#onuploaded) hook, which runs only after the component has checked what arrived. The store's [`accept`](../reference/stores.md#storesaccept) and [`maxSize`](../reference/stores.md#storesmaxsize) refuse the wrong file before any bytes move, and the check catches anything that slipped past.
 
 Every Convex sample here is copied from [`example/convex/guides/profilePictures.ts`](../../example/convex/guides/profilePictures.ts), and every React sample from [`example/web/guides/ProfilePicture.tsx`](../../example/web/guides/ProfilePicture.tsx); `bun run check` type-checks both and runs the flow as a test.
 
 ## Before you start
 
-You need the set-up from [Get started](../get-started/README.md): the component installed, `convex/objects.ts` with your `objects` client and its `credentials` query, and a bucket with a CORS rule for your app's origin ([Buckets](../get-started/buckets.md)). In the samples, `objects` is that client; put the functions in `convex/profiles.ts`, add `profiles` to `defineSchema`, and use the builders from `./_generated/server`.
+You need the set-up from [Get started](../get-started/README.md): the component installed, `convex/objects.ts` with your `objects` client and its [`credentials`](../reference/hooks.md#credentials) query, and a bucket with a CORS rule for your app's origin ([Buckets](../get-started/buckets.md)). In the samples, `objects` is that client; put the functions in `convex/profiles.ts`, add `profiles` to `defineSchema`, and use the builders from `./_generated/server`.
 
 ## The store
 
@@ -41,7 +41,7 @@ export const credentials = internalQuery({
 });
 ```
 
-Set `onUploaded` in your `Objects` options to the hook below, or call it from the hook you already have: it ignores other stores.
+Set `onUploaded` in your [`Objects`](../reference/objects-client.md#objects) options to the hook below, or call it from the hook you already have: it ignores other stores.
 
 ## The profile
 
@@ -109,7 +109,7 @@ export const finishAvatarUpload = mutation({
 });
 ```
 
-In the browser, the file input offers only the accepted types, and `useUpload` runs the two mutations around the upload:
+In the browser, the file input offers only the accepted types, and [`useUpload`](../reference/react.md#useupload) runs the two mutations around the upload:
 
 ```tsx
 /** The picker: the browser offers only the types the store accepts. */

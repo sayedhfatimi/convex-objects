@@ -4,7 +4,7 @@ This page covers copying and moving objects between stores, across providers, an
 
 ## Copy
 
-`copy` starts a **job** that copies one object, or every registered object under a prefix, to another store, and returns the job's id. Each copy is a new object (`origin: "copy"`) with the source's type and metadata, checked against the destination's limits and quota, and `ready` (with `onUploaded`) once its bytes there are verified. The source is untouched:
+[`copy`](reference/jobs.md#copy) starts a **job** that copies one object, or every registered object under a prefix, to another store, and returns the job's id. Each copy is a new object (`origin: "copy"`) with the source's type and metadata, checked against the destination's limits and quota, and `ready` (with [`onUploaded`](reference/hooks.md#onuploaded)) once its bytes there are verified. The source is untouched:
 
 ```ts
 /** Your table: which caller started which job. */
@@ -28,7 +28,7 @@ export const archiveCopy = mutation({
 });
 ```
 
-Watch a job with `job` (its status and progress: objects and bytes done, items failed) and `jobItems` (each object's own state). A job id says nothing about who started it, so keep that in your own table, as `jobs` does here, and check it before reporting progress:
+Watch a job with [`job`](reference/jobs.md#job) (its status and progress: objects and bytes done, items failed) and [`jobItems`](reference/jobs.md#jobitems) (each object's own state). A job id says nothing about who started it, so keep that in your own table, as `jobs` does here, and check it before reporting progress:
 
 ```ts
 /** A job's progress, for the caller who started it; `null` for anyone else. */
@@ -48,7 +48,7 @@ export const jobProgress = query({
 
 ## Move
 
-`move` is a copy that keeps each object's id: the object is repointed to the destination once its bytes there are verified, and then its source is deleted. Every reference your app holds (ids in your tables, links it signs later) stays valid:
+[`move`](reference/jobs.md#move) is a copy that keeps each object's id: the object is repointed to the destination once its bytes there are verified, and then its source is deleted. Every reference your app holds (ids in your tables, links it signs later) stays valid:
 
 ```ts
 /** Moves the caller's file to the archive: same id, so every reference stays valid. */
@@ -66,14 +66,14 @@ export const archiveMove = mutation({
 });
 ```
 
-- A move fires no hooks: the object is the same, in a new place. The row it leaves behind at the source is hidden from reads and purged once the source bytes are cleaned up, and runs no `onDeleted`.
+- A move fires no hooks: the object is the same, in a new place. The row it leaves behind at the source is hidden from reads and purged once the source bytes are cleaned up, and runs no [`onDeleted`](reference/hooks.md#ondeleted).
 - Under a quota, a move within one store counts the object twice until it finishes.
 - To change provider for a whole store, move its objects: [Changing provider](providers/changing-provider.md).
 
 ## How the bytes travel
 
 - **Same provider, same access key:** the provider copies server-side (`CopyObject`, and `UploadPartCopy` for large objects where the provider has it). No bytes pass through Convex.
-- **Across providers or keys:** the job streams the object through an action, from a `GET` at the source straight into the destination, never holding the body in memory. Up to the **destination** store's `streamCopyMax` (1 GiB by default, and never more than that provider's single-`PUT` limit) an object goes in one streamed `PUT`. Above it the job uses a multipart upload at the destination, one ranged part per step, so after a failure it resumes without re-sending the parts already done.
+- **Across providers or keys:** the job streams the object through an action, from a `GET` at the source straight into the destination, never holding the body in memory. Up to the **destination** store's [`streamCopyMax`](reference/stores.md#storesstreamcopymax) (1 GiB by default, and never more than that provider's single-`PUT` limit) an object goes in one streamed `PUT`. Above it the job uses a multipart upload at the destination, one ranged part per step, so after a failure it resumes without re-sending the parts already done.
 - **Convex storage** works as a source (ranged reads of its serving URL) and as a destination (a streamed upload), so moving between Convex storage and a bucket is the same job. On a self-hosted backend this needs `CONVEX_CLOUD_ORIGIN` reachable from inside the backend: [Self-hosting](self-hosting.md#copies-into-or-out-of-convex-storage).
 
 Every copy pins its source with `If-Match` on the ETag it started from, so a source replaced while it is being copied fails that item rather than stitching two versions together.
@@ -82,9 +82,9 @@ Every copy pins its source with `If-Match` on the ETag it started from, so a sou
 
 Three calls move bytes between an object and a URL your app passes, for systems that sign their own links:
 
-- `copyToUrl` streams an object to a write URL someone else signed (a backup target whose credentials your deployment never holds).
-- `restoreFromUrl` refills an object's bytes from a URL, keeping its id.
-- `createFromUrl` registers a new object and fills it from a URL.
+- [`copyToUrl`](reference/jobs.md#copytourl) streams an object to a write URL someone else signed (a backup target whose credentials your deployment never holds).
+- [`restoreFromUrl`](reference/jobs.md#restorefromurl) refills an object's bytes from a URL, keeping its id.
+- [`createFromUrl`](reference/jobs.md#createfromurl) registers a new object and fills it from a URL.
 
 ```ts
 /** Backs a file up to a write URL another system signed: this app holds no backup credential. */

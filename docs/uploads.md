@@ -4,10 +4,10 @@ This page explains how a file gets from a browser or a worker into a store: the 
 
 ## How an upload works
 
-1. **Your function authorises the caller and registers the upload.** `createUpload` checks the store's limits (`maxSize`, `accept`), its quota and its provider's capabilities, inserts a `pending` object and returns its id and a **target**: where the bytes go. A target is a signed `PUT` with the headers to send (`kind: "put"`), a signed URL per part (`kind: "multipart"`), or a Convex upload URL (`kind: "convex"`).
-2. **The browser or worker sends the bytes straight to the provider.** They never pass through Convex. In React, `useUpload` does this with progress and abort.
-3. **Your function reports the upload sent.** `completeUpload` (with the parts' ETags for multipart, the storage id for Convex storage) queues the verification.
-4. **The component verifies what arrived.** It asks the provider for the object: it must exist, fit the store's `maxSize` and have the declared type, and its real size must still fit the quota (the declared size was only the uploader's word). Then the object becomes `ready` with its real size and ETag, and your `onUploaded` hook runs. Anything else is deleted from the provider and the object becomes `failed`, with the reason in `failure`, and its quota is released.
+1. **Your function authorises the caller and registers the upload.** [`createUpload`](reference/uploads.md#createupload) checks the store's limits ([`maxSize`](reference/stores.md#storesmaxsize), [`accept`](reference/stores.md#storesaccept)), its quota and its provider's capabilities, inserts a `pending` object and returns its id and a **target**: where the bytes go. A target is a signed `PUT` with the headers to send (`kind: "put"`), a signed URL per part (`kind: "multipart"`), or a Convex upload URL (`kind: "convex"`).
+2. **The browser or worker sends the bytes straight to the provider.** They never pass through Convex. In React, [`useUpload`](reference/react.md#useupload) does this with progress and abort.
+3. **Your function reports the upload sent.** [`completeUpload`](reference/uploads.md#completeupload) (with the parts' ETags for multipart, the storage id for Convex storage) queues the verification.
+4. **The component verifies what arrived.** It asks the provider for the object: it must exist, fit the store's `maxSize` and have the declared type, and its real size must still fit the quota (the declared size was only the uploader's word). Then the object becomes `ready` with its real size and ETag, and your [`onUploaded`](reference/hooks.md#onuploaded) hook runs. Anything else is deleted from the provider and the object becomes `failed`, with the reason in `failure`, and its quota is released.
 
 ```ts
 /** Starts the caller's upload and returns where the browser sends the bytes. */
@@ -50,11 +50,11 @@ export const finishUpload = mutation({
 
 Nothing is trusted from step 1 alone: a signed `PUT` can't cap a body's size on every provider, so the size and the type are checked at step 4 whatever the link allowed.
 
-A worker that sends the bytes and never reports back loses nothing. When an object's `pendingTtl` (24 hours by default) runs out, the sweep looks at the provider: valid bytes complete the object as if `completeUpload` had been called (the hook sees `completedBy: "sweep"`); otherwise the upload is aborted, any stray bytes are deleted and the object fails.
+A worker that sends the bytes and never reports back loses nothing. When an object's [`pendingTtl`](reference/stores.md#storespendingttl) (24 hours by default) runs out, the sweep looks at the provider: valid bytes complete the object as if `completeUpload` had been called (the hook sees `completedBy: "sweep"`); otherwise the upload is aborted, any stray bytes are deleted and the object fails.
 
 ## From a mutation or an action
 
-A single `PUT` or a Convex upload is signed in the same transaction that registers the object, so `createUpload` works from a mutation. A multipart upload starts with a call to the provider, which a mutation can't make: a file at or past the store's `multipartThreshold` (100 MiB by default), or past the provider's single-`PUT` limit, needs `createUpload` from an **action**. From a mutation such an upload throws `CAPABILITY`.
+A single `PUT` or a Convex upload is signed in the same transaction that registers the object, so `createUpload` works from a mutation. A multipart upload starts with a call to the provider, which a mutation can't make: a file at or past the store's [`multipartThreshold`](reference/stores.md#storesmultipartthreshold) (100 MiB by default), or past the provider's single-`PUT` limit, needs `createUpload` from an **action**. From a mutation such an upload throws `CAPABILITY`.
 
 ```ts
 /** As `startUpload`, from an action: past the store's multipart threshold the target has a URL per part. */
@@ -79,7 +79,7 @@ The [video uploads guide](guides/video-uploads.md) builds on this, with progress
 
 ## Keys
 
-By default the component chooses each object's key: the store's `keyPrefix` followed by the object's id, so keys can't collide and can't be guessed. An app that needs its own layout passes a `key`, which must sit under the store's `keyPrefix`:
+By default the component chooses each object's key: the store's [`keyPrefix`](reference/stores.md#storeskeyprefix) followed by the object's id, so keys can't collide and can't be guessed. An app that needs its own layout passes a `key`, which must sit under the store's `keyPrefix`:
 
 ```ts
 /** An upload to a key your app chooses: one per user and name, so a second is `KEY_TAKEN`. */
@@ -103,13 +103,13 @@ export const startNamedUpload = mutation({
 
 A key can be registered once per store. A second upload to it throws `KEY_TAKEN`, so two racing uploads (a worker's retry, two tabs) can't both win. This holds across tenants too: two tenants sharing a bucket would otherwise overwrite one object, so prefix your keys with the tenant ([Tenants and quotas](tenants-and-quotas.md)).
 
-A key stays taken while the provider may still be owed a delete for it: after a failed upload or a delete, until its cleanup has run, which waits until no upload link could still write to the key (up to the store's `uploadTtl`). On an `immutable` store a key is taken for good once anything registered it, a tombstone or a failed upload included.
+A key stays taken while the provider may still be owed a delete for it: after a failed upload or a delete, until its cleanup has run, which waits until no upload link could still write to the key (up to the store's [`uploadTtl`](reference/stores.md#storesuploadttl)). On an [`immutable`](reference/stores.md#storesimmutable) store a key is taken for good once anything registered it, a tombstone or a failed upload included.
 
 Keys may hold spaces, `+`, `=` and Unicode; they are signed, listed, copied and adopted exactly as given. Empty segments and a few other shapes are refused (`KEY_INVALID`).
 
 ## Multipart uploads
 
-Past the threshold the target carries one signed URL per part (`partSize`, 16 MiB by default, raised to the provider's minimum and until the parts fit its maximum count). The client `PUT`s each part, reads each reply's `ETag`, and reports the list with `completeUpload`; the component joins the parts at the provider and verifies the result as for any upload.
+Past the threshold the target carries one signed URL per part ([`partSize`](reference/stores.md#storespartsize), 16 MiB by default, raised to the provider's minimum and until the parts fit its maximum count). The client `PUT`s each part, reads each reply's `ETag`, and reports the list with `completeUpload`; the component joins the parts at the provider and verifies the result as for any upload.
 
 Two things follow for browsers:
 
@@ -123,8 +123,8 @@ A completed multipart upload can't be changed through its part links: the join c
 A signed single `PUT` stays valid until it expires, also after its object is verified. Three measures narrow what it can do afterwards, each where the provider supports it:
 
 - **The declared size is signed** as `content-length` (capability `signedContentLength`), so the provider refuses a body of any other length. The browser must send exactly the size it declared; `useUpload` checks the file's size before sending.
-- **A link to a fresh key signs `If-None-Match: *`** (capability `conditionalPut`), so it writes once. A retried `PUT` whose first attempt already landed gets HTTP 412: `completeUpload` still verifies the bytes that are there, and `useUpload` treats the 412 as sent. It is not signed for an app-chosen key that has had any earlier object (a tombstone included), for a `replace` of an app-chosen key, or for server-side writes, where overwriting is the point. Browsers need `if-none-match` in the bucket's CORS `AllowedHeaders` on these providers.
-- **Upload links are short-lived.** They live for the store's `uploadTtl`, not the download `linkTtl`, so a long download lifetime doesn't lengthen the window.
+- **A link to a fresh key signs `If-None-Match: *`** (capability `conditionalPut`), so it writes once. A retried `PUT` whose first attempt already landed gets HTTP 412: `completeUpload` still verifies the bytes that are there, and `useUpload` treats the 412 as sent. It is not signed for an app-chosen key that has had any earlier object (a tombstone included), for a [`replace`](reference/uploads.md#replace) of an app-chosen key, or for server-side writes, where overwriting is the point. Browsers need `if-none-match` in the bucket's CORS `AllowedHeaders` on these providers.
+- **Upload links are short-lived.** They live for the store's `uploadTtl`, not the download [`linkTtl`](reference/stores.md#storeslinkttl), so a long download lifetime doesn't lengthen the window.
 
 ## What a reused upload link can still do
 
@@ -143,7 +143,7 @@ A `replace` of an app-chosen key has a window of its own, whatever the provider:
 
 ## Many uploads at once
 
-`uploadLinks` registers many uploads to app-chosen keys and signs a `PUT` for each, in order; `completeUpload({ ids })` reports a batch. One transaction takes at most 500. From an action, a longer list is split into transactions of 500, committed one by one, so a failure partway (a `KEY_TAKEN` in the third chunk, say) leaves the earlier chunks registered: their objects stay `pending`, holding quota, until their `pendingTtl` runs out and the sweep completes or discards them. The [worker outputs guide](guides/worker-outputs.md) shows a worker doing this.
+[`uploadLinks`](reference/uploads.md#uploadlinks) registers many uploads to app-chosen keys and signs a `PUT` for each, in order; `completeUpload({ ids })` reports a batch. One transaction takes at most 500. From an action, a longer list is split into transactions of 500, committed one by one, so a failure partway (a `KEY_TAKEN` in the third chunk, say) leaves the earlier chunks registered: their objects stay `pending`, holding quota, until their `pendingTtl` runs out and the sweep completes or discards them. The [worker outputs guide](guides/worker-outputs.md) shows a worker doing this.
 
 ## Replacing an object
 
@@ -172,8 +172,8 @@ An app that must never serve unverified bytes should let the component choose th
 
 An `immutable` store refuses `replace` (`IMMUTABLE`), and so does an object whose replacement is being verified (`NOT_READY`). A replace that hasn't been reported is superseded by the next one. Until the new version is verified the quota holds the larger of the old and new sizes, plus each superseded replacement's size until its upload link expires; a fifth superseding replace while four such links are live throws `QUOTA`.
 
-A replace keeps the object's expiry unless it passes a new `expiresAt`; a store's `expireAfter` applies at the first upload only ([Housekeeping](housekeeping.md#expiry)).
+A replace keeps the object's expiry unless it passes a new `expiresAt`; a store's [`expireAfter`](reference/stores.md#storesexpireafter) applies at the first upload only ([Housekeeping](housekeeping.md#expiry)).
 
 ## Headers stored with the object
 
-A store's `cacheControl` is signed into every upload link and written with server-side writes, so the object carries it (useful behind a CDN). An upload may also set the object's own `contentDisposition`, which every download then carries. Both need the provider to keep headers on the object (`storedHeaders`): MaxIO and Convex storage don't, so a `cacheControl` store on MaxIO is refused when `Objects` is constructed, and a `contentDisposition` there throws `CAPABILITY`.
+A store's [`cacheControl`](reference/stores.md#storescachecontrol) is signed into every upload link and written with server-side writes, so the object carries it (useful behind a CDN). An upload may also set the object's own `contentDisposition`, which every download then carries. Both need the provider to keep headers on the object (`storedHeaders`): MaxIO and Convex storage don't, so a `cacheControl` store on MaxIO is refused when [`Objects`](reference/objects-client.md#objects) is constructed, and a `contentDisposition` there throws `CAPABILITY`.

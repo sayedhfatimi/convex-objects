@@ -4,7 +4,7 @@ This page explains the bucket check: a read-only test of a store's set-up that s
 
 ## Run it
 
-`check` runs from an action, for one store and the origins your app's pages are served from:
+[`check`](reference/check.md#check) runs from an action, for one store and the origins your app's pages are served from:
 
 ```ts
 /** Checks each S3 store for the app's origin; run it after any change to a bucket. */
@@ -41,7 +41,7 @@ The report has `ok` for the store and one result per step, each with a `detail` 
 | `clock`       | the provider's clock is within 5 minutes of your deployment's                        | sync the provider's clock (NTP); signed requests fail past 15 minutes                           |
 | `cors`        | each origin may `PUT` and `GET` with the headers uploads need, and `ETag` is exposed | add the origin, the method, the missing header or `ExposeHeaders: ETag`                         |
 
-The `cors` step requires the headers browser uploads to that store send: `content-type`; `if-none-match` where the provider has `conditionalPut`; `cache-control` where the store sets `cacheControl`. It also requires `ExposeHeaders: ETag`, which multipart uploads read from each part's reply ([Uploads](uploads.md#multipart-uploads)).
+The `cors` step requires the headers browser uploads to that store send: `content-type`; `if-none-match` where the provider has `conditionalPut`; `cache-control` where the store sets [`cacheControl`](reference/stores.md#storescachecontrol). It also requires `ExposeHeaders: ETag`, which multipart uploads read from each part's reply ([Uploads](uploads.md#multipart-uploads)).
 
 ## Where it can't see
 

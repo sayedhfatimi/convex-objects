@@ -6,15 +6,15 @@ The component never changes a bucket's settings: no CORS rule, no lifecycle rule
 
 ## What every bucket needs
 
-- **A bucket of its own**, or a key prefix of its own (`keyPrefix: "app/"`) in a shared one. The component writes only keys it registered, but `adopt` and `listProvider` see everything under the store's prefix.
+- **A bucket of its own**, or a key prefix of its own (`keyPrefix: "app/"`) in a shared one. The component writes only keys it registered, but [`adopt`](../reference/jobs.md#adopt) and [`listProvider`](../reference/server-side.md#listprovider) see everything under the store's prefix.
 - **A key scoped to that bucket**, allowed to list, read, write and delete objects in it, and to abort multipart uploads. The bucket check also reads the bucket's CORS configuration where the provider allows it, which needs one more permission; without it the check says so and you check CORS in the dashboard instead.
 - **A CORS rule**, if browsers upload or download directly (the usual case). It allows your app's origins to `PUT` and `GET`, with these headers:
-  - `AllowedHeaders`: `content-type` always; `if-none-match` on a store whose provider has `conditionalPut` (Amazon S3, R2 and MinIO); `cache-control` if the store sets `cacheControl`.
+  - `AllowedHeaders`: `content-type` always; `if-none-match` on a store whose provider has `conditionalPut` (Amazon S3, R2 and MinIO); `cache-control` if the store sets [`cacheControl`](../reference/stores.md#storescachecontrol).
   - `ExposeHeaders`: `ETag`. A multipart upload reads each part's `ETag` from the reply to its `PUT`; a browser can't read it unless the rule exposes it, and the upload fails with "the bucket's CORS rules must expose ETag".
 
   `content-length` needs no entry: the browser sets it itself, from the file.
 
-Server-side work (`put`, copies, moves, adoption, the check itself) runs in Convex, not in a browser, and needs no CORS.
+Server-side work ([`put`](../reference/server-side.md#put), copies, moves, adoption, the check itself) runs in Convex, not in a browser, and needs no CORS.
 
 ## Amazon S3
 
@@ -61,7 +61,7 @@ Server-side work (`put`, copies, moves, adoption, the check itself) runs in Conv
 
 ## Cloudflare R2
 
-1. Create the bucket. Declare the store with your account id (`accountId`, from the dashboard's R2 overview) and, for a bucket in a jurisdiction, `jurisdiction: "eu"` or `"fedramp"`.
+1. Create the bucket. Declare the store with your account id ([`accountId`](../reference/stores.md#storesaccountid), from the dashboard's R2 overview) and, for a bucket in a jurisdiction, `jurisdiction: "eu"` or `"fedramp"`.
 2. Under **R2 → Manage API tokens**, create a token with **Object Read & Write**, applied to that bucket only. Its access key id and secret are the store's credentials. If the token may not read the bucket's CORS configuration, the check's `cors` step reports `AccessDenied`; check the rule in the dashboard then.
 3. Under the bucket's **Settings → CORS policy**, add the same rule as for Amazon S3 (R2 takes the same JSON).
 
@@ -99,16 +99,16 @@ For a server on your own network, the component's URL guard refuses `http` and p
 Declare `provider: "maxio"` with its `endpoint` and a bucket. MaxIO accepts the MinIO root-user variables, and `MAXIO_DEFAULT_BUCKETS` creates buckets at start. It has fewer capabilities than MinIO ([Capabilities](../providers/README.md)):
 
 - It refuses any presigned `PUT` that signs a header other than `host`, so upload links sign neither the type, nor the size (`signedContentLength`), nor `if-none-match` (`conditionalPut`). Each upload is still verified when it is reported; see the remaining risk in [Uploads](../uploads.md#what-a-reused-upload-link-can-still-do).
-- It keeps no `Cache-Control` or `Content-Disposition` on an object (`storedHeaders`), so a MaxIO store with `cacheControl` is refused when `Objects` is constructed, and a `contentDisposition` on an upload throws `CAPABILITY`.
-- It ignores the response overrides of a download link, so `downloadUrl` with a `filename` throws `CAPABILITY`.
+- It keeps no `Cache-Control` or `Content-Disposition` on an object (`storedHeaders`), so a MaxIO store with `cacheControl` is refused when [`Objects`](../reference/objects-client.md#objects) is constructed, and a `contentDisposition` on an upload throws `CAPABILITY`.
+- It ignores the response overrides of a download link, so [`downloadUrl`](../reference/downloads.md#downloadurl) with a `filename` throws `CAPABILITY`.
 
 In testing, MaxIO answered a browser's CORS preflight with 403, so browser uploads to it need CORS set up on the server, which hasn't been verified; server-side work needs none.
 
 ## Upload links and their lifetime
 
-Every upload link (a single `PUT`, or each part of a multipart upload) lives for the store's `uploadTtl`, 15 minutes by default, separately from download links (`linkTtl`). Raise it for large files on slow connections: a part link that expires mid-upload fails that part with HTTP 403, and the React hook's error says to raise `uploadTtl`. Keep it short where it matters, because within `uploadTtl` a link can be reused, and what a reused link can still do depends on the provider: [Uploads](../uploads.md#what-a-reused-upload-link-can-still-do) has the table.
+Every upload link (a single `PUT`, or each part of a multipart upload) lives for the store's [`uploadTtl`](../reference/stores.md#storesuploadttl), 15 minutes by default, separately from download links ([`linkTtl`](../reference/stores.md#storeslinkttl)). Raise it for large files on slow connections: a part link that expires mid-upload fails that part with HTTP 403, and the React hook's error says to raise `uploadTtl`. Keep it short where it matters, because within `uploadTtl` a link can be reused, and what a reused link can still do depends on the provider: [Uploads](../uploads.md#what-a-reused-upload-link-can-still-do) has the table.
 
-On a provider with `conditionalPut` (Amazon S3, R2, MinIO), a link to a fresh key signs `If-None-Match: *`, so it writes once. A retried `PUT` whose first attempt already landed gets HTTP 412; that is harmless, because `completeUpload` still verifies the bytes that are there, and the React hook treats 412 as sent. This is also why browsers need `if-none-match` in `AllowedHeaders` on those providers.
+On a provider with `conditionalPut` (Amazon S3, R2, MinIO), a link to a fresh key signs `If-None-Match: *`, so it writes once. A retried `PUT` whose first attempt already landed gets HTTP 412; that is harmless, because [`completeUpload`](../reference/uploads.md#completeupload) still verifies the bytes that are there, and the React hook treats 412 as sent. This is also why browsers need `if-none-match` in `AllowedHeaders` on those providers.
 
 ## Check the bucket
 

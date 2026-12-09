@@ -4,9 +4,9 @@ This page explains how credentials reach the component and what it keeps and doe
 
 ## Credentials
 
-Your `credentials` query is an internal query of yours. The component calls it with `{ store, tenant, purpose }` every time it needs a key (to sign an upload or download link, or to call the provider for a check, a copy, a delete or a listing), uses the result in memory, and discards it. No access key, secret or session token is written to a table, a job row, a log line or an error message; provider error text is scrubbed of every credential string before it goes anywhere. What the component stores is a function handle for your query (a reference, not a secret).
+Your [`credentials`](reference/hooks.md#credentials) query is an internal query of yours. The component calls it with `{ store, tenant, purpose }` every time it needs a key (to sign an upload or download link, or to call the provider for a check, a copy, a delete or a listing), uses the result in memory, and discards it. No access key, secret or session token is written to a table, a job row, a log line or an error message; provider error text is scrubbed of every credential string before it goes anywhere. What the component stores is a function handle for your query (a reference, not a secret).
 
-For keys in environment variables, `envCredentials` builds the handler from the variables' names ([What your app writes](what-your-app-writes.md#the-credentials-query)). A variable that is missing throws naming the variable, and the component reports only that credentials couldn't be had (`CREDENTIALS`).
+For keys in environment variables, [`envCredentials`](reference/hooks.md#envcredentials) builds the handler from the variables' names ([What your app writes](what-your-app-writes.md#the-credentials-query)). A variable that is missing throws naming the variable, and the component reports only that credentials couldn't be had (`CREDENTIALS`).
 
 `purpose` says what the key is for (`upload`, `download`, `read`, `write`, `delete`, `list`, `copy`, `check`), so a query can return a narrower key per purpose where the provider supports it.
 
@@ -144,9 +144,9 @@ Run the action once by hand after deploying, so the cache exists before the firs
 ## What the component guarantees
 
 - **Every object is registered, and links are signed only for registered objects.** There is no call that signs a link for a key nobody registered: reads by key go through the register and return `null` for an unknown key.
-- **Uploads are verified.** An object becomes `ready` only once the provider holds it within the store's `maxSize`, with the declared type and within quota; anything else is deleted and the object fails ([Uploads](uploads.md)).
-- **Upload links are narrowed** where the provider allows: the size signed, a fresh key writable once, and a short `uploadTtl`. What a reused link can still do, per provider, is on [Uploads](uploads.md#what-a-reused-upload-link-can-still-do).
-- **Links serve verified bytes, with one exception.** A `replace` of an object whose key your app chose overwrites it in place: from the moment the uploader's `PUT` lands until verification, links to the object serve the new, unverified bytes, and if verification fails the object ends `failed` with its previous version gone. With keys the component chooses, a replacement goes to a fresh key and links serve only verified bytes, so an app that must never serve unverified bytes should let the component choose the keys of objects it replaces ([Uploads](uploads.md#replacing-an-object)).
+- **Uploads are verified.** An object becomes `ready` only once the provider holds it within the store's [`maxSize`](reference/stores.md#storesmaxsize), with the declared type and within quota; anything else is deleted and the object fails ([Uploads](uploads.md)).
+- **Upload links are narrowed** where the provider allows: the size signed, a fresh key writable once, and a short [`uploadTtl`](reference/stores.md#storesuploadttl). What a reused link can still do, per provider, is on [Uploads](uploads.md#what-a-reused-upload-link-can-still-do).
+- **Links serve verified bytes, with one exception.** A [`replace`](reference/uploads.md#replace) of an object whose key your app chose overwrites it in place: from the moment the uploader's `PUT` lands until verification, links to the object serve the new, unverified bytes, and if verification fails the object ends `failed` with its previous version gone. With keys the component chooses, a replacement goes to a fresh key and links serve only verified bytes, so an app that must never serve unverified bytes should let the component choose the keys of objects it replaces ([Uploads](uploads.md#replacing-an-object)).
 - **Download links are per object and time-limited** (except on Convex storage, whose serving URLs don't expire), and never outlive the provider's limit.
 - **URLs your app passes are guarded** in URL transfers, and never stored ([Copy and move](copy-and-move.md#the-url-guard)).
 - **A capability a store lacks is refused** at the call, by name, never quietly skipped.
@@ -156,4 +156,4 @@ Run the action once by hand after deploying, so the cache exists before the firs
 - **Who may do what.** The component can't see who is calling. Your functions authorise each caller and derive `owner` and `tenant` from `ctx.auth` or your own records, never from arguments, before calling the component.
 - **The bucket's own settings**: keeping it private, its CORS rule, its key's scope, lifecycle rules, Object Lock. The component never changes a bucket; the [bucket check](bucket-check.md) reads what it can.
 - **URLs from users.** The URL guard checks addresses written literally, not names that resolve to private addresses; check user-supplied URLs against your own rules.
-- **Public stores.** A store with `publicBaseUrl` serves every `ready` object at a stable unsigned URL; make sure only public files go there.
+- **Public stores.** A store with [`publicBaseUrl`](reference/stores.md#storespublicbaseurl) serves every `ready` object at a stable unsigned URL; make sure only public files go there.

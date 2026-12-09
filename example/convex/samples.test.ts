@@ -30,6 +30,7 @@ const referenceSources = Object.values(
         "./testing.test.ts",
         "../../src/client/index.ts",
         "../../src/shared/types.ts",
+        "../../src/shared/validators.ts",
         "../../src/test.ts",
         "../../src/component/convex.config.ts",
         "../../src/react/index.ts",
@@ -116,7 +117,7 @@ describe("documentation samples", () => {
         }
       }
     }
-    expect(checked).toBeGreaterThanOrEqual(68);
+    expect(checked).toBeGreaterThanOrEqual(220);
     expect(mismatched).toEqual([]);
   });
 
@@ -131,7 +132,7 @@ describe("documentation samples", () => {
         }
       }
     }
-    expect(checked).toBeGreaterThanOrEqual(8);
+    expect(checked).toBeGreaterThanOrEqual(10);
     expect(mismatched).toEqual([]);
   });
 

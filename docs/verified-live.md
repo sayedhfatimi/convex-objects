@@ -9,17 +9,17 @@ Every preset is **experimental** until its live probe passes; [Capabilities](pro
 Against real MinIO and MaxIO servers (the local containers `scripts/s3-up.sh` starts), by the provider integration suite (`bun run test:integration`):
 
 - signed `PUT` and `GET`, keys with spaces, `+`, `=` and Unicode round-tripping exactly, multipart uploads through part links, server-side copies and part copies, ranged reads, list paging and batch deletes;
-- each capability the two presets claim: on MinIO a signed `Content-Type`, `content-length` and `If-None-Match: *` are each enforced (a body of another length gets 403, a second `PUT` 412), download file names are honoured and stored headers kept; on MaxIO a presigned `PUT` signing any header but `host` is refused, so none of those is claimed, and a `cacheControl` store is refused;
+- each capability the two presets claim: on MinIO a signed `Content-Type`, `content-length` and `If-None-Match: *` are each enforced (a body of another length gets 403, a second `PUT` 412), download file names are honoured and stored headers kept; on MaxIO a presigned `PUT` signing any header but `host` is refused, so none of those is claimed, and a [`cacheControl`](reference/stores.md#storescachecontrol) store is refused;
 - the bucket check's results on a bucket without CORS, with a wrong secret (scrubbed from the error) and with a missing bucket.
 
 On a self-hosted Convex backend (the signing spike, `convex` 1.51.1):
 
-- upload links signed inside a component mutation and download links inside a component query work, and the app's `credentials` query is callable from both;
+- upload links signed inside a component mutation and download links inside a component query work, and the app's [`credentials`](reference/hooks.md#credentials) query is callable from both;
 - two calls in one five-minute bucket sign the identical URL, and a subscribed query is not re-run when the bucket rolls over (hence `useTimeBucket()`);
 - a 300 MiB object streams from one bucket into another through a component action with flat memory, and 200 MiB streams into Convex file storage;
 - `convex export --include-file-storage` and `convex import` carry the component's tables and files ([Self-hosting](self-hosting.md#export-and-import)).
 
-On the example app with a local deployment: single and multipart browser uploads to MinIO through `useUpload`, download links, a move to Convex storage keeping the id, and delete.
+On the example app with a local deployment: single and multipart browser uploads to MinIO through [`useUpload`](reference/react.md#useupload), download links, a move to Convex storage keeping the id, and delete.
 
 ## Not yet verified live
 

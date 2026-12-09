@@ -30,10 +30,10 @@ export const videos: StoreInput = {
 };
 ```
 
-- `multipartThreshold` and `partSize`: from 100 MiB a file goes up in 64 MiB parts. Each part is a request of its own, so a failed part is retried alone, and several go at once.
-- `uploadTtl`: every part's link is signed when the upload starts, and lives this long. The default, 15 minutes, is too short for a 20 GB file on a home connection, whose later parts would fail with HTTP 403 (the hook's error then says to raise `uploadTtl`). Six hours covers about 1 MB/s. A longer `uploadTtl` also leaves a single-`PUT` link reusable for longer, which matters less here: a multipart upload can't be changed once its parts are joined.
+- [`multipartThreshold`](../reference/stores.md#storesmultipartthreshold) and [`partSize`](../reference/stores.md#storespartsize): from 100 MiB a file goes up in 64 MiB parts. Each part is a request of its own, so a failed part is retried alone, and several go at once.
+- [`uploadTtl`](../reference/stores.md#storesuploadttl): every part's link is signed when the upload starts, and lives this long. The default, 15 minutes, is too short for a 20 GB file on a home connection, whose later parts would fail with HTTP 403 (the hook's error then says to raise `uploadTtl`). Six hours covers about 1 MB/s. A longer `uploadTtl` also leaves a single-`PUT` link reusable for longer, which matters less here: a multipart upload can't be changed once its parts are joined.
 
-Its key, in your `credentials` query's map:
+Its key, in your [`credentials`](../reference/hooks.md#credentials) query's map:
 
 ```ts
 /** Its key, read from env vars: an entry in your `credentials` query's map. */
@@ -115,7 +115,7 @@ export const finishVideoUpload = mutation({
 });
 ```
 
-When the person cancels, deleting the pending upload aborts its parts at the provider and releases its quota at once. Without it, the upload would wait out the store's `pendingTtl` before the sweep cleared it:
+When the person cancels, deleting the pending upload aborts its parts at the provider and releases its quota at once. Without it, the upload would wait out the store's [`pendingTtl`](../reference/stores.md#storespendingttl) before the sweep cleared it:
 
 ```ts
 /** The caller gave up: deleting the pending upload aborts its parts and frees its quota now. */
@@ -131,7 +131,7 @@ export const cancelVideoUpload = mutation({
 
 ## The page
 
-`useUpload` sends the parts four at a time, reports progress across all of them (0 to 100), and stops every part in flight on `abort()`. The page keeps the id of the upload in flight, so Cancel can delete it too:
+[`useUpload`](../reference/react.md#useupload) sends the parts four at a time, reports progress across all of them (0 to 100), and stops every part in flight on `abort()`. The page keeps the id of the upload in flight, so Cancel can delete it too:
 
 ```tsx
 export function VideoUploader() {
@@ -192,7 +192,7 @@ The hook's `upload` rejects with an `AbortError` when cancelled, which the page 
 
 ## The library
 
-A video joins its owner's library only once it is verified, from `onUploaded`:
+A video joins its owner's library only once it is verified, from [`onUploaded`](../reference/hooks.md#onuploaded):
 
 ```ts
 /** Your table: each person's finished videos. */
