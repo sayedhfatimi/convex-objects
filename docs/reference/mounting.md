@@ -12,6 +12,7 @@ const component = defineComponent("objects");
 component.use(workpool, { name: "verify" });
 component.use(workpool, { name: "transfer" });
 component.use(workpool, { name: "callbacks" });
+component.use(workpool, { name: "cleanup" });
 
 export default component;
 ```
@@ -25,9 +26,9 @@ The component definition, the default export of `@sayedhfatimi/convex-objects/co
 **Behaviour:**
 
 - The name you choose is the one place to keep consistent. `components.<name>` is the `component` you pass to `new Objects`, and `<name>` is the `name` you pass to [`register`](testing.md#register) in tests.
-- The component installs three Workpools of its own, named `verify`, `transfer` and `callbacks`, using `@convex-dev/workpool`. `verify` carries upload verification, provider deletes and content-type changes; `transfer` carries copy, move, adoption and prefix-delete jobs; `callbacks` carries the calls to your `onUploaded` and `onDeleted` hooks. They are part of the component: you do not mount them in your app.
+- The component installs four Workpools of its own, named `verify`, `transfer`, `callbacks` and `cleanup`, using `@convex-dev/workpool`. `verify` carries upload verification, provider deletes and content-type changes; `transfer` carries copy, move, adoption and prefix-delete jobs; `callbacks` carries the calls to your `onUploaded` and `onDeleted` hooks; `cleanup` (at most four at a time) carries a prefix delete's one-by-one provider deletes on a store without `batchDelete`, so they never hold up verification. They are part of the component: you do not mount them in your app.
 - To keep two separate sets of stores, mount the component twice under two names and construct one `Objects` for each mount.
-- In tests, `register` registers the same three Workpools.
+- In tests, `register` registers the same four Workpools.
 
 **See also:** [`Objects`](objects-client.md#objects), [`ComponentApi`](#componentapi), [Get started](../get-started/README.md#install), which shows the mount.
 

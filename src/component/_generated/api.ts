@@ -107,4 +107,5 @@ export const components = componentsGeneric() as unknown as {
   verify: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"verify">;
   transfer: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"transfer">;
   callbacks: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"callbacks">;
+  cleanup: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"cleanup">;
 };
