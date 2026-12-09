@@ -2,14 +2,16 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createFakeAdapter } from "../../src/providers/fake.js";
+import { capabilitiesOf, PRESETS } from "../../src/providers/presets.js";
 import {
   registerAdapter,
   resetAdapters,
 } from "../../src/providers/registry.js";
-import type { ObjectInfo } from "../../src/shared/types.js";
+import type { ObjectInfo, StoreConfig } from "../../src/shared/types.js";
 import { register } from "../../src/test.js";
 import { clock, NOW } from "../../test/harness.js";
-import { api, components } from "./_generated/api.js";
+import { api, components, internal } from "./_generated/api.js";
+import { FILE_NAME_PROVIDERS } from "./fileNames.js";
 import schema from "./schema.js";
 
 const modules = import.meta.glob(["./**/*.*s", "!./**/*.test.ts"]);
@@ -191,5 +193,40 @@ describe("example uploads", () => {
       "convex",
       "maxio",
     ]);
+  });
+
+  test("fileNameStores lists only the stores that can name a download", async () => {
+    const { t } = setup();
+    // MinIO has responseOverrides; Convex storage and MaxIO don't.
+    expect(await t.query(api.uploads.fileNameStores, {})).toEqual(["local"]);
+  });
+
+  test("the providers it trusts with a file name are exactly those with responseOverrides", () => {
+    for (const provider of [...Object.keys(PRESETS), "convex"]) {
+      const caps = capabilitiesOf({
+        provider,
+        bucket: "b",
+        accountId: "a",
+        endpoint: "https://s3.example.com",
+        region: "r",
+      } as StoreConfig);
+      expect(FILE_NAME_PROVIDERS.has(provider), provider).toBe(
+        caps.responseOverrides,
+      );
+    }
+  });
+});
+
+describe("probes", () => {
+  test("putListCopyDelete refuses a Convex-storage store up front, naming S3 stores", async () => {
+    const { t } = setup();
+    await expect(
+      t.action(internal.probes.putListCopyDelete, { store: "convex" }),
+    ).rejects.toThrow(
+      /putListCopyDelete is for S3 stores only .*"convex" is Convex storage/,
+    );
+    await expect(
+      t.action(internal.probes.putListCopyDelete, { store: "nope" }),
+    ).rejects.toThrow(/no store "nope"/);
   });
 });

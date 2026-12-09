@@ -154,6 +154,9 @@ function Upload({ stores }: { stores: string[] }) {
 }
 
 function ObjectList({ stores, at }: { stores: string[]; at: number }) {
+  // A download link named after the file needs `responseOverrides`: the
+  // page asks for one only where the store has it.
+  const fileNameStores = useQuery(api.uploads.fileNameStores) ?? [];
   const { results, status, loadMore } = usePaginatedQuery(
     api.uploads.listMine,
     {},
@@ -179,7 +182,13 @@ function ObjectList({ stores, at }: { stores: string[]; at: number }) {
         </thead>
         <tbody>
           {live.map((o) => (
-            <ObjectRow key={o.id} o={o} stores={stores} at={at} />
+            <ObjectRow
+              key={o.id}
+              o={o}
+              stores={stores}
+              namesFiles={fileNameStores.includes(o.store)}
+              at={at}
+            />
           ))}
         </tbody>
       </table>
@@ -195,10 +204,12 @@ function ObjectList({ stores, at }: { stores: string[]; at: number }) {
 function ObjectRow({
   o,
   stores,
+  namesFiles,
   at,
 }: {
   o: ObjectInfo;
   stores: string[];
+  namesFiles: boolean;
   at: number;
 }) {
   const remove = useMutation(api.uploads.remove);
@@ -234,7 +245,7 @@ function ObjectRow({
         {o.status === "ready" && (
           <Guard key={o.store}>
             <DownloadLink id={o.id} at={at} label="open" />{" "}
-            {filename && (
+            {filename && namesFiles && (
               <Guard key={o.store}>
                 <DownloadLink
                   id={o.id}
