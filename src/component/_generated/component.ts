@@ -27,7 +27,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       get: FunctionReference<
         "query",
         "internal",
-        { ref: string | { key: string; store: string } },
+        { ref: string | { key: string; store: string; tenant?: string } },
         null | {
           contentType?: string;
           createdAt: number;

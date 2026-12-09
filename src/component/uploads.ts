@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { adapterKindOf } from "../providers/presets.js";
 import { capabilityError } from "../providers/s3/errors.js";
 import { resolveTarget } from "../providers/s3/target.js";
 import { assertSafeKey, keyUnderPrefix } from "../shared/keys.js";
@@ -114,6 +115,10 @@ async function checkAppKey(
       `invalid key: "${key}" is not under store "${store.name}"'s prefix "${prefix}"`,
     );
   }
+  // Global per (store, key), across tenants: tenants sharing a bucket share
+  // its keys, so a second tenant's upload to a key another holds would
+  // overwrite the same physical object. Reads by key are tenant-scoped
+  // (`resolveRef`); taking a key is not.
   const rows = await rowsAtKey(ctx, store.name, key);
   // On an immutable store a key is never reused, tombstones included, so a
   // CDN-cached object never changes under its URL.
@@ -142,8 +147,8 @@ export type PendingInput = {
 /**
  * Checks one upload against the store (limits, type, key, stored headers) and
  * inserts its `pending` row, with `pendingExpiresAt` and a scheduled
- * `housekeeping.due` then. The key is the app's, else `keyPrefix + id`; a
- * Convex store's row gets its key (the storage id) on completion. Quota is the
+ * `housekeeping.due` then. The key is the app's, else `keyPrefix + id` on any
+ * S3 store; a Convex store's row gets its key (the storage id) on completion. Quota is the
  * caller's: a batch reserves once for all its rows.
  */
 export async function insertPending(
@@ -184,7 +189,10 @@ export async function insertPending(
     ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
   });
   let key = input.key;
-  if (key === undefined && store.caps.appKeys) {
+  // Every S3 store keys by `keyPrefix + id` by default (`appKeys: false` only
+  // refuses app-chosen keys); a Convex row's key is its storage id, known on
+  // completion.
+  if (key === undefined && adapterKindOf(store.config) === "s3") {
     key = store.config.keyPrefix + id;
     await ctx.db.patch(id, { key });
   }

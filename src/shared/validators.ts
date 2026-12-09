@@ -47,7 +47,11 @@ export const vObjectId = v.string();
 
 export const vObjectRef = v.union(
   vObjectId,
-  v.object({ store: v.string(), key: v.string() }),
+  v.object({
+    store: v.string(),
+    key: v.string(),
+    tenant: v.optional(v.string()),
+  }),
 );
 
 export const vLimits = v.object({
