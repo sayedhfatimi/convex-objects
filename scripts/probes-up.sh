@@ -11,6 +11,10 @@
 #     bunx convex env set "$name" "$value"
 #   done
 #
+# With CO_NETWORK set (a self-hosted backend on that docker network, as
+# scripts/convex-up.sh starts it), the endpoints are the containers' names
+# on it: http://co-minio:9000 and http://co-maxio:9000.
+#
 # The credentials are s3-up.sh's throwaway values for these local containers.
 # Remove the containers with `docker rm -f co-minio co-maxio`.
 set -euo pipefail
@@ -18,14 +22,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 TARGETS="$(scripts/s3-up.sh | sed -n 's/^S3_TEST_TARGETS=//p')" \
-  EXAMPLE_AUTH_KEY="${EXAMPLE_AUTH_KEY:-}" bun --eval '
+  EXAMPLE_AUTH_KEY="${EXAMPLE_AUTH_KEY:-}" CO_NETWORK="${CO_NETWORK:-}" bun --eval '
     const targets = JSON.parse(process.env.TARGETS);
+    const inNetwork = process.env.CO_NETWORK !== "";
     const lines = [];
     for (const [prefix, name] of [["LOCAL_S3", "minio"], ["MAXIO", "maxio"]]) {
       const t = targets.find((x) => x.name === name);
       if (!t) throw new Error(`s3-up.sh printed no ${name} target`);
       lines.push(
-        `${prefix}_ENDPOINT=${t.endpoint}`,
+        `${prefix}_ENDPOINT=${inNetwork ? `http://co-${name}:9000` : t.endpoint}`,
         `${prefix}_BUCKET=${t.bucket}`,
         `${prefix}_ACCESS_KEY=${t.accessKeyId}`,
         `${prefix}_SECRET_KEY=${t.secretAccessKey}`,

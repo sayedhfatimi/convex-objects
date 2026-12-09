@@ -10,5 +10,7 @@ app.use(objects, { name: "docs" });
 app.use(objects, { name: "profilePictures" });
 app.use(objects, { name: "videoUploads" });
 app.use(objects, { name: "workerOutputs" });
+// The self-hosted runtime probes' own stores (`backendProbes.ts`).
+app.use(objects, { name: "backendProbes" });
 
 export default app;
