@@ -87,7 +87,12 @@ describe("delete", () => {
     await expect(t.run((ctx) => objects.deleteMany(ctx, refs))).rejects.toThrow(
       /at most 500/,
     );
-    await t.action((ctx) => objects.deleteMany(ctx, refs));
+    const mutations = await t.action(async (ctx) => {
+      const run = vi.spyOn(ctx, "runMutation");
+      await objects.deleteMany(ctx, refs);
+      return run.mock.calls.length;
+    });
+    expect(mutations).toBe(2);
   });
 
   test("a provider delete failing 5 times leaves deleting with the reason, and the 1 h retry then succeeds", async () => {
@@ -154,6 +159,38 @@ describe("delete", () => {
     expect(await row(id)).toMatchObject({ status: "deleted" });
     expect(fake.objects.has(key)).toBe(false);
     expect(script.uploaded).toEqual([]);
+  });
+
+  test("a PUT that lands after a pending upload's delete is deleted once its link expires", async () => {
+    const { t, fake, objects, row, settle, advance, create, upload } = setup({
+      files: minio,
+    });
+    const { id, key } = await create();
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    // The upload link is still valid for its uploadTtl (15 min).
+    await upload(key, "late!", "image/png");
+    await advance(15 * 60_000);
+    expect(fake.objects.has(key)).toBe(false);
+    expect((await row(id))?.strays).toBeUndefined();
+  });
+
+  test("a PUT through an open replacement's link after the object's delete is deleted once the link expires", async () => {
+    const { t, fake, objects, row, settle, advance, ready, upload } = setup({
+      files: minio,
+    });
+    const { id } = await ready();
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const next = ((await row(id))?.replacing as { key?: string } | undefined)
+      ?.key as string;
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    await upload(next, "late", "image/png");
+    await advance(15 * 60_000);
+    expect(fake.objects.size).toBe(0);
   });
 
   test("deleting an open multipart upload aborts it", async () => {

@@ -10,7 +10,7 @@ import type {
   ObjectStatus,
 } from "../shared/types.js";
 import { vObjectInfo, vObjectRef } from "../shared/validators.js";
-import type { Doc } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import { type QueryCtx, query } from "./_generated/server.js";
 
 export const ping = query({
@@ -41,6 +41,27 @@ export async function rowsAtKey(
     .query("objects")
     .withIndex("by_store_key", (q) => q.eq("store", store).eq("key", key))
     .collect();
+}
+
+/**
+ * Whether a row other than `except` holds `key` in `store`: as the key of a
+ * live row, or as the key an open replacement writes to.
+ */
+export async function keyHeld(
+  ctx: Pick<QueryCtx, "db">,
+  store: string,
+  key: string,
+  except?: Id<"objects">,
+): Promise<boolean> {
+  const rows = await rowsAtKey(ctx, store, key);
+  if (rows.some((r) => r._id !== except && LIVE.has(r.status))) return true;
+  const replacing = await ctx.db
+    .query("objects")
+    .withIndex("by_store_replacing_key", (q) =>
+      q.eq("store", store).eq("replacing.key", key),
+    )
+    .collect();
+  return replacing.some((r) => r._id !== except);
 }
 
 /**

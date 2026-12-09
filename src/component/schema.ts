@@ -72,9 +72,20 @@ export default defineSchema({
     ),
     /**
      * Keys this row no longer points at whose bytes still await a provider
-     * delete (a component key's previous version after a replace).
+     * delete: a component key's previous version after a replace, an
+     * abandoned replacement's key (its open multipart aborted), and keys an
+     * upload link may still write to after a delete. A stray with `after`
+     * waits until then, when the link that could write it has expired.
      */
-    strays: v.optional(v.array(v.string())),
+    strays: v.optional(
+      v.array(
+        v.object({
+          key: v.string(),
+          uploadId: v.optional(v.string()),
+          after: v.optional(v.number()),
+        }),
+      ),
+    ),
     /** When a tombstone or a cleaned-up failure is purged from the register. */
     purgeAt: v.optional(v.number()),
   })
@@ -84,7 +95,9 @@ export default defineSchema({
     .index("by_owner", ["tenant", "owner", "store"])
     .index("by_store_status", ["store", "status"])
     // `verify.finished` finds the row its job verified.
-    .index("by_verifyWorkId", ["verifyWorkId"]),
+    .index("by_verifyWorkId", ["verifyWorkId"])
+    // An open replacement holds its key too: no other upload may take it.
+    .index("by_store_replacing_key", ["store", "replacing.key"]),
 
   /** Quota totals, pending uploads included; only stores with a quota have rows. */
   usage: defineTable({

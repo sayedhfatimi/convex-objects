@@ -22,10 +22,10 @@ import {
   mutation,
   type QueryCtx,
 } from "./_generated/server.js";
-import { configForRow, recordConfig } from "./config.js";
+import { configForRow, type NamedStore, recordConfig } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { enqueueDeleted } from "./hooks.js";
-import { LIVE, resolveRef, rowsAtKey } from "./queries.js";
+import { keyHeld, resolveRef } from "./queries.js";
 import { adjust, heldBytes } from "./usage.js";
 import { abortUpload, adapterContext, RETRY, verifyPool } from "./verify.js";
 
@@ -106,18 +106,27 @@ const vWork = v.object({
 /** Abort `uploadId` if set, and delete what is at `key` unless another live row holds it (`keep`). */
 type Work = { key: string; uploadId?: string; keep?: boolean };
 
+type Stray = NonNullable<Doc<"objects">["strays"]>[number];
+
+/** The strays whose provider work may run now: no upload link can write them any more. */
+export const strayDue = (s: Stray, now: number) =>
+  s.after === undefined || s.after <= now;
+
 /**
  * What the provider must still do for a row: everything a `deleting` row
  * points at (its key, an open replacement's key, open multiparts); a failed
- * row's key and open multipart; and every row's `strays`. Bytes at a key
- * another live row holds are kept (an app key reused after a failure); an
- * open multipart there is still aborted.
+ * row's key and open multipart; and every row's due `strays` (one with an
+ * `uploadId` is an abandoned multipart, which only needs aborting). Bytes at
+ * a key another live row holds, or an open replacement writes to, are kept
+ * (an app key reused after a failure); an open multipart there is still
+ * aborted.
  */
 async function workOf(
   ctx: Pick<QueryCtx, "db">,
   row: Doc<"objects">,
 ): Promise<Work[]> {
-  const work: { key?: string; uploadId?: string }[] = [];
+  const now = Date.now();
+  const work: { key?: string; uploadId?: string; keep?: boolean }[] = [];
   if (row.status === "deleting") {
     work.push({ key: row.key, uploadId: row.uploadId });
     if (row.replacing !== undefined) {
@@ -129,13 +138,20 @@ async function workOf(
   } else if (row.status === "failed" && row.purgeAt === undefined) {
     work.push({ key: row.key, uploadId: row.uploadId });
   }
-  for (const key of row.strays ?? []) work.push({ key });
+  for (const s of row.strays ?? []) {
+    if (!strayDue(s, now)) continue;
+    work.push(
+      s.uploadId === undefined
+        ? { key: s.key }
+        : { key: s.key, uploadId: s.uploadId, keep: true },
+    );
+  }
   const owed: Work[] = [];
-  for (const { key, uploadId } of work) {
+  for (const { key, uploadId, keep: abortOnly } of work) {
     // A Convex upload never completed has no key, and nothing to delete.
     if (key === undefined) continue;
-    const rows = await rowsAtKey(ctx, row.store, key);
-    const keep = rows.some((r) => r._id !== row._id && LIVE.has(r.status));
+    const keep =
+      abortOnly === true || (await keyHeld(ctx, row.store, key, row._id));
     if (keep && uploadId === undefined) continue;
     owed.push({
       key,
@@ -224,11 +240,48 @@ const sameWork = (a: Work, b: Work) =>
   a.key === b.key && a.uploadId === b.uploadId && a.keep === b.keep;
 
 /**
+ * Keys an upload link may still write after its row's delete, kept as
+ * strays until the link expires: a pending single PUT's key (signed at
+ * `createdAt`) and an open single-PUT replacement's (signed at its
+ * `startedAt`), both for the store's `uploadTtl`. A multipart's parts died
+ * with its abort; a Convex upload URL writes a new file, not a key.
+ */
+function lateStrays(
+  row: Doc<"objects">,
+  store: NamedStore,
+  now: number,
+): Stray[] {
+  if (adapterKindOf(store.config) === "convex") return [];
+  const ttl = store.config.uploadTtl * 1000;
+  const late: Stray[] = [];
+  if (
+    row.readyAt === undefined &&
+    row.key !== undefined &&
+    row.uploadId === undefined &&
+    row.createdAt + ttl > now
+  ) {
+    late.push({ key: row.key, after: row.createdAt + ttl });
+  }
+  const r = row.replacing;
+  if (
+    r?.key !== undefined &&
+    r.uploadId === undefined &&
+    r.startedAt + ttl > now
+  ) {
+    late.push({ key: r.key, after: r.startedAt + ttl });
+  }
+  return late;
+}
+
+/**
  * The provider work in `work` is done. A `deleting` row becomes a tombstone:
  * `deleted` at `deletedAt`, its quota released, the app's `onDeleted`
  * queued (for an object that was ever ready) and its purge scheduled after
- * the store's `tombstoneRetention`. A failed row is purged after the same
- * retention. Cleaned strays are dropped from the row.
+ * the store's `tombstoneRetention`; keys an unexpired upload link could
+ * still write become strays, cleaned again once it expires. A failed row is
+ * purged after the same retention. Cleaned strays are dropped from the row,
+ * and so are strays whose key another object now holds (nothing to delete
+ * there).
  */
 export const cleaned = internalMutation({
   args: { id: v.id("objects"), work: v.array(vWork) },
@@ -236,13 +289,33 @@ export const cleaned = internalMutation({
   handler: async (ctx, { id, work }) => {
     const row = await ctx.db.get(id);
     if (row === null) return null;
-    const done = (key: string) => work.some((w) => sameWork(w, { key }));
-    const strays = (row.strays ?? []).filter((key) => !done(key));
+    const now = Date.now();
+    const strays: Stray[] = [];
+    for (const s of row.strays ?? []) {
+      const done = work.some(
+        (w) => w.key === s.key && w.uploadId === s.uploadId,
+      );
+      if (done) continue;
+      const taken =
+        s.uploadId === undefined &&
+        strayDue(s, now) &&
+        (await keyHeld(ctx, row.store, s.key, id));
+      if (!taken) strays.push(s);
+    }
     const patch: Partial<Doc<"objects">> = {
       strays: strays.length > 0 ? strays : undefined,
     };
     if (row.status !== "deleting" && row.status !== "failed") {
       await ctx.db.patch(id, patch);
+      // A tombstone kept only for its strays is purged once they are gone.
+      if (
+        row.status === "deleted" &&
+        strays.length === 0 &&
+        row.purgeAt !== undefined &&
+        row.purgeAt <= now
+      ) {
+        await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id });
+      }
       return null;
     }
     // Work loaded before the row's current state (a stray cleanup that was
@@ -256,7 +329,6 @@ export const cleaned = internalMutation({
       return null;
     }
     const found = await configForRow(ctx, row);
-    const now = Date.now();
     const retention = (found?.store.config.tombstoneRetention ?? 0) * 1000;
     const purgeAt = now + retention;
     if (row.status === "failed") {
@@ -268,8 +340,9 @@ export const cleaned = internalMutation({
       await ctx.scheduler.runAt(purgeAt, internal.housekeeping.due, { id });
       return null;
     }
+    const late = found === null ? [] : lateStrays(row, found.store, now);
+    const kept = [...strays, ...late];
     await ctx.db.patch(id, {
-      ...patch,
       status: "deleted",
       deletedAt: now,
       purgeAt,
@@ -277,8 +350,12 @@ export const cleaned = internalMutation({
       uploadId: undefined,
       replacing: undefined,
       pendingExpiresAt: undefined,
+      strays: kept.length > 0 ? kept : undefined,
     });
     await ctx.scheduler.runAt(purgeAt, internal.housekeeping.due, { id });
+    for (const at of new Set(late.map((s) => s.after ?? now))) {
+      await ctx.scheduler.runAt(at, internal.housekeeping.due, { id });
+    }
     if (found === null) return null;
     await adjust(ctx, found.store, row.tenant, row.owner, {
       bytes: -heldBytes(row),

@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../test/app/script.js";
 import { HOUR, minio, NOW, type Row, setup } from "../../test/harness.js";
 import { resetAdapters } from "../providers/registry.js";
+import type { RuntimeConfig } from "../shared/types.js";
 import { ObjectsError } from "../shared/types.js";
+import type { Doc } from "./_generated/dataModel.js";
+import { storeOf } from "./config.js";
+import { freshKey } from "./uploads.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -15,6 +19,7 @@ afterEach(() => {
   resetAdapters();
 });
 
+const MiB = 1024 * 1024;
 const text = (bytes: Uint8Array | undefined) =>
   bytes === undefined ? undefined : new TextDecoder().decode(bytes);
 const replacing = (r: Row | null) =>
@@ -139,24 +144,65 @@ describe("replace with a component key", () => {
     expect(text(fake.objects.get(key)?.body)).toBe("old");
   });
 
-  test("an unreported replace is superseded by the next, to the same key", async () => {
-    const { t, objects, row, ready } = setup({ files: minio });
+  test("a superseding replace gets a fresh key: the first link can't reach the object, and its key is cleaned after the link expires", async () => {
+    const { t, fake, objects, row, settle, advance, ready, upload } = setup({
+      files: minio,
+    });
+    const { id, key } = await ready({}, "old");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const first = replacing(await row(id))?.key as string;
+    const { target } = await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const second = replacing(await row(id))?.key as string;
+    expect(second).not.toBe(first);
+    expect(target).toMatchObject({ headers: { "if-none-match": "*" } });
+    expect((await row(id))?.strays).toMatchObject([{ key: first }]);
+
+    await upload(second, "two", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "ready", key: second });
+    expect(fake.objects.has(key)).toBe(false);
+
+    // The first link is still valid: a late PUT lands at its own key only.
+    await upload(first, "one", "image/png");
+    expect(text(fake.objects.get(second)?.body)).toBe("two");
+    expect(fake.objects.has(first)).toBe(true);
+    await advance(15 * 60_000);
+    expect(fake.objects.has(first)).toBe(false);
+    expect((await row(id))?.strays).toBeUndefined();
+    expect(text(fake.objects.get(second)?.body)).toBe("two");
+  });
+
+  test("a key an open replacement writes to can't be taken by an app upload, and a fresh key skips keys taken", async () => {
+    const { t, objects, row, ready, create, inComponent } = setup({
+      files: minio,
+    });
     const { id } = await ready({}, "old");
     await t.run((ctx) =>
       objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
     );
-    const first = replacing(await row(id))?.key;
-    const { target } = await t.run((ctx) =>
-      objects.replace(ctx, id, { contentType: "image/png", size: 5 }),
-    );
-    expect(replacing(await row(id))).toMatchObject({
-      key: first,
-      declaredSize: 5,
+    const open = replacing(await row(id))?.key as string;
+    await expect(create({ key: open })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
     });
-    // The first link may have landed: the second can't be conditional.
-    expect(
-      (target as { headers: Record<string, string> }).headers,
-    ).not.toHaveProperty("if-none-match");
+
+    // A fresh key skips one an app upload has taken.
+    const other = await ready({}, "abc");
+    const at = Date.now();
+    const taken = `${other.id}.${at.toString(36)}`;
+    await create({ key: taken });
+    const fresh = await inComponent<string>(async (ctx) => {
+      const [{ config }] = (await ctx.db
+        .query("config")
+        .collect()) as unknown as [{ config: RuntimeConfig }];
+      const row = (await ctx.db.get(other.id)) as unknown as Doc<"objects">;
+      return freshKey(ctx as never, storeOf(config, "files"), row, at);
+    });
+    expect(fresh).toBe(`${taken}-2`);
   });
 
   test("a replace being verified refuses another (NOT_READY)", async () => {
@@ -193,7 +239,7 @@ describe("replace with a component key", () => {
     expect(await row(id)).toMatchObject({
       status: "ready",
       key: next,
-      strays: [key],
+      strays: [{ key }],
     });
     expect(fake.objects.has(key)).toBe(true);
     expect((await dues(id)).some((at) => at > Date.now())).toBe(true);
@@ -204,6 +250,33 @@ describe("replace with a component key", () => {
     expect(r).toMatchObject({ status: "deleted", key: next });
     expect(r?.strays).toBeUndefined();
     expect(fake.objects.size).toBe(0);
+  });
+
+  test("a stray whose key an app upload has since taken is dropped, the new bytes kept", async () => {
+    const { t, fake, objects, row, settle, advance, ready, upload, create } =
+      setup({ files: minio });
+    const { id, key } = await ready({}, "old");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const next = replacing(await row(id))?.key as string;
+    await upload(next, "new", "image/png");
+    fake.fail(
+      "delete",
+      5,
+      new ObjectsError("PROVIDER", "InternalError", undefined, { status: 500 }),
+    );
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect((await row(id))?.strays).toMatchObject([{ key }]);
+
+    const taker = await create({ key, size: 4 });
+    await upload(key, "mine", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id: taker.id }));
+    await settle();
+    await advance(60 * 60_000);
+    expect((await row(id))?.strays).toBeUndefined();
+    expect(text(fake.objects.get(key)?.body)).toBe("mine");
   });
 
   test("deleting an object mid-replace deletes both keys", async () => {
@@ -273,6 +346,31 @@ describe("replace with an app key", () => {
       key: "doc.json",
       size: 9,
       replaced: true,
+    });
+  });
+
+  test("an app-reported replace with identical bytes still fires onUploaded and takes its expiresAt", async () => {
+    const { t, objects, row, settle, ready, upload } = setup({ files: minio });
+    const { id } = await ready(
+      { key: "doc.json", contentType: "application/json" },
+      "{}",
+    );
+    const expiresAt = NOW + 5 * HOUR;
+    await t.run((ctx) =>
+      objects.replace(ctx, id, {
+        contentType: "application/json",
+        size: 2,
+        expiresAt,
+      }),
+    );
+    await upload("doc.json", "{}", "application/json");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "ready", expiresAt });
+    expect(script.uploaded.at(-1)).toMatchObject({
+      id,
+      replaced: true,
+      completedBy: "app",
     });
   });
 
@@ -462,5 +560,106 @@ describe("a provider failure while verifying a replacement", () => {
     expect(r?.strays).toBeUndefined();
     expect(fake.objects.has(next)).toBe(false);
     expect(fake.objects.has(key)).toBe(true);
+  });
+});
+
+describe("replace past the multipart threshold", () => {
+  test("from an action starts a multipart upload; a mutation refuses as create does", async () => {
+    const { t, fake, objects, row, settle, ready } = setup({ files: minio });
+    const { id, key } = await ready({}, "old");
+    const size = 200 * MiB;
+    await expect(
+      t.run((ctx) =>
+        objects.replace(ctx, id, { contentType: "video/mp4", size }),
+      ),
+    ).rejects.toThrow(/multipart uploads start from an action/);
+
+    const { id: same, target } = await t.action((ctx) =>
+      objects.replace(ctx, id, { contentType: "video/mp4", size }),
+    );
+    expect(same).toBe(id);
+    expect(target.kind).toBe("multipart");
+    const parts = (target as { parts: { url: string }[] }).parts;
+    expect(parts).toHaveLength(13);
+    expect(parts[0]?.url).toContain("ttl=900");
+    const open = replacing(await row(id)) as { key: string; uploadId?: string };
+    expect(open.uploadId).toBe("upload-1");
+    expect(await row(id)).toMatchObject({ status: "ready", key });
+
+    const etag = await fake.uploadPart(
+      {},
+      open.key,
+      "upload-1",
+      1,
+      new Blob(["mp4!"]).stream(),
+      4,
+    );
+    await t.run((ctx) =>
+      objects.completeUpload(ctx, { id, parts: [{ partNumber: 1, etag }] }),
+    );
+    await settle();
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      key: open.key,
+      size: 4,
+      contentType: "video/mp4",
+    });
+    expect(fake.objects.has(key)).toBe(false);
+    expect(script.uploaded.at(-1)).toMatchObject({ replaced: true });
+  });
+
+  test("a superseded multipart replacement is aborted", async () => {
+    const { t, fake, objects, settle, ready } = setup({ files: minio });
+    const { id } = await ready({}, "old");
+    await t.action((ctx) =>
+      objects.replace(ctx, id, { contentType: "video/mp4", size: 200 * MiB }),
+    );
+    expect(fake.uploads.size).toBe(1);
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    await settle();
+    expect(fake.uploads.size).toBe(0);
+  });
+});
+
+describe("Convex storage ids held by an open replacement", () => {
+  test("can't be claimed by another upload (KEY_TAKEN)", async () => {
+    const { t, objects, settle, inComponent } = setup({
+      media: { provider: "convex" },
+    });
+    const store = (body: string) =>
+      inComponent<string>((ctx) =>
+        ctx.storage.store(new Blob([body], { type: "image/png" })),
+      );
+    const create = () =>
+      t.run((ctx) =>
+        objects.createUpload(ctx, {
+          store: "media",
+          owner: "o",
+          contentType: "image/png",
+          size: 3,
+        }),
+      );
+    const a = await create();
+    const first = await store("aaa");
+    await t.run((ctx) =>
+      objects.completeUpload(ctx, { id: a.id, storageId: first }),
+    );
+    await settle();
+    const b = await create();
+    await t.run((ctx) =>
+      objects.replace(ctx, a.id, { contentType: "image/png", size: 3 }),
+    );
+    const next = await store("new");
+    // Reported, not yet verified: the replacement holds the file.
+    await t.run((ctx) =>
+      objects.completeUpload(ctx, { id: a.id, storageId: next }),
+    );
+    await expect(
+      t.run((ctx) =>
+        objects.completeUpload(ctx, { id: b.id, storageId: next }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "KEY_TAKEN" } });
   });
 });

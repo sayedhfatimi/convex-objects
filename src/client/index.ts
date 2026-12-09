@@ -557,19 +557,21 @@ export class Objects {
    * in place: the object is `replacing` meanwhile, and if verification fails
    * it is `failed` and its previous version is gone. An `immutable` store
    * refuses (`IMMUTABLE`); so does an object whose replacement is being
-   * verified (`NOT_READY`). The quota holds the larger of the old and new
-   * sizes until then. Past the store's multipart threshold it throws
-   * `CAPABILITY`.
+   * verified (`NOT_READY`). A replace not yet reported is superseded by the
+   * next. The quota holds the larger of the old and new sizes until then.
+   * Past the store's multipart threshold, from an action, it starts a
+   * multipart upload and returns a URL per part (complete it with its
+   * parts); from a mutation that throws `CAPABILITY`.
    */
   async replace(
     ctx: RunMutationCtx,
     ref: ObjectRef,
     input: ReplaceInput,
   ): Promise<{ id: ObjectId; target: UploadTarget }> {
-    const { id, target } = await asMutation(ctx).runMutation(
-      this.component.uploads.replace,
-      { config: await this.config(), ref, ...input },
-    );
+    const args = { config: await this.config(), ref, ...input };
+    const { id, target } = isAction(ctx)
+      ? await ctx.runAction(this.component.uploads.replaceFromAction, args)
+      : await asMutation(ctx).runMutation(this.component.uploads.replace, args);
     return { id: id as ObjectId, target };
   }
 

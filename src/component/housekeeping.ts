@@ -2,15 +2,20 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api.js";
 import { internalMutation } from "./_generated/server.js";
 import { configForRow } from "./config.js";
-import { enqueueClean, RETRY_LATER_MS, startDelete } from "./deletes.js";
+import {
+  enqueueClean,
+  RETRY_LATER_MS,
+  startDelete,
+  strayDue,
+} from "./deletes.js";
 import { discardUpload, enqueueVerify } from "./verify.js";
 
 /**
  * A row's scheduled check. Each row schedules its own (no cron, no scan of
  * the register): at `pendingExpiresAt` when created, at a replacement's
  * `pendingExpiresAt`, at `expiresAt` once ready, at `purgeAt` once a
- * tombstone or a cleaned-up failure, and an hour after provider work that
- * ran out of retries. A check that fires early, or for a state the row has
+ * tombstone or a cleaned-up failure, at a stray's `after`, and an hour
+ * after provider work that ran out of retries. A check that fires early, or for a state the row has
  * left, does nothing; one for a row that is gone does nothing. A row whose
  * config is gone is skipped: nothing about it can be done.
  *
@@ -21,10 +26,12 @@ import { discardUpload, enqueueVerify } from "./verify.js";
  *   nobody reported has no storage id to look at, and is discarded.
  * - An open replacement past its `pendingExpiresAt`: swept the same way.
  * - `ready` or `replacing` past `expiresAt`: deleted, as `delete` does.
- * - `deleting`, `failed` or anything with `strays`: its owed provider work
- *   runs (`deletes.clean`), retried hourly until it succeeds; a failed row
- *   is then kept for `tombstoneRetention`.
- * - `deleted` or `failed` past `purgeAt`: purged from the register.
+ * - `deleting`, `failed` or anything with strays due (no upload link can
+ *   write them any more): its owed provider work runs (`deletes.clean`),
+ *   retried hourly until it succeeds; a failed row is then kept for
+ *   `tombstoneRetention`.
+ * - `deleted` or `failed` past `purgeAt`, with no strays left: purged from
+ *   the register.
  */
 export const due = internalMutation({
   args: { id: v.id("objects") },
@@ -39,7 +46,13 @@ export const due = internalMutation({
         id,
       });
 
-    if (row.purgeAt !== undefined && row.purgeAt <= now) {
+    const straysDue = (row.strays ?? []).some((s) => strayDue(s, now));
+    // Purged once no stray awaits a provider delete.
+    if (
+      row.purgeAt !== undefined &&
+      row.purgeAt <= now &&
+      row.strays === undefined
+    ) {
       await ctx.db.delete(id);
       return null;
     }
@@ -83,7 +96,7 @@ export const due = internalMutation({
           await later();
           return null;
         }
-        if (row.strays !== undefined) await enqueueClean(ctx, id);
+        if (straysDue) await enqueueClean(ctx, id);
         return null;
       }
       case "deleting":
@@ -91,11 +104,10 @@ export const due = internalMutation({
         if (row.failure !== undefined) await enqueueClean(ctx, id);
         return null;
       case "failed":
-        if (row.purgeAt === undefined || row.strays !== undefined) {
-          await enqueueClean(ctx, id);
-        }
+        if (row.purgeAt === undefined || straysDue) await enqueueClean(ctx, id);
         return null;
       case "deleted":
+        if (straysDue) await enqueueClean(ctx, id);
         return null;
     }
   },
