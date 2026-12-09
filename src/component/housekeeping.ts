@@ -2,12 +2,8 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api.js";
 import { internalMutation } from "./_generated/server.js";
 import { configForRow } from "./config.js";
-import {
-  enqueueClean,
-  RETRY_LATER_MS,
-  startDelete,
-  strayDue,
-} from "./deletes.js";
+import { enqueueClean, RETRY_LATER_MS, startDelete } from "./deletes.js";
+import { linkExpiry, strayDue } from "./strays.js";
 import { discardUpload, enqueueVerify } from "./verify.js";
 
 /**
@@ -20,7 +16,8 @@ import { discardUpload, enqueueVerify } from "./verify.js";
  * config is gone is skipped: nothing about it can be done.
  *
  * - `pending` past `pendingExpiresAt`: the sweep. An upload already reported
- *   is being verified, so it is looked at again in an hour; otherwise it is
+ *   is being verified, so it is looked at again in an hour; one whose
+ *   single-PUT link is still live waits until it expires; otherwise it is
  *   marked `completedBy: "sweep"` and verified as a sweep (`verify.run`),
  *   which accepts valid bytes or discards the upload. A Convex upload
  *   nobody reported has no storage id to look at, and is discarded.
@@ -39,8 +36,17 @@ export const due = internalMutation({
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
     if (row === null) return null;
-    if ((await configForRow(ctx, row)) === null) return null;
+    const found = await configForRow(ctx, row);
+    if (found === null) return null;
     const now = Date.now();
+    // A sweep never runs while the upload's own link may still write: what
+    // it discards could be written again after it. It waits for the link.
+    const waitForLink = async (issuedAt: number | undefined) => {
+      const live = linkExpiry(issuedAt, found.store, now);
+      if (live === undefined) return false;
+      await ctx.scheduler.runAt(live, internal.housekeeping.due, { id });
+      return true;
+    };
     const later = () =>
       ctx.scheduler.runAfter(RETRY_LATER_MS, internal.housekeeping.due, {
         id,
@@ -66,6 +72,7 @@ export const due = internalMutation({
           await later();
           return null;
         }
+        if (await waitForLink(row.linkIssuedAt)) return null;
         if (row.key === undefined) {
           await discardUpload(ctx, row);
           return null;
@@ -87,6 +94,7 @@ export const due = internalMutation({
             await later();
             return null;
           }
+          if (await waitForLink(r.linkIssuedAt)) return null;
           if (r.key === undefined) {
             await discardUpload(ctx, row);
             return null;

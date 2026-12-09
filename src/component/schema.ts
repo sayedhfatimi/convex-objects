@@ -40,6 +40,12 @@ export default defineSchema({
     pendingExpiresAt: v.optional(v.number()),
     /** The open multipart upload's id, while one is open. */
     uploadId: v.optional(v.string()),
+    /**
+     * When the component last signed a single-PUT link to `key`: until the
+     * store's `uploadTtl` after it, a deleted key may be written again, so
+     * it is cleaned once more then.
+     */
+    linkIssuedAt: v.optional(v.number()),
     expiresAt: v.optional(v.number()),
     deletedAt: v.optional(v.number()),
     failure: v.optional(v.string()),
@@ -67,6 +73,13 @@ export default defineSchema({
         expiresAt: v.optional(v.number()),
         startedAt: v.number(),
         pendingExpiresAt: v.number(),
+        /** Tells this replacement from one that superseded it at the same key. */
+        attempt: v.optional(v.string()),
+        /** A multipart replacement, and whether its parts were joined. */
+        multipart: v.optional(v.boolean()),
+        joined: v.optional(v.boolean()),
+        /** When its single-PUT link was signed (as the row's `linkIssuedAt`). */
+        linkIssuedAt: v.optional(v.number()),
         completedBy: v.optional(v.union(v.literal("app"), v.literal("sweep"))),
       }),
     ),
