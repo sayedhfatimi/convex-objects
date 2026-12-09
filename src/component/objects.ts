@@ -106,6 +106,7 @@ export const retypeTarget = internalQuery({
       store: v.string(),
       key: v.string(),
       tenant: v.optional(v.string()),
+      etag: v.optional(v.string()),
       storeConfig: vStoreConfig,
       credentialsHandle: v.string(),
     }),
@@ -119,6 +120,7 @@ export const retypeTarget = internalQuery({
       store: row.store,
       key: row.key,
       ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
+      ...(row.etag === undefined ? {} : { etag: row.etag }),
       storeConfig: found.store.config,
       credentialsHandle: found.config.credentialsHandle,
     };
@@ -150,6 +152,7 @@ export const retype = internalAction({
         contentType,
         etag,
       });
+        ...(job.etag === undefined ? {} : { expected: job.etag }),
       return null;
     } catch (e) {
       throw scrubError(e, secrets);
@@ -157,7 +160,11 @@ export const retype = internalAction({
   },
 });
 
-/** The copy succeeded: the row takes the new type and etag, if it still holds that key. */
+/**
+ * The copy succeeded: the row takes the new type and etag, if it still
+ * holds that key at the version the copy started from (`expected`, its etag
+ * then); a row that moved on in between (replaced, retyped) is left alone.
+ */
 export const retyped = internalMutation({
   args: {
     id: v.id("objects"),
@@ -165,11 +172,13 @@ export const retyped = internalMutation({
     contentType: v.string(),
     etag: v.string(),
   },
+    expected: v.optional(v.string()),
   returns: v.null(),
-  handler: async (ctx, { id, key, contentType, etag }) => {
+  handler: async (ctx, { id, key, contentType, etag, expected }) => {
     const row = await ctx.db.get(id);
     if (row?.status !== "ready" || row.key !== key) return null;
     await ctx.db.patch(id, { contentType, etag, failure: undefined });
+    if (row.etag !== expected) return null;
     return null;
   },
 });
