@@ -65,7 +65,7 @@ export async function cleanedSince(
 }
 
 /**
- * Deletes entries older than an hour, 500 per run over `by_cleanedAt`:
+ * Deletes entries an hour old or more, 500 per run over `by_cleanedAt`:
  * another run follows at once while a full batch was deleted, else one is
  * scheduled for when the oldest entry left ages out (none: the sweep
  * stops until the next entry is logged).
@@ -77,7 +77,11 @@ export const sweep = internalMutation({
     const now = Date.now();
     const old = await ctx.db
       .query("cleanedKeys")
-      .withIndex("by_cleanedAt", (q) => q.lt("cleanedAt", now - CLEANED_TTL_MS))
+      // Inclusive, so a run at an entry's `cleanedAt + TTL` (as scheduled
+      // below) always deletes it: no run without progress.
+      .withIndex("by_cleanedAt", (q) =>
+        q.lte("cleanedAt", now - CLEANED_TTL_MS),
+      )
       .take(SWEEP_BATCH);
     for (const entry of old) await ctx.db.delete(entry._id);
     const guard = await ctx.db.query("cleanedKeysSweep").first();
