@@ -187,7 +187,7 @@ Refill an object's bytes from a URL, such as a backup's signed `GET`, keeping it
 
 **Behaviour:**
 
-- The restore is opened as a replace is, before a byte is written: the size checked, the quota reserved. On an S3 store the bytes overwrite the object's own key, so the object is `replacing` meanwhile; on Convex storage they go to a new file and the object keeps serving its old one.
+- The restore is opened as a replace is, before a byte is written: the size checked, the quota reserved. On an S3 store the bytes overwrite the object's own key, so the object is `replacing` meanwhile, with no link until the restored bytes are verified; on Convex storage they go to a new file and the object keeps serving its old one.
 - The bytes are verified (length, type, `maxSize`) and the object takes them, keeping its type, expiry and id. No hook runs: the object is the same object.
 - If the restore fails once its write to an S3 key has started, the object is `failed` and its previous version is gone, unless a `HEAD` still finds the previous version there, when it stays `ready` on it. Before the write starts, a failure leaves the object as it was.
 

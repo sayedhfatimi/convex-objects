@@ -139,7 +139,7 @@ Verification runs once. Within `uploadTtl` after it, someone holding a single-`P
 
 `custom` stores have neither unless declared in their `capabilities` (and proven); `railway` has neither until probed. Where this matters, keep `uploadTtl` short, use a provider with both, or let the component choose the key.
 
-A `replace` of an app-chosen key has a window of its own, whatever the provider: from the moment its `PUT` lands until verification, links serve the new, unverified bytes, and a failed verification leaves the object `failed` with its old version gone ([Replacing an object](#replacing-an-object)). With component-chosen keys, links serve only verified bytes.
+A `replace` of an app-chosen key has a window of its own, whatever the provider. The object gets no new link until its new version is verified, but a link signed before the replace (or a public URL) names the same key: from the moment the `PUT` lands until verification it serves the new, unverified bytes, and a failed verification leaves the object `failed` with its old version gone ([Replacing an object](#replacing-an-object)). With component-chosen keys, links serve only verified bytes.
 
 ## Many uploads at once
 
@@ -166,9 +166,9 @@ export const startReplace = mutation({
 What happens if the new version fails verification depends on who chose the key:
 
 - **A key the component chose:** the new version goes to a fresh key, and the old key is deleted only once the new version is verified. Until then every link serves the verified old version, and a failed replace leaves the old version intact and serving.
-- **A key your app chose:** the provider overwrites the object in place, so the object is `replacing` until the new version is verified. Links are still signed for a `replacing` object, and they point at that one key: once the uploader's `PUT` lands, every link to the object, signed before or during the replace, serves the new bytes, **before they are verified**. If verification then fails, the object becomes `failed` and its previous version is gone: it was overwritten by the bytes that failed.
+- **A key your app chose:** the provider overwrites the object in place, so the object is `replacing` until the new version is verified, and it gets no new link meanwhile: `downloadUrl`, `downloadUrls`, `publicUrl` and the server-side `read` and `head` return `null` for it until verification passes, when links resume. A link signed before the replace is still valid until it expires, though, and it names that one key: once the uploader's `PUT` lands, it serves the new bytes **before they are verified**. A public URL handed out earlier does the same. If verification then fails, the object becomes `failed` and its previous version is gone: it was overwritten by the bytes that failed.
 
-An app that must never serve unverified bytes should let the component choose the keys of objects it replaces.
+An app that must never serve unverified bytes, through any link, should let the component choose the keys of objects it replaces.
 
 An `immutable` store refuses `replace` (`IMMUTABLE`), and so does an object whose replacement is being verified (`NOT_READY`). A replace that hasn't been reported is superseded by the next one. Until the new version is verified the quota holds the larger of the old and new sizes, plus each superseded replacement's size until its upload link expires; a fifth superseding replace while four such links are live throws `QUOTA`.
 

@@ -79,7 +79,7 @@ Where an object is in its life.
 
 - `pending`: registered, its bytes not yet verified.
 - `ready`: verified; links are signed for it.
-- `replacing`: a new version is being written over its app-chosen key in place; links are still signed for it, and serve the new bytes once they land ([`replace`](uploads.md#replace)).
+- `replacing`: a new version is being written over its app-chosen key in place; it gets no link until the new version is verified ([`replace`](uploads.md#replace)).
 - `deleting`: its provider delete is queued; it gets no more links.
 - `deleted`: a tombstone, kept for the store's `tombstoneRetention`.
 - `failed`: its upload failed verification, or a replace or restore that overwrote its key in place did; `failure` says why.

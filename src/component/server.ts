@@ -16,6 +16,7 @@ import {
 } from "./_generated/server.js";
 import { recordConfig, storeOf } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
+import { SERVED } from "./downloads.js";
 import { LIVE, resolveRef } from "./queries.js";
 import { openReplacement } from "./replace.js";
 import { insertPending } from "./uploads.js";
@@ -366,10 +367,10 @@ export const put = action({
 });
 
 /**
- * Where a registered object's bytes are: a `ready` or `replacing` row (at
- * an app-chosen key, overwritten in place: the new bytes, unverified, once
- * they land) with a key, in a store the caller's config declares; `null`
- * otherwise. Reads by key resolve through the register first.
+ * Where a registered object's bytes are: a `ready` row with a key, in a
+ * store the caller's config declares; `null` otherwise, including a
+ * `replacing` row (its key may hold new, unverified bytes: no read until
+ * they are verified, as `downloadUrl`). Reads by key resolve through the register first.
  */
 export const located = internalQuery({
   args: { config: vRuntimeConfig, ref: vObjectRef },
@@ -386,7 +387,7 @@ export const located = internalQuery({
   handler: async (ctx, { config, ref }) => {
     const row = await resolveRef(ctx, ref);
     if (row === null || row.key === undefined) return null;
-    if (row.status !== "ready" && row.status !== "replacing") return null;
+    if (!SERVED.has(row.status)) return null;
     const storeConfig = config.stores[row.store];
     if (storeConfig === undefined) return null;
     return {
