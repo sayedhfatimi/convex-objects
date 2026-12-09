@@ -134,6 +134,7 @@ Replace a `ready` object's app metadata, change its content type, or both. It wo
 - `is not supported by this store`: a type change on a provider without `serverSideCopy` (`custom`, Convex storage). The code is `CAPABILITY`; the message reads `changing an object's content type is not supported by this store (serverSideCopy)`.
 - `which changing its content type would drop`: a type change on an object uploaded with its own `Content-Disposition`. A plain `Error`.
 - `is not a content type`: the new type is not of the form `type/subtype`. The code is `TYPE_REFUSED`.
+- `a content type is at most`: `contentType`, parameters included, is longer than 255 characters. The code is `TYPE_REFUSED`; the message reads `a content type is at most 255 characters, got <n>`.
 - `" does not accept`: the store's `accept` doesn't take the new type. The code is `TYPE_REFUSED`.
 
 **Behaviour:**

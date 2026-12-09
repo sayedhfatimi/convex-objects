@@ -19,6 +19,19 @@ import { startStorageSweep } from "./orphans.js";
  * parts from an action), and aborting a multipart upload.
  */
 
+/** The longest declared content type taken, parameters included. */
+export const MAX_CONTENT_TYPE = 255;
+
+/** Throws `TYPE_REFUSED` for a declared content type over `MAX_CONTENT_TYPE` characters. */
+export function checkTypeLength(contentType: string): void {
+  if (contentType.length > MAX_CONTENT_TYPE) {
+    throw new ObjectsError(
+      "TYPE_REFUSED",
+      `a content type is at most ${MAX_CONTENT_TYPE} characters, got ${contentType.length}`,
+    );
+  }
+}
+
 /** The lower-cased type without parameters: `Image/PNG; q=1` is `image/png`. */
 export const essence = (contentType: string) =>
   (contentType.split(";")[0] ?? "").trim().toLowerCase();
@@ -38,6 +51,7 @@ export function checkSize(store: NamedStore, size: number | undefined): void {
 }
 
 export function checkType(store: NamedStore, contentType: string): void {
+  checkTypeLength(contentType);
   const type = essence(contentType);
   if (!/^[^\s/]+\/[^\s/]+$/.test(type)) {
     throw new ObjectsError(

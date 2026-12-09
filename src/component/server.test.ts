@@ -275,6 +275,72 @@ describe("server.put", () => {
   });
 });
 
+describe("the content type bound", () => {
+  test("a declared content type over 255 characters is refused everywhere one is taken", async () => {
+    const { t, objects, ready } = setup({ files: minio });
+    // Its essence is fine: only the length refuses it.
+    const long = `image/png; x=${"a".repeat(243)}`;
+    expect(long).toHaveLength(256);
+    const refused = { data: { code: "TYPE_REFUSED" } };
+    const input = { store: "files", owner: "o", contentType: long, size: 5 };
+    await expect(
+      t.run((ctx) => objects.createUpload(ctx, input)),
+    ).rejects.toMatchObject(refused);
+    // From an action past the threshold: startMultipart.
+    await expect(
+      t.action((ctx) =>
+        objects.createUpload(ctx, { ...input, size: 64 * 1024 * 1024 }),
+      ),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      t.action((ctx) =>
+        objects.uploadLinks(ctx, {
+          store: "files",
+          owner: "o",
+          items: [{ key: "b.png", contentType: long, size: 5 }],
+        }),
+      ),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      t.action((ctx) =>
+        objects.put(ctx, {
+          store: "files",
+          owner: "o",
+          key: "a.png",
+          body: "hello",
+          contentType: long,
+        }),
+      ),
+    ).rejects.toMatchObject(refused);
+    const { id } = await ready();
+    await expect(
+      t.run((ctx) => objects.replace(ctx, id, { contentType: long, size: 5 })),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      t.run((ctx) => objects.updateMetadata(ctx, id, { contentType: long })),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      t.action((ctx) =>
+        objects.createFromUrl(ctx, {
+          store: "files",
+          owner: "o",
+          contentType: long,
+          url: "https://source.example/a.png",
+        }),
+      ),
+    ).rejects.toMatchObject(refused);
+    // 255 is still fine.
+    await expect(
+      t.run((ctx) =>
+        objects.createUpload(ctx, {
+          ...input,
+          contentType: long.slice(0, 255),
+        }),
+      ),
+    ).resolves.toMatchObject({ target: { kind: "put" } });
+  });
+});
+
 describe("server.read, head and list", () => {
   test("read returns a fresh short-lived link for a ready object, null otherwise", async () => {
     const { t, objects, ready, create } = setup({ files: minio });
