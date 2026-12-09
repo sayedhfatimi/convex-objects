@@ -102,6 +102,10 @@ export type StoreInput = Omit<
   /** How long an upload link stays valid (at most the provider's `maxLinkTtl`). */
   uploadTtl?: Duration;
   pendingTtl?: Duration;
+  /**
+   * Deletes an object this long after its first upload is verified, unless
+   * the upload set its own `expiresAt`. A replace never restarts it.
+   */
   expireAfter?: Duration;
   immutable?: boolean;
   quota?: { perOwner?: LimitsInput; perTenant?: LimitsInput };
@@ -187,7 +191,11 @@ export type ReplaceInput = {
   contentType: string;
   /** The new version's declared size in bytes; verified as on upload. */
   size: number;
-  /** When the new version is deleted (ms since the epoch); default as on upload, else the old version's. */
+  /**
+   * When the object is deleted (ms since the epoch), from when the new
+   * version is verified. Left out, the object keeps the expiry it had, or
+   * none: the store's `expireAfter` applies at the first upload only.
+   */
   expiresAt?: number;
 };
 

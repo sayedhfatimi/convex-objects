@@ -1210,3 +1210,78 @@ describe("multipart strays and link times", () => {
     ).toBeGreaterThan(first);
   });
 });
+
+describe("a replace and the object's expiry", () => {
+  /** Replaces `id` with `body` (a component key) and lets it verify. */
+  async function replaceWith(
+    h: ReturnType<typeof setup>,
+    id: ObjectId,
+    body: string,
+    expiresAt?: number,
+  ) {
+    await h.t.run((ctx) =>
+      h.objects.replace(ctx, id, {
+        contentType: "image/png",
+        size: body.length,
+        ...(expiresAt === undefined ? {} : { expiresAt }),
+      }),
+    );
+    await h.upload(
+      replacing(await h.row(id))?.key as string,
+      body,
+      "image/png",
+    );
+    await h.t.run((ctx) => h.objects.completeUpload(ctx, { id }));
+    await h.settle();
+  }
+
+  test("without expiresAt keeps the old expiry and fires it at the old time", async () => {
+    const h = setup({
+      scratch: { ...minio, keyPrefix: "tmp/", expireAfter: "2h" },
+    });
+    const { id } = await h.ready({ store: "scratch" }, "old");
+    const expiresAt = (await h.row(id))?.expiresAt as number;
+    // The store's expireAfter, from when the first upload became ready.
+    expect(expiresAt).toBeCloseTo(NOW + 2 * HOUR, -2);
+    await h.advance(HOUR);
+    await replaceWith(h, id, "new!");
+    expect(await h.row(id)).toMatchObject({
+      status: "ready",
+      size: 4,
+      expiresAt,
+    });
+    expect(await h.dues(id)).toContain(expiresAt);
+    await h.until(expiresAt);
+    expect(await h.row(id)).toMatchObject({ status: "deleted" });
+  });
+
+  test("without expiresAt leaves an object with no expiry without one, expireAfter notwithstanding", async () => {
+    const h = setup({
+      scratch: { ...minio, keyPrefix: "tmp/", expireAfter: "2h" },
+    });
+    const { id } = await h.ready({ store: "scratch" }, "old");
+    // As an object registered without an expiry (say, adopted).
+    await h.inComponent((ctx) => ctx.db.patch(id, { expiresAt: undefined }));
+    await replaceWith(h, id, "new!");
+    expect((await h.row(id))?.expiresAt).toBeUndefined();
+    await h.advance(3 * HOUR);
+    expect(await h.row(id)).toMatchObject({ status: "ready" });
+  });
+
+  test("with expiresAt moves the expiry", async () => {
+    const h = setup({
+      scratch: { ...minio, keyPrefix: "tmp/", expireAfter: "2h" },
+    });
+    const { id } = await h.ready({ store: "scratch" }, "old");
+    const later = NOW + 5 * HOUR;
+    await replaceWith(h, id, "new!", later);
+    expect(await h.row(id)).toMatchObject({
+      status: "ready",
+      expiresAt: later,
+    });
+    await h.until(NOW + 2 * HOUR);
+    expect(await h.row(id)).toMatchObject({ status: "ready" });
+    await h.until(later);
+    expect(await h.row(id)).toMatchObject({ status: "deleted" });
+  });
+});
