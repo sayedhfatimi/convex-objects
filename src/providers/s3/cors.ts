@@ -1,7 +1,7 @@
 import { xmlBlocks, xmlText, xmlTexts } from "../../shared/xml.js";
 import type { AdapterContext, CorsRule } from "../types.js";
 import { okXml, providerError } from "./errors.js";
-import { bucketUrl } from "./ops.js";
+import { bucketUrl } from "./http.js";
 import { send, targetOf } from "./sign.js";
 
 /** The bucket's CORS rules (`GET ?cors`), or `null` when it has none. */

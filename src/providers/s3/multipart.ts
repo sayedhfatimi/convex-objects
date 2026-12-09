@@ -1,8 +1,8 @@
 import type { Capabilities } from "../../shared/types.js";
 import { xmlText } from "../../shared/xml.js";
 import type { AdapterContext, SignOptions, WriteHeaders } from "../types.js";
-import { assertOk, okXml } from "./errors.js";
-import { checkTtl, copySource, escapeXml, writeHeaders } from "./ops.js";
+import { assertOk, okXml, providerError, requireEtag } from "./errors.js";
+import { checkTtl, copySource, escapeXml, writeHeaders } from "./http.js";
 import { presign, send, targetOf } from "./sign.js";
 import { objectUrl } from "./target.js";
 
@@ -63,7 +63,7 @@ export async function uploadPart(
     body,
   });
   await assertOk(ctx, res);
-  return res.headers.get("etag") ?? "";
+  return requireEtag(res.headers.get("etag"), "UploadPart", res.status);
 }
 
 /** One part copied server-side from `fromKey`'s inclusive byte `range`, in the same bucket. */
@@ -88,7 +88,7 @@ export async function uploadPartCopy(
     },
   );
   const body = await okXml(ctx, res);
-  return xmlText(body, "ETag") ?? "";
+  return requireEtag(xmlText(body, "ETag"), "UploadPartCopy", res.status);
 }
 
 /** `POST ?uploadId` with the parts in order. S3 may answer 200 with an `<Error>` body: a failure. */
@@ -111,10 +111,16 @@ export async function completeMultipart(
     body,
   });
   const reply = await okXml(ctx, res);
-  return { etag: xmlText(reply, "ETag") ?? "" };
+  return {
+    etag: requireEtag(
+      xmlText(reply, "ETag"),
+      "CompleteMultipartUpload",
+      res.status,
+    ),
+  };
 }
 
-/** `DELETE ?uploadId`; an upload already gone (404) counts as aborted. */
+/** `DELETE ?uploadId`; an upload already gone (404 `NoSuchUpload`) counts as aborted. */
 export async function abortMultipart(
   ctx: AdapterContext,
   key: string,
@@ -123,9 +129,8 @@ export async function abortMultipart(
   const res = await send(ctx, objectUrl(targetOf(ctx), key, { uploadId }), {
     method: "DELETE",
   });
-  if (res.status === 404) {
-    await res.body?.cancel();
-    return;
-  }
-  await assertOk(ctx, res);
+  if (res.ok) return;
+  const body = await res.text();
+  if (res.status === 404 && xmlText(body, "Code") === "NoSuchUpload") return;
+  throw providerError(ctx, res.status, body, res.statusText);
 }

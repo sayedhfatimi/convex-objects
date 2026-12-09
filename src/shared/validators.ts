@@ -79,6 +79,7 @@ export const vCapabilities = v.object({
   signedContentType: v.optional(v.boolean()),
   responseOverrides: v.optional(v.boolean()),
   corsReadable: v.optional(v.boolean()),
+  storedHeaders: v.optional(v.boolean()),
 });
 
 export const vStoreConfig = v.object({

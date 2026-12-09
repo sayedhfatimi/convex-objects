@@ -106,6 +106,18 @@ describe("capabilitiesOf", () => {
       true,
     );
   });
+  test("only maxio and convex storage drop stored headers", () => {
+    for (const [name, preset] of Object.entries(PRESETS)) {
+      expect([name, preset.capabilities.storedHeaders]).toEqual([
+        name,
+        name !== "maxio",
+      ]);
+    }
+    expect(FULL_CAPABILITIES.storedHeaders).toBe(true);
+    expect(capabilitiesOf(store({ provider: "convex" })).storedHeaders).toBe(
+      false,
+    );
+  });
   test("r2 needs equal parts; gcs has no batch delete", () => {
     const m = capabilitiesOf(store({ provider: "r2" })).multipart;
     expect(m ? m.equalParts : undefined).toBe(true);

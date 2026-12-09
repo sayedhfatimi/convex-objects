@@ -80,6 +80,17 @@ describe("presignPut", () => {
       ttl: 900,
       signedAt,
       contentType: "application/json",
+    });
+    expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe("host");
+    expect(headers).toEqual({ "content-type": "application/json" });
+  });
+
+  test("without signedContentType every write header is returned unsigned", async () => {
+    const { adapter, ctx } = setup("custom");
+    const { url, headers } = await adapter.presignPut(ctx, "u/a.json", {
+      ttl: 900,
+      signedAt,
+      contentType: "application/json",
       cacheControl: "max-age=60",
     });
     expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe("host");
@@ -204,6 +215,7 @@ describe("deleteMany", () => {
       expect(c.init.method).toBe("POST");
       const h = c.init.headers as Record<string, string>;
       expect(h["x-amz-checksum-sha256"]).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+      expect(h["x-amz-sdk-checksum-algorithm"]).toBe("SHA256");
       expect(h["content-md5"]).toBeUndefined();
     }
     expect(String(calls[0]?.init.body).match(/<Object>/g)).toHaveLength(1000);
@@ -327,5 +339,220 @@ describe("getCors", () => {
         expose: ["ETag"],
       },
     ]);
+  });
+});
+
+const stored = { code: "CAPABILITY", capability: "storedHeaders" };
+
+describe("storedHeaders", () => {
+  test("MaxIO refuses cacheControl and contentDisposition before any request", async () => {
+    const { adapter, ctx, calls } = setup("maxio");
+    await expect(
+      adapter.presignPut(ctx, "k", {
+        ttl: 60,
+        signedAt,
+        cacheControl: "max-age=1",
+      }),
+    ).rejects.toMatchObject({ data: stored });
+    await expect(
+      adapter.put(ctx, "k", "x", {
+        contentLength: 1,
+        contentDisposition: "inline",
+      }),
+    ).rejects.toMatchObject({ data: stored });
+    await expect(
+      adapter.createMultipart(ctx, "k", { cacheControl: "max-age=1" }),
+    ).rejects.toMatchObject({ data: stored });
+    await expect(
+      adapter.copy(ctx, "a", "b", {
+        contentType: "text/plain",
+        cacheControl: "max-age=1",
+      }),
+    ).rejects.toMatchObject({ data: stored });
+    expect(calls).toHaveLength(0);
+  });
+
+  test("MaxIO still takes a content type", async () => {
+    const { adapter, ctx } = setup(
+      "maxio",
+      () => new Response(null, { status: 200, headers: { etag: '"e"' } }),
+    );
+    expect(
+      await adapter.put(ctx, "k", "x", {
+        contentLength: 1,
+        contentType: "text/plain",
+      }),
+    ).toEqual({ etag: '"e"' });
+  });
+});
+
+describe("streams", () => {
+  const ok = () =>
+    new Response(null, { status: 200, headers: { etag: '"e"' } });
+  const body = () =>
+    new ReadableStream<Uint8Array>({ start: (c) => c.close() });
+
+  test("put passes the caller's stream through with duplex half and its length", async () => {
+    const { adapter, ctx, calls } = setup("minio", ok);
+    const s = body();
+    await adapter.put(ctx, "k", s, { contentLength: 1234 });
+    const init = calls[0]?.init as RequestInit & { duplex?: string };
+    expect(init.body).toBe(s);
+    expect(init.duplex).toBe("half");
+    expect((init.headers as Record<string, string>)["content-length"]).toBe(
+      "1234",
+    );
+  });
+
+  test("uploadPart passes the caller's stream through with duplex half and its length", async () => {
+    const { adapter, ctx, calls } = setup("minio", ok);
+    const s = body();
+    expect(await adapter.uploadPart(ctx, "k", "up", 3, s, 5_242_880)).toBe(
+      '"e"',
+    );
+    const init = calls[0]?.init as RequestInit & { duplex?: string };
+    expect(init.body).toBe(s);
+    expect(init.duplex).toBe("half");
+    expect((init.headers as Record<string, string>)["content-length"]).toBe(
+      "5242880",
+    );
+    const q = new URL(calls[0]?.url ?? "").searchParams;
+    expect([q.get("partNumber"), q.get("uploadId")]).toEqual(["3", "up"]);
+  });
+});
+
+describe("copy", () => {
+  const copied = xml(
+    "<CopyObjectResult><ETag>&quot;c&quot;</ETag></CopyObjectResult>",
+  );
+
+  test("the copy source encodes each segment of an awkward key", async () => {
+    const { adapter, ctx, calls } = setup("minio", copied);
+    expect(await adapter.copy(ctx, "venue=x/a b+c/é.txt", "dst")).toEqual({
+      etag: '"c"',
+    });
+    const h = calls[0]?.init.headers as Record<string, string>;
+    expect(h["x-amz-copy-source"]).toBe("/bkt/venue%3Dx/a%20b%2Bc/%C3%A9.txt");
+    expect(h["x-amz-metadata-directive"]).toBeUndefined();
+  });
+
+  test("uploadPartCopy encodes the source the same way and sends the range", async () => {
+    const { adapter, ctx, calls } = setup(
+      "minio",
+      xml("<CopyPartResult><ETag>&quot;p&quot;</ETag></CopyPartResult>"),
+    );
+    expect(
+      await adapter.uploadPartCopy(ctx, "dst", "up", 1, "a b+c/é=1", [0, 99]),
+    ).toBe('"p"');
+    const h = calls[0]?.init.headers as Record<string, string>;
+    expect(h["x-amz-copy-source"]).toBe("/bkt/a%20b%2Bc/%C3%A9%3D1");
+    expect(h["x-amz-copy-source-range"]).toBe("bytes=0-99");
+  });
+
+  test("a source on another endpoint is refused", async () => {
+    const { adapter, ctx, calls } = setup("minio", copied);
+    const other = resolveTarget(
+      { ...store("minio"), endpoint: "http://elsewhere:9000" },
+      creds,
+      "y",
+    );
+    await expect(
+      adapter.copy(ctx, "a", "b", { fromTarget: other }),
+    ).rejects.toThrow(/endpoint/);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a source bucket on the same endpoint is used", async () => {
+    const { adapter, ctx, calls } = setup("minio", copied);
+    const other = resolveTarget(
+      { ...store("minio"), bucket: "src" },
+      creds,
+      "y",
+    );
+    await adapter.copy(ctx, "a", "b", { fromTarget: other });
+    const h = calls[0]?.init.headers as Record<string, string>;
+    expect(h["x-amz-copy-source"]).toBe("/src/a");
+  });
+});
+
+describe("missing ETag", () => {
+  const bare = () => new Response(null, { status: 200 });
+  const provider = { data: { code: "PROVIDER" } };
+
+  test("put, uploadPart, copy and completeMultipart throw PROVIDER", async () => {
+    const a = setup("minio", bare);
+    await expect(
+      a.adapter.put(a.ctx, "k", "x", { contentLength: 1 }),
+    ).rejects.toMatchObject(provider);
+    const stream = new ReadableStream({ start: (c) => c.close() });
+    await expect(
+      a.adapter.uploadPart(a.ctx, "k", "u", 1, stream, 0),
+    ).rejects.toMatchObject(provider);
+    const c = setup("minio", xml("<CopyObjectResult></CopyObjectResult>"));
+    await expect(c.adapter.copy(c.ctx, "a", "b")).rejects.toMatchObject(
+      provider,
+    );
+    const m = setup(
+      "minio",
+      xml("<CompleteMultipartUploadResult></CompleteMultipartUploadResult>"),
+    );
+    await expect(
+      m.adapter.completeMultipart(m.ctx, "k", "u", [
+        { partNumber: 1, etag: '"a"' },
+      ]),
+    ).rejects.toMatchObject(provider);
+  });
+});
+
+describe("abortMultipart", () => {
+  test("a 404 NoSuchUpload counts as aborted", async () => {
+    const { adapter, ctx } = setup(
+      "minio",
+      xml("<Error><Code>NoSuchUpload</Code></Error>", 404),
+    );
+    await expect(
+      adapter.abortMultipart(ctx, "k", "u"),
+    ).resolves.toBeUndefined();
+  });
+
+  test("any other 404 throws PROVIDER", async () => {
+    const { adapter, ctx } = setup(
+      "minio",
+      xml("<Error><Code>NoSuchBucket</Code></Error>", 404),
+    );
+    await expect(adapter.abortMultipart(ctx, "k", "u")).rejects.toMatchObject({
+      data: { code: "PROVIDER", providerCode: "NoSuchBucket", status: 404 },
+    });
+  });
+});
+
+describe("deleteMany without batchDelete", () => {
+  test("a failure that isn't a provider reply is rethrown", async () => {
+    const { calls, fetchFn } = stub();
+    const s = store("custom");
+    const ctx: AdapterContext = {
+      target: resolveTarget(s, creds, "x"),
+      fetch: (async (...args: Parameters<typeof fetchFn>) => {
+        await fetchFn(...args).catch(() => undefined);
+        throw new TypeError("network down");
+      }) as typeof fetch,
+    };
+    await expect(adapterFor(s).deleteMany(ctx, ["a", "b"])).rejects.toThrow(
+      "network down",
+    );
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("provider errors carry structured data", () => {
+  test("the S3 Code and HTTP status are fields, not only text", async () => {
+    const { adapter, ctx } = setup("minio", xml(errorXml, 403));
+    await expect(adapter.list(ctx, "", { limit: 1 })).rejects.toMatchObject({
+      data: {
+        code: "PROVIDER",
+        providerCode: "SignatureDoesNotMatch",
+        status: 403,
+      },
+    });
   });
 });

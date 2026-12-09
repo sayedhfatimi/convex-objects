@@ -175,7 +175,8 @@ describe.each(targets)("S3 adapter on $name", (t) => {
   });
 
   test("uploadPartCopy and copy produce identical bytes", async () => {
-    const src = key("copy/src.bin");
+    // An awkward source key: the copy source header must encode it exactly.
+    const src = key("copy/venue=x/src a+b é=1.bin");
     const size = 5 * MiB + 1024;
     const original = bytes(size, 7);
     await adapter.put(ctx, src, stream(original), {
@@ -219,15 +220,43 @@ describe.each(targets)("S3 adapter on $name", (t) => {
     const dst = key("retype/b.md");
     await adapter.copy(ctx, src, dst, {
       contentType: "text/markdown",
-      cacheControl: "max-age=60",
+      ...(caps.storedHeaders ? { cacheControl: "max-age=60" } : {}),
     });
     expect((await adapter.head(ctx, dst))?.contentType).toBe("text/markdown");
     const got = await adapter.get(ctx, dst);
-    // MaxIO keeps no Cache-Control (nor Content-Disposition), on PUT or copy.
-    if (t.preset !== "maxio") {
+    if (caps.storedHeaders) {
       expect(got.headers.get("cache-control")).toBe("max-age=60");
     }
     expect(await got.text()).toBe("hello");
+  });
+
+  test("cacheControl and contentDisposition are kept, or refused where the store drops them", async () => {
+    const k = key("headers.txt");
+    const o = {
+      contentLength: 2,
+      contentType: "text/plain",
+      cacheControl: "max-age=60",
+      contentDisposition: "attachment",
+    };
+    if (!caps.storedHeaders) {
+      const refused = { code: "CAPABILITY", capability: "storedHeaders" };
+      await expect(adapter.put(ctx, k, "hi", o)).rejects.toMatchObject({
+        data: refused,
+      });
+      await expect(
+        adapter.presignPut(ctx, k, {
+          ttl: 600,
+          signedAt: Date.now(),
+          cacheControl: "max-age=60",
+        }),
+      ).rejects.toMatchObject({ data: refused });
+      return;
+    }
+    await adapter.put(ctx, k, "hi", o);
+    const got = await adapter.get(ctx, k);
+    expect(got.headers.get("cache-control")).toBe("max-age=60");
+    expect(got.headers.get("content-disposition")).toBe("attachment");
+    expect(await got.text()).toBe("hi");
   });
 
   test("ranged get returns 206 with 100 bytes", async () => {

@@ -51,6 +51,8 @@ export type Capabilities = {
   signedContentType: boolean;
   responseOverrides: boolean;
   corsReadable: boolean;
+  /** The store keeps `Cache-Control` and `Content-Disposition` set at write time (MaxIO drops both). */
+  storedHeaders: boolean;
 };
 
 export type Limits = { bytes?: number; count?: number };
@@ -160,18 +162,29 @@ export type ObjectsErrorData = {
   message: string;
   /** The capability asked for, when `code` is `CAPABILITY`. */
   capability?: string;
+  /** The provider's own error code (S3 `<Code>`), when `code` is `PROVIDER`. */
+  providerCode?: string;
+  /** The provider's HTTP status, when `code` is `PROVIDER`. */
+  status?: number;
 };
 
 /** The one error type the component throws; `data.code` says which. */
 export class ObjectsError extends ConvexError<ObjectsErrorData> {
   override readonly name = "ObjectsError";
 
-  constructor(code: ErrorCode, message: string, capability?: string) {
-    super(
-      capability === undefined
-        ? { code, message }
-        : { code, message, capability },
-    );
+  constructor(
+    code: ErrorCode,
+    message: string,
+    capability?: string,
+    provider?: { providerCode?: string; status?: number },
+  ) {
+    const data: ObjectsErrorData = { code, message };
+    if (capability !== undefined) data.capability = capability;
+    if (provider?.providerCode !== undefined) {
+      data.providerCode = provider.providerCode;
+    }
+    if (provider?.status !== undefined) data.status = provider.status;
+    super(data);
     this.message = message;
   }
 }

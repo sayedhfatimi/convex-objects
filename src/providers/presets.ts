@@ -42,6 +42,7 @@ export const FULL_CAPABILITIES: Capabilities = {
   signedContentType: true,
   responseOverrides: true,
   corsReadable: true,
+  storedHeaders: true,
 };
 
 /** Documented to work on every S3-compatible store; the rest is unproven until probed. */
@@ -99,6 +100,7 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
       ...FULL_CAPABILITIES,
       signedContentType: false,
       responseOverrides: false,
+      storedHeaders: false,
     },
     verified: false,
   },
@@ -159,6 +161,7 @@ export const CONVEX_CAPABILITIES: Capabilities = {
   signedContentType: false,
   responseOverrides: false,
   corsReadable: false,
+  storedHeaders: false,
 };
 
 /** The preset's capabilities with the store's override applied; only `custom` may override. */
