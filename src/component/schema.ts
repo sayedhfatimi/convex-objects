@@ -169,9 +169,13 @@ export default defineSchema({
    * At most one row: the orphan sweep over this component's Convex file
    * storage (`orphans.ts`). Every file stored at or before `checkedThrough`
    * (its `_creationTime`) was checked once; the next run is scheduled for
-   * `at`. Present once the first Convex upload link was issued.
+   * `at`, absent while the sweep is stopped (nothing left to check).
+   * Present once anything was first written to Convex storage.
    */
-  storageSweep: defineTable({ checkedThrough: v.number(), at: v.number() }),
+  storageSweep: defineTable({
+    checkedThrough: v.number(),
+    at: v.optional(v.number()),
+  }),
 
   /** Quota totals, pending uploads included; only stores with a quota have rows. */
   usage: defineTable({

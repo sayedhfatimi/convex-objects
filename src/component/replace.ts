@@ -25,6 +25,7 @@ import {
   recordConfig,
   storeOf,
 } from "./config.js";
+import { sweepConvexWrites } from "./orphans.js";
 import { keyHeld, resolveRef, rowsAtKey } from "./queries.js";
 import {
   addStray,
@@ -145,6 +146,8 @@ export async function openReplacement(
       `store "${store.name}" is immutable: its objects can't be replaced`,
     );
   }
+  // A replace or put into Convex storage.
+  await sweepConvexWrites(ctx, store.config);
   const open = row.replacing;
   if (
     (row.status !== "ready" && row.status !== "replacing") ||
