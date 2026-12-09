@@ -57,13 +57,14 @@ export const HOUR = 3_600_000;
  */
 const SETTLE_MS = 30_000;
 
-/** The component, its pools and their batch workers, whose scheduled functions `settle` runs too. */
-const COMPONENTS = ["objects"].concat(
-  ...["verify", "transfer", "callbacks"].map((pool) => [
-    `objects/${pool}`,
-    `objects/${pool}/batchWorker`,
-  ]),
-);
+/** A mount of the component, its pools and their batch workers, whose scheduled functions `settle` runs too. */
+const componentPaths = (name: string) =>
+  [name].concat(
+    ...["verify", "transfer", "callbacks"].map((pool) => [
+      `${name}/${pool}`,
+      `${name}/${pool}/batchWorker`,
+    ]),
+  );
 
 export const minio = {
   provider: "minio" as const,
@@ -93,7 +94,11 @@ type InComponent = {
  * scheduled function (in the app, the component, its pools and their batch
  * workers) is due, so the clock moves exactly from one to the next.
  */
-export function clock(t: TestConvex<SchemaDefinition<GenericSchema, boolean>>) {
+export function clock(
+  t: TestConvex<SchemaDefinition<GenericSchema, boolean>>,
+  /** The component's mount name, as registered. */
+  name = "objects",
+) {
   /** The earliest time any scheduled function, in the app or a component, is pending for. */
   const nextDue = async (): Promise<number | undefined> => {
     const lists: Row[][] = [
@@ -101,7 +106,7 @@ export function clock(t: TestConvex<SchemaDefinition<GenericSchema, boolean>>) {
         ctx.db.system.query("_scheduled_functions").collect(),
       )) as unknown as Row[],
     ];
-    for (const path of COMPONENTS) {
+    for (const path of componentPaths(name)) {
       lists.push(
         await (t as unknown as InComponent).runInComponent(path, (ctx) =>
           ctx.db.system.query("_scheduled_functions").collect(),
