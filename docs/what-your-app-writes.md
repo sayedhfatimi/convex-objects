@@ -2,7 +2,7 @@
 
 This page shows everything your app writes to use the component: the `Objects` client, its store declarations, the `credentials` query and the two hooks.
 
-Every sample in these docs is copied from [`example/convex/readmeExamples.ts`](../example/convex/readmeExamples.ts), or for React from [`example/web/docs.tsx`](../example/web/docs.tsx), and both are type-checked against the real API by `bun run check`.
+Every Convex sample on these pages is copied from [`example/convex/readmeExamples.ts`](../example/convex/readmeExamples.ts), and the guides' from [`example/convex/guides/`](../example/convex/guides); every React sample is copied from [`example/web/docs.tsx`](../example/web/docs.tsx) or [`example/web/guides/`](../example/web/guides). All are type-checked against the real API by `bun run check`, which also holds each copy to its source.
 
 ## The client
 

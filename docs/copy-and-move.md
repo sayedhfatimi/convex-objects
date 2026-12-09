@@ -155,3 +155,5 @@ export const importFromUrl = action({
   },
 });
 ```
+
+An allowlist like this checks only the first hop. The component follows redirects (at most 5), re-checking each only against the guard's address rules, not against your hosts, so an open redirect on an allowed host leads past your allowlist. Allow only hosts you trust not to redirect elsewhere.

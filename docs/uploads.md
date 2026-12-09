@@ -139,13 +139,15 @@ Verification runs once. Within `uploadTtl` after it, someone holding a single-`P
 
 `custom` stores have neither unless declared in their `capabilities` (and proven); `railway` has neither until probed. Where this matters, keep `uploadTtl` short, use a provider with both, or let the component choose the key.
 
+A `replace` of an app-chosen key has a window of its own, whatever the provider: from the moment its `PUT` lands until verification, links serve the new, unverified bytes, and a failed verification leaves the object `failed` with its old version gone ([Replacing an object](#replacing-an-object)). With component-chosen keys, links serve only verified bytes.
+
 ## Many uploads at once
 
 `uploadLinks` registers many uploads to app-chosen keys and signs a `PUT` for each, in order; `completeUpload({ ids })` reports a batch. One transaction takes at most 500. From an action, a longer list is split into transactions of 500, committed one by one, so a failure partway (a `KEY_TAKEN` in the third chunk, say) leaves the earlier chunks registered: their objects stay `pending`, holding quota, until their `pendingTtl` runs out and the sweep completes or discards them. The [worker outputs guide](guides/worker-outputs.md) shows a worker doing this.
 
 ## Replacing an object
 
-`replace` starts a new version of a `ready` object and returns where it goes; report it with `completeUpload({ id })` as for an upload. The object keeps its id, keeps serving its old version until the new one is verified, and then runs `onUploaded` with `replaced: true`:
+`replace` starts a new version of a `ready` object and returns where it goes; report it with `completeUpload({ id })` as for an upload. The object keeps its id, and runs `onUploaded` with `replaced: true` once the new version is verified:
 
 ```ts
 /** Starts a new version of the caller's file; finish it with `finishUpload`. Its id stays the same. */
@@ -163,8 +165,10 @@ export const startReplace = mutation({
 
 What happens if the new version fails verification depends on who chose the key:
 
-- **A key the component chose:** the new version goes to a fresh key, and the old key is deleted only once the new version is verified. A failed replace leaves the old version intact and serving.
-- **A key your app chose:** the provider overwrites the object in place, so the object is `replacing` until the new version is verified. If it fails, the object becomes `failed` and its previous version is gone: it was overwritten by the bytes that failed.
+- **A key the component chose:** the new version goes to a fresh key, and the old key is deleted only once the new version is verified. Until then every link serves the verified old version, and a failed replace leaves the old version intact and serving.
+- **A key your app chose:** the provider overwrites the object in place, so the object is `replacing` until the new version is verified. Links are still signed for a `replacing` object, and they point at that one key: once the uploader's `PUT` lands, every link to the object, signed before or during the replace, serves the new bytes, **before they are verified**. If verification then fails, the object becomes `failed` and its previous version is gone: it was overwritten by the bytes that failed.
+
+An app that must never serve unverified bytes should let the component choose the keys of objects it replaces.
 
 An `immutable` store refuses `replace` (`IMMUTABLE`), and so does an object whose replacement is being verified (`NOT_READY`). A replace that hasn't been reported is superseded by the next one. Until the new version is verified the quota holds the larger of the old and new sizes, plus each superseded replacement's size until its upload link expires; a fifth superseding replace while four such links are live throws `QUOTA`.
 
