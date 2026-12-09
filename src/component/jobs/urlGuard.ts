@@ -95,7 +95,7 @@ function v6Rule(ip: string): string | null {
   const h = hextets(ip);
   if (h === null) return "not a URL";
   const [h0 = 0, h1 = 0, h2 = 0, , , h5 = 0, h6 = 0, h7 = 0] = h;
-  const zeros = (n: number) => h.slice(0, n).every((g) => g === 0);
+  const zeros = (n: number, from = 0) => h.slice(from, n).every((g) => g === 0);
   if (zeros(8)) return "unspecified address";
   if (zeros(7) && h7 === 1) return "loopback address";
   if ((h0 & 0xffc0) === 0xfe80) return "link-local address";
@@ -104,10 +104,12 @@ function v6Rule(ip: string): string | null {
   if (h0 === 0x2001 && h1 === 0x0db8) return "documentation address";
   // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96).
   if (zeros(5) && (h5 === 0xffff || h5 === 0)) return embedded(h6, h7);
-  // NAT64: 64:ff9b::/96 and the local-use 64:ff9b:1::/48.
-  if (h0 === 0x64 && h1 === 0xff9b && (h2 === 0 || h2 === 1)) {
-    return embedded(h6, h7);
+  // NAT64: the local-use 64:ff9b:1::/48 is a network's own (RFC 8215),
+  // refused whole; in the well-known 64:ff9b::/96 the IPv4 address is checked.
+  if (h0 === 0x64 && h1 === 0xff9b && h2 === 1) {
+    return "local-use NAT64 address";
   }
+  if (h0 === 0x64 && h1 === 0xff9b && zeros(6, 2)) return embedded(h6, h7);
   // 6to4: 2002::/16, the IPv4 address in bits 16-48.
   if (h0 === 0x2002) return embedded(h1, h2);
   // Teredo: 2001::/32, the client's IPv4 address inverted in the last 32 bits.
@@ -152,7 +154,17 @@ export function checkUrl(url: string | URL, policy: UrlPolicy): URL {
   return parsed;
 }
 
-/** The strings a URL may leak into an error: its href, origin and path, query and every query value. */
+/** A query value that is a secret whatever its length. */
+const SECRET_NAME = /credential|signature|token/i;
+
+/**
+ * The strings a URL may leak into an error: its href, origin and path,
+ * query, and its query values that may be secret: any credential,
+ * signature or token (`X-Amz-Credential`, `X-Amz-Signature`,
+ * `X-Amz-Security-Token`, `token`), and any of 8 characters or more.
+ * Shorter values (`host`, `3600`) are no secret, and scrubbing them would
+ * mangle unrelated text.
+ */
 export function hopSecrets(url: URL | string): string[] {
   const secrets = [String(url)];
   let parsed: URL;
@@ -163,7 +175,9 @@ export function hopSecrets(url: URL | string): string[] {
   }
   secrets.push(parsed.href, parsed.origin + parsed.pathname);
   if (parsed.search !== "") secrets.push(parsed.search, parsed.search.slice(1));
-  for (const [, value] of parsed.searchParams) secrets.push(value);
+  for (const [name, value] of parsed.searchParams) {
+    if (value.length >= 8 || SECRET_NAME.test(name)) secrets.push(value);
+  }
   return secrets;
 }
 
@@ -178,14 +192,16 @@ export const whereOf = (url: URL) => `${url.protocol}//${url.host}`;
  * a stream can't be sent twice. `init` gives each hop its request (no hop
  * gets headers the caller didn't put there). A network failure throws
  * `PROVIDER` naming only the hop's scheme and host, its text scrubbed of
- * every hop's URL, path and query values.
+ * every hop's URL, path and query values. Returns the response with
+ * those strings, for the caller to scrub later errors (reading the body)
+ * against the final hop's URL too.
  */
 export async function guardedFetch(
   url: string,
   init: (url: URL) => RequestInit | Promise<RequestInit>,
   policy: UrlPolicy,
   o: { method: string; follow: boolean },
-): Promise<Response> {
+): Promise<{ response: Response; secrets: string[] }> {
   const secrets = hopSecrets(url);
   let current = checkUrl(url, policy);
   for (let hop = 0; ; hop++) {
@@ -203,7 +219,7 @@ export async function guardedFetch(
         `the URL (${whereOf(current)}) could not be reached on ${o.method}: ${scrub(why, secrets)}`,
       );
     }
-    if (!REDIRECTS.has(res.status)) return res;
+    if (!REDIRECTS.has(res.status)) return { response: res, secrets };
     await res.body?.cancel();
     if (!o.follow) {
       throw new ObjectsError(

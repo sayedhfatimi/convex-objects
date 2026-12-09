@@ -262,6 +262,43 @@ describe("the URL guard on app-passed URLs", () => {
     expect(String((error as Error).message)).toContain("https://cdn.example");
   });
 
+  test("a redirected body that errors leaves no trace of the final hop's URL", async () => {
+    const { t, objects, rows } = stores();
+    const hop = "https://cdn.example/final/obj?X-Amz-Signature=finalsig12345";
+    fakeFetch((url) => {
+      if (url !== hop) {
+        return new Response(null, { status: 302, headers: { location: hop } });
+      }
+      const broken = new ReadableStream({
+        pull(c) {
+          c.error(new Error(`connection reset reading ${hop}`));
+        },
+      });
+      return new Response(broken, { headers: { "content-length": "5" } });
+    });
+    const error = await t
+      .action((ctx) =>
+        objects.createFromUrl(ctx, {
+          store: "other",
+          owner: "user_1",
+          url: "https://a.example/a.png",
+          contentType: "image/png",
+        }),
+      )
+      .catch((e: Error) => e);
+    const stored = JSON.stringify([
+      await rows("jobs"),
+      await rows("jobItems"),
+      await rows("objects"),
+    ]);
+    expect(String((error as Error).message)).toContain("connection reset");
+    for (const text of [String((error as Error).message), stored]) {
+      for (const leak of ["finalsig12345", "cdn.example/final"]) {
+        expect(text).not.toContain(leak);
+      }
+    }
+  });
+
   test("allowPrivateNetwork opts out per call", async () => {
     const { t, fake, objects, ready } = stores();
     const { id, key } = await ready({}, "hello");
@@ -412,6 +449,9 @@ describe("restore failures", () => {
       const { t, fake, objects, ready, row, rows, settle } = stores({
         quota: { perOwner: { bytes: 100 } },
       });
+      // A second object of the owner's keeps the counter above zero, so a
+      // double release would show (the counter clamps at zero).
+      await ready({}, "other");
       const { id, key } = await ready({}, "hello");
       // The restore's write waits until the object has been deleted.
       let reached!: () => void;
@@ -449,7 +489,7 @@ describe("restore failures", () => {
       expect(r).toMatchObject({ status: "deleted" });
       expect(r?.replacing).toBeUndefined();
       expect(fake.objects.has(key)).toBe(false);
-      expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+      expect(await rows("usage")).toMatchObject([{ bytes: 5, count: 1 }]);
       expect(await rows("jobItems")).toMatchObject([
         {
           status: "failed",
