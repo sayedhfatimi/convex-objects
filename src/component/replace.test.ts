@@ -663,3 +663,46 @@ describe("Convex storage ids held by an open replacement", () => {
     ).rejects.toMatchObject({ data: { code: "KEY_TAKEN" } });
   });
 });
+
+describe("superseded replacements", () => {
+  test("keep their declared bytes reserved until their strays are cleaned", async () => {
+    const { t, objects, rows, settle, advance, ready } = setup({
+      files: { ...minio, quota: { perOwner: { bytes: 100 } } },
+    });
+    const { id } = await ready({}, "old");
+    const replace = () =>
+      t.run((ctx) =>
+        objects.replace(ctx, id, { contentType: "image/png", size: 10 }),
+      );
+    await replace();
+    await replace();
+    await replace();
+    await settle();
+    // The open replacement holds 10; each superseded link may still upload 10.
+    expect(await rows("usage")).toMatchObject([{ bytes: 30, count: 1 }]);
+    await advance(15 * 60_000);
+    expect(await rows("usage")).toMatchObject([{ bytes: 10, count: 1 }]);
+  });
+
+  test("are capped at 4 in flight per object, until their links expire", async () => {
+    const { t, objects, settle, advance, ready } = setup({ files: minio });
+    const { id } = await ready({}, "old");
+    const replace = () =>
+      t.run((ctx) =>
+        objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+      );
+    await replace();
+    for (let i = 0; i < 4; i++) await replace();
+    await expect(replace()).rejects.toMatchObject({
+      data: {
+        code: "QUOTA",
+        message: expect.stringMatching(
+          /too many replacements in flight; retry after the upload link expires/,
+        ),
+      },
+    });
+    await settle();
+    await advance(15 * 60_000);
+    await replace();
+  });
+});

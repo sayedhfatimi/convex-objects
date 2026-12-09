@@ -35,7 +35,19 @@ import {
   signer,
   signParts,
 } from "./uploadChecks.js";
-import { adjust, heldBytes, reserve } from "./usage.js";
+import {
+  adjust,
+  heldBytes,
+  reserve,
+  unreserved,
+  versionBytes,
+} from "./usage.js";
+
+/**
+ * The most superseded single-PUT replacements per object whose links are
+ * still live: each may still upload, so each is a reserved stray.
+ */
+export const MAX_SUPERSEDED = 4;
 
 /**
  * Replacing an object, keeping its id (spec "Replacing an object"): opening
@@ -139,34 +151,46 @@ async function openReplacement(
   const multipart = allowMultipart && needsMultipart(store, size);
   if (multipart) partPlan(store, size);
   else checkSinglePut(store, size);
+
+  const now = Date.now();
+  const convex = store.adapter.uploadUrl !== undefined;
+  const inPlace = !convex && row.componentKey !== true;
+  // The superseded replacement: its open multipart is aborted now; bytes its
+  // single PUT may still write are deleted once that link has expired, and
+  // its declared size stays reserved until then.
+  const strays = [...(row.strays ?? [])];
+  if (open?.uploadId !== undefined && open.key !== undefined) {
+    strays.push({ key: open.key, uploadId: open.uploadId });
+  } else if (open?.key !== undefined && !inPlace) {
+    const inFlight = strays.filter(
+      (s) => s.after !== undefined && s.after > now,
+    ).length;
+    if (inFlight >= MAX_SUPERSEDED) {
+      throw new ObjectsError(
+        "QUOTA",
+        `object ${row._id} has too many replacements in flight; retry after the upload link expires`,
+      );
+    }
+    strays.push({
+      key: open.key,
+      after: open.startedAt + store.config.uploadTtl * 1000,
+      ...(open.declaredSize === undefined ? {} : { bytes: open.declaredSize }),
+    });
+  }
+  const added = strays.slice(row.strays?.length ?? 0);
   const delta =
-    heldBytes({ ...row, replacing: { declaredSize: size } }) - heldBytes(row);
+    heldBytes({ ...row, strays, replacing: { declaredSize: size } }) -
+    heldBytes(row);
   if (delta > 0) {
     await reserve(ctx, store, row.tenant, row.owner, delta, 0, "bytes");
   } else if (delta < 0) {
     await adjust(ctx, store, row.tenant, row.owner, { bytes: delta });
   }
-
-  const now = Date.now();
-  const convex = store.adapter.uploadUrl !== undefined;
-  const inPlace = !convex && row.componentKey !== true;
   const key = convex
     ? undefined
     : inPlace
       ? row.key
       : await freshKey(ctx, store, row, now);
-  // The superseded replacement: its open multipart is aborted now; bytes its
-  // single PUT may still write are deleted once that link has expired.
-  const strays = [...(row.strays ?? [])];
-  if (open?.uploadId !== undefined && open.key !== undefined) {
-    strays.push({ key: open.key, uploadId: open.uploadId });
-  } else if (open?.key !== undefined && !inPlace) {
-    strays.push({
-      key: open.key,
-      after: open.startedAt + store.config.uploadTtl * 1000,
-    });
-  }
-  const added = strays.slice(row.strays?.length ?? 0);
   const pendingExpiresAt = now + store.config.pendingTtl * 1000;
   await ctx.db.patch(row._id, {
     ...(inPlace ? { status: "replacing" as const } : {}),
@@ -216,7 +240,10 @@ async function openReplacement(
  * Refused on an `immutable` store (`IMMUTABLE`), and while a replacement is
  * being verified (`NOT_READY`); one not yet reported is superseded (to a
  * new fresh key for a component key). The quota holds the larger of the old
- * and new sizes until the new one is verified. Past the multipart threshold
+ * and new sizes until the new one is verified, plus each superseded
+ * single-PUT replacement's declared size until its link expires and its key
+ * is cleaned; at most `MAX_SUPERSEDED` of those may be live per object
+ * (`QUOTA` past that). Past the multipart threshold
  * it starts from an action (`replaceFromAction`); here it throws
  * `CAPABILITY`, as `create` does.
  */
@@ -335,6 +362,7 @@ export async function failReplacement(
       status: "failed",
       failure: `${reason}; the previous version was overwritten`,
       replacing: undefined,
+      ...(row.strays === undefined ? {} : { strays: unreserved(row.strays) }),
     });
     await release({ bytes: -heldBytes(row), count: -1 });
     return;
@@ -352,7 +380,7 @@ export async function failReplacement(
     failure: `the replace failed: ${reason}`,
     ...(stray === undefined ? {} : { strays: [...(row.strays ?? []), stray] }),
   });
-  await release({ bytes: -(heldBytes(row) - (row.size ?? 0)) });
+  await release({ bytes: -(versionBytes(row) - (row.size ?? 0)) });
   if (stray !== undefined) {
     await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id: row._id });
   }
@@ -375,7 +403,7 @@ export const unchanged = internalMutation({
     await ctx.db.patch(id, { status: "ready", replacing: undefined });
     if (found !== null) {
       await adjust(ctx, found.store, row.tenant, row.owner, {
-        bytes: -(heldBytes(row) - (row.size ?? 0)),
+        bytes: -(versionBytes(row) - (row.size ?? 0)),
       });
     }
     return null;

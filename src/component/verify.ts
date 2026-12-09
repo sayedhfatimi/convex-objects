@@ -32,7 +32,7 @@ import { enqueueUploaded } from "./hooks.js";
 import { keyHeld } from "./queries.js";
 import { failReplacement } from "./replace.js";
 import { essence } from "./uploadChecks.js";
-import { adjust, heldBytes, reserve } from "./usage.js";
+import { adjust, heldBytes, reserve, versionBytes } from "./usage.js";
 
 /** 1 s, 2 s, 4 s, 8 s between attempts: a provider hiccup, not an outage. */
 export const RETRY = { maxAttempts: 5, initialBackoffMs: 1000, base: 2 };
@@ -470,7 +470,7 @@ export const accept = internalMutation({
     // The quota's bytes are re-checked against the real size: a declared
     // size is only the uploader's word. The count was settled at creation.
     const declared = upload.declaredSize ?? 0;
-    const delta = size - heldBytes(row);
+    const delta = size - versionBytes(row);
     if (delta > 0) {
       try {
         await reserve(ctx, store, row.tenant, row.owner, delta, 0, "bytes");
