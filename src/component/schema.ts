@@ -29,6 +29,12 @@ export default defineSchema({
     contentDisposition: v.optional(v.string()),
     metadata: v.optional(v.record(v.string(), v.any())),
     origin: vObjectOrigin,
+    /**
+     * The hash of the config the row was created under: its store's limits,
+     * quota and hooks are read from that config (`configForRow`), never from
+     * whichever config is newest.
+     */
+    configHash: v.string(),
     createdAt: v.number(),
     readyAt: v.optional(v.number()),
     pendingExpiresAt: v.optional(v.number()),
@@ -38,6 +44,8 @@ export default defineSchema({
     deletedAt: v.optional(v.number()),
     failure: v.optional(v.string()),
     completedBy: v.optional(v.union(v.literal("app"), v.literal("sweep"))),
+    /** The `verify` pool's job for this upload, while one is queued or ran. */
+    verifyWorkId: v.optional(v.string()),
     /** A replace in progress: the new version's details until it is verified. */
     replacing: v.optional(
       v.object({
@@ -52,7 +60,9 @@ export default defineSchema({
     // tombstones and failures) are filtered by status after the read.
     .index("by_store_key", ["store", "key"])
     .index("by_owner", ["tenant", "owner", "store"])
-    .index("by_store_status", ["store", "status"]),
+    .index("by_store_status", ["store", "status"])
+    // `verify.finished` finds the row its job verified.
+    .index("by_verifyWorkId", ["verifyWorkId"]),
 
   /** Quota totals, pending uploads included; only stores with a quota have rows. */
   usage: defineTable({

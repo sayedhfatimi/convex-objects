@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { type WorkId, Workpool } from "@convex-dev/workpool";
 import { makeFunctionReference } from "convex/server";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -13,6 +14,7 @@ import { createFakeAdapter } from "../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
 import { type ObjectId, ObjectsError } from "../shared/types.js";
 import { register } from "../test.js";
+import { components } from "./_generated/api.js";
 
 const appModules = import.meta.glob("../../test/app/**/*.*s");
 
@@ -29,7 +31,9 @@ const MiB = 1024 * 1024;
 type Row = Record<string, unknown> & { _id: string; status: string };
 type Db = {
   get(id: string): Promise<Row | null>;
+  delete(id: string): Promise<void>;
   query(table: string): { collect(): Promise<Row[]> };
+  system: { query(table: string): { collect(): Promise<Row[]> } };
 };
 type InComponent = {
   runInComponent<T>(
@@ -321,12 +325,18 @@ describe("completeUpload", () => {
     expect(script.uploaded).toEqual([]);
   });
 
-  test("a store missing from the current config fails the item without crashing", async () => {
-    const { t, objects, row, drain, upload, create } = setup({ files: minio });
-    const { id, key } = await create();
-    await upload(key, "hello", "image/png");
-    await t.run((ctx) => objects.completeUpload(ctx, { id }));
-    // A second instance (other stores) records a newer config before the job runs.
+  test("verification uses the config the row was created under, not the newest", async () => {
+    const { t, objects, row, rows, drain, upload, create } = setup({
+      files: { ...minio, quota: { perOwner: { bytes: 100 } } },
+    });
+    const ready = await create();
+    const missing = await create();
+    await upload(ready.key, "hello", "image/png");
+    await t.run((ctx) =>
+      objects.completeUpload(ctx, { ids: [ready.id, missing.id] }),
+    );
+    // A second instance, with other stores and no hook, records a newer
+    // config before the jobs run.
     const other = new Objects(objects.component, {
       credentials,
       stores: { other: minio },
@@ -340,9 +350,130 @@ describe("completeUpload", () => {
       }),
     );
     await drain();
+    expect(await row(ready.id)).toMatchObject({ status: "ready", size: 5 });
+    const r = await row(missing.id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/no object/);
+    // A's hook ran, and A's reservation for the failed upload was released.
+    expect(script.uploaded).toMatchObject([{ id: ready.id }]);
+    expect(await rows("usage")).toMatchObject([{ bytes: 5, count: 1 }]);
+  });
+
+  test("a row whose config is gone fails, keeping its upload id, and says nothing was cleaned up", async () => {
+    const { t, fake, objects, row, drain, inComponent } = setup({
+      files: { ...minio, multipartThreshold: "32 MiB" },
+    });
+    const { id } = await t.action((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "video/mp4",
+        size: 40 * MiB,
+      }),
+    );
+    await t.run((ctx) =>
+      objects.completeUpload(ctx, {
+        id,
+        parts: [{ partNumber: 1, etag: '"x"' }],
+      }),
+    );
+    await inComponent(async (ctx) => {
+      for (const c of await ctx.db.query("config").collect()) {
+        await ctx.db.delete(c._id);
+      }
+    });
+    await drain();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "failed", uploadId: "upload-1" });
+    expect(r?.failure).toMatch(/bytes were not cleaned up/);
+    expect(fake.uploads.has("upload-1")).toBe(true);
+  });
+
+  test("the verify job's id is recorded on its row", async () => {
+    const { t, objects, row, upload, create } = setup({ files: minio });
+    const { id, key } = await create();
+    await upload(key, "hello", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    expect((await row(id))?.verifyWorkId).toEqual(expect.any(String));
+  });
+
+  test("a canceled verify job fails its row and releases its quota", async () => {
+    const { t, objects, row, rows, drain, upload, create, inComponent } = setup(
+      { files: { ...minio, quota: { perOwner: { count: 5 } } } },
+    );
+    const { id, key } = await create();
+    await upload(key, "hello", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    const workId = (await row(id))?.verifyWorkId as string;
+    await inComponent((ctx) =>
+      new Workpool(components.verify, {}).cancel(
+        ctx as unknown as Parameters<Workpool["cancel"]>[0],
+        workId as WorkId,
+      ),
+    );
+    await drain();
     const r = await row(id);
     expect(r).toMatchObject({ status: "failed" });
-    expect(r?.failure).toMatch(/store "files" is not in the current config/);
+    expect(r?.failure).toMatch(/canceled/);
+    expect(await rows("usage")).toMatchObject([{ count: 0 }]);
+    expect(script.uploaded).toEqual([]);
+  });
+
+  test("accept schedules expiry from expiresAt, or from the store's expireAfter", async () => {
+    const { t, objects, row, drain, upload, create, inComponent } = setup({
+      files: minio,
+      scratch: { ...minio, keyPrefix: "tmp/", expireAfter: "7d" },
+    });
+    const at = NOW + 3 * 24 * 3600 * 1000;
+    const own = await create({ expiresAt: at });
+    const dflt = await create({ store: "scratch" });
+    await upload(own.key, "a", "image/png");
+    await upload(dflt.key, "b", "image/png");
+    await t.run((ctx) =>
+      objects.completeUpload(ctx, { ids: [own.id, dflt.id] }),
+    );
+    await drain();
+    expect(await row(own.id)).toMatchObject({ status: "ready", expiresAt: at });
+    const d = await row(dflt.id);
+    expect(d).toMatchObject({ status: "ready" });
+    expect(d?.expiresAt).toBe((d?.readyAt as number) + 7 * 24 * 3600 * 1000);
+    const scheduled = await inComponent<Row[]>((ctx) =>
+      ctx.db.system.query("_scheduled_functions").collect(),
+    );
+    const due = (id: string) =>
+      scheduled
+        .filter(
+          (f) =>
+            f.name === "housekeeping:due" &&
+            (f.args as { id: string }[])[0]?.id === id,
+        )
+        .map((f) => f.scheduledTime);
+    expect(due(own.id)).toContain(at);
+    expect(due(dflt.id)).toContain(d?.expiresAt);
+  });
+
+  test("the quota re-check on the real size checks bytes, not the count", async () => {
+    const { t, objects, row, drain, upload, create } = setup({
+      files: { ...minio, quota: { perOwner: { count: 1, bytes: 100 } } },
+    });
+    const tight = await create({ size: 2 });
+    // Another instance with a looser count shares the store's counters.
+    const loose = new Objects(objects.component, {
+      credentials,
+      stores: { files: { ...minio, quota: { perOwner: { count: 5 } } } },
+    });
+    await t.run((ctx) =>
+      loose.createUpload(ctx, {
+        store: "files",
+        owner: "user_1",
+        contentType: "image/png",
+        size: 1,
+      }),
+    );
+    await upload(tight.key, "hello", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id: tight.id }));
+    await drain();
+    expect(await row(tight.id)).toMatchObject({ status: "ready", size: 5 });
   });
 
   test("a Convex upload completes with its storage id, which becomes the key", async () => {
@@ -368,6 +499,54 @@ describe("completeUpload", () => {
       size: 4,
     });
     expect(script.uploaded).toMatchObject([{ id, key: storageId, size: 4 }]);
+  });
+});
+
+describe("Convex storage ids", () => {
+  const convexStores = {
+    media: { provider: "convex" as const },
+    docs: { provider: "convex" as const },
+  };
+  const createIn = (
+    t: ReturnType<typeof setup>["t"],
+    objects: Objects,
+    store: string,
+  ) =>
+    t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store,
+        owner: "o",
+        contentType: "image/png",
+        size: 4,
+      }),
+    );
+
+  test("a storage id a live row in any Convex store holds is KEY_TAKEN", async () => {
+    const { t, objects, drain, inComponent } = setup(convexStores);
+    const first = await createIn(t, objects, "media");
+    const second = await createIn(t, objects, "docs");
+    const storageId = await inComponent<string>((ctx) =>
+      ctx.storage.store(new Blob(["png!"], { type: "image/png" })),
+    );
+    await t.run((ctx) =>
+      objects.completeUpload(ctx, { id: first.id, storageId }),
+    );
+    await drain();
+    await expect(
+      t.run((ctx) => objects.completeUpload(ctx, { id: second.id, storageId })),
+    ).rejects.toMatchObject({ data: { code: "KEY_TAKEN" } });
+  });
+
+  test("a file stored before the upload was created is refused", async () => {
+    const { t, objects, inComponent } = setup(convexStores);
+    const storageId = await inComponent<string>((ctx) =>
+      ctx.storage.store(new Blob(["png!"], { type: "image/png" })),
+    );
+    vi.setSystemTime(NOW + 60_000);
+    const { id } = await createIn(t, objects, "media");
+    await expect(
+      t.run((ctx) => objects.completeUpload(ctx, { id, storageId })),
+    ).rejects.toMatchObject({ data: { code: "KEY_INVALID" } });
   });
 });
 
@@ -510,6 +689,56 @@ describe("multipart", () => {
     expect(r?.failure).toMatch(/InvalidPart/);
     expect(r?.uploadId).toBeUndefined();
     expect(fake.uploads.has("upload-1")).toBe(false);
+    expect(await rows("usage")).toMatchObject([{ count: 0 }]);
+  });
+
+  test("a part size above the provider's maxPart is clamped to it", async () => {
+    const { t, objects } = setup({
+      files: { ...minio, multipartThreshold: "1 MiB", partSize: "8 GiB" },
+    });
+    const { target } = await t.action((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "video/mp4",
+        size: 40 * MiB,
+      }),
+    );
+    if (target.kind !== "multipart") throw new Error("expected multipart");
+    expect(target.partSize).toBe(5 * 1024 * MiB);
+    expect(target.parts).toHaveLength(1);
+  });
+
+  test("a part signing failure aborts the upload and fails the row, scrubbed", async () => {
+    const { t, fake, objects, rows } = setup({
+      files: { ...big.files, quota: { perOwner: { count: 5 } } },
+    });
+    fake.fail(
+      "presignPart",
+      1,
+      new ObjectsError(
+        "PROVIDER",
+        `signing broke near ${TEST_CREDENTIALS.secretAccessKey}`,
+      ),
+    );
+    const err = await t
+      .action((ctx) =>
+        objects.createUpload(ctx, {
+          store: "files",
+          owner: "o",
+          contentType: "video/mp4",
+          size: 40 * MiB,
+        }),
+      )
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({ data: { code: "PROVIDER" } });
+    expect(JSON.stringify(err)).not.toContain(TEST_CREDENTIALS.secretAccessKey);
+    const [r] = await rows("objects");
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/could not be signed/);
+    expect(r?.failure).not.toContain(TEST_CREDENTIALS.secretAccessKey);
+    expect(r?.uploadId).toBeUndefined();
+    expect(fake.uploads.size).toBe(0);
     expect(await rows("usage")).toMatchObject([{ count: 0 }]);
   });
 

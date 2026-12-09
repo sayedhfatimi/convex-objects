@@ -6,6 +6,7 @@ import {
   type RuntimeConfig,
   type StoreConfig,
 } from "../shared/types.js";
+import type { Doc } from "./_generated/dataModel.js";
 import type { MutationCtx, QueryCtx } from "./_generated/server.js";
 
 /**
@@ -66,4 +67,23 @@ export function storeOf(config: RuntimeConfig, name: string): NamedStore {
   if (!store) throw new ObjectsError("NOT_FOUND", `unknown store "${name}"`);
   const adapter = adapterFor(store);
   return { name, config: store, adapter, caps: adapter.capabilities };
+}
+
+/**
+ * The config a row was created under, by its `configHash`, with the row's
+ * store resolved from it; `null` if that config row is somehow gone. Work on
+ * an existing row (verification, expiry, deletes, copies) reads limits,
+ * quota scopes and hooks from here, so a second `Objects` instance or a
+ * later config never changes how a row is treated.
+ */
+export async function configForRow(
+  ctx: Pick<QueryCtx, "db">,
+  row: Pick<Doc<"objects">, "configHash" | "store">,
+): Promise<{ config: RuntimeConfig; store: NamedStore } | null> {
+  const found = await ctx.db
+    .query("config")
+    .withIndex("by_hash", (q) => q.eq("hash", row.configHash))
+    .first();
+  if (!found?.config.stores[row.store]) return null;
+  return { config: found.config, store: storeOf(found.config, row.store) };
 }

@@ -23,7 +23,12 @@ import {
   type MutationCtx,
   mutation,
 } from "./_generated/server.js";
-import { type NamedStore, recordConfig, storeOf } from "./config.js";
+import {
+  configForRow,
+  type NamedStore,
+  recordConfig,
+  storeOf,
+} from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { LIVE, rowsAtKey } from "./queries.js";
 import { reserve } from "./usage.js";
@@ -159,6 +164,7 @@ export type PendingInput = {
  */
 export async function insertPending(
   ctx: MutationCtx,
+  configHash: string,
   store: NamedStore,
   input: PendingInput,
 ): Promise<{ id: Id<"objects">; key?: string }> {
@@ -180,6 +186,7 @@ export async function insertPending(
     status: "pending",
     contentType: input.contentType,
     origin: "upload",
+    configHash,
     createdAt: now,
     pendingExpiresAt,
     ...(input.key === undefined ? {} : { key: input.key }),
@@ -287,7 +294,7 @@ export const create = mutation({
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
     // Any throw below rolls the whole transaction back, row included.
-    const { id, key } = await insertPending(ctx, store, input);
+    const { id, key } = await insertPending(ctx, config.hash, store, input);
     checkSinglePut(store, input.size);
     await reserve(ctx, store, input.tenant, input.owner, input.size);
     const sign = await signer(ctx, config, store, input.tenant);
@@ -346,7 +353,7 @@ export const createBatch = mutation({
     const ids: ObjectId[] = [];
     const targets: UploadTarget[] = [];
     for (const item of items) {
-      const { id, key } = await insertPending(ctx, store, {
+      const { id, key } = await insertPending(ctx, config.hash, store, {
         owner,
         contentType: item.contentType,
         key: item.key,
@@ -363,8 +370,9 @@ export const createBatch = mutation({
 /**
  * The part size and count for an upload of `size` bytes: the store's
  * `partSize`, raised to the provider's minimum and until the parts fit
- * `maxParts`. Every part but the last is the same size, which is what
- * `equalParts` providers (R2) demand.
+ * `maxParts`, and never above the provider's `maxPart`. Every part but the
+ * last is the same size, which is what `equalParts` providers (R2) demand.
+ * Throws `TOO_LARGE` only when `maxParts` parts of `maxPart` can't hold it.
  */
 export function partPlan(
   store: NamedStore,
@@ -372,12 +380,11 @@ export function partPlan(
 ): { partSize: number; count: number } {
   const m = store.caps.multipart;
   if (m === false) throw capabilityError("multipart", "a multipart upload");
-  const partSize = Math.max(
-    store.config.partSize,
-    m.minPart,
-    Math.ceil(size / m.maxParts),
+  const partSize = Math.min(
+    m.maxPart,
+    Math.max(store.config.partSize, m.minPart, Math.ceil(size / m.maxParts)),
   );
-  if (partSize > m.maxPart) {
+  if (Math.ceil(size / partSize) > m.maxParts) {
     throw new ObjectsError(
       "TOO_LARGE",
       `${size} bytes is over store "${store.name}"'s multipart limit of ${m.maxPart * m.maxParts}`,
@@ -394,7 +401,7 @@ export const insertMultipart = internalMutation({
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
     partPlan(store, input.size);
-    const { id, key } = await insertPending(ctx, store, input);
+    const { id, key } = await insertPending(ctx, config.hash, store, input);
     await reserve(ctx, store, input.tenant, input.owner, input.size);
     if (key === undefined) {
       throw new Error(`store "${name}": a multipart upload needs a key`);
@@ -429,9 +436,12 @@ export const startMultipart = action({
       await ctx.runMutation(internal.uploads.insertMultipart, args);
     const store = storeOf(config, name);
     const { partSize, count } = partPlan(store, size);
+    const now = Date.now();
+    const ttl = Math.min(store.config.linkTtl, store.caps.maxLinkTtl);
     let secrets: string[] = [];
-    let target: ReturnType<typeof resolveTarget>;
-    let uploadId: string;
+    let target: ReturnType<typeof resolveTarget> | undefined;
+    let uploadId: string | undefined;
+    const parts: { partNumber: number; url: string }[] = [];
     try {
       const creds = await requireForStore(ctx, config, name, tenant, "upload");
       secrets = secretsOf(creds);
@@ -444,27 +454,36 @@ export const startMultipart = action({
           ? {}
           : { contentDisposition: args.contentDisposition }),
       });
+      await ctx.runMutation(internal.uploads.setUploadId, { id, uploadId });
+      for (let partNumber = 1; partNumber <= count; partNumber++) {
+        const url = await store.adapter.presignPart(
+          { target },
+          key,
+          uploadId,
+          partNumber,
+          { ttl, signedAt: now },
+        );
+        parts.push({ partNumber, url });
+      }
     } catch (e) {
       const error = scrubError(e, secrets);
+      // Once the provider's upload exists, it is aborted; if even that
+      // fails, the row keeps its `uploadId` for a later cleanup.
+      let uploadOpen = false;
+      if (uploadId !== undefined && target !== undefined) {
+        try {
+          await store.adapter.abortMultipart({ target }, key, uploadId);
+        } catch {
+          uploadOpen = true;
+        }
+      }
+      const stage = uploadId === undefined ? "started" : "signed";
       await ctx.runMutation(internal.verify.reject, {
         id,
-        reason: `the multipart upload could not be started: ${error.data.message}`,
+        reason: `the multipart upload could not be ${stage}: ${error.data.message}`,
+        ...(uploadOpen ? { uploadOpen } : {}),
       });
       throw error;
-    }
-    await ctx.runMutation(internal.uploads.setUploadId, { id, uploadId });
-    const now = Date.now();
-    const ttl = Math.min(store.config.linkTtl, store.caps.maxLinkTtl);
-    const parts: { partNumber: number; url: string }[] = [];
-    for (let partNumber = 1; partNumber <= count; partNumber++) {
-      const url = await store.adapter.presignPart(
-        { target },
-        key,
-        uploadId,
-        partNumber,
-        { ttl, signedAt: now },
-      );
-      parts.push({ partNumber, url });
     }
     return {
       id: id as unknown as ObjectId,
@@ -513,10 +532,16 @@ export const complete = mutation({
       }
       // Already reported (a worker's retry): its verification is queued.
       if (row.completedBy !== undefined) continue;
-      const store = storeOf(config, row.store);
+      const found = await configForRow(ctx, row);
+      if (found === null) {
+        throw new Error(
+          `upload ${raw}: the config it was created under is missing`,
+        );
+      }
+      const { store } = found;
       const patch: Partial<Doc<"objects">> = { completedBy: "app" };
       if (store.adapter.uploadUrl) {
-        patch.key = await checkStorageId(ctx, store, raw, storageId);
+        patch.key = await checkStorageId(ctx, row, storageId);
       } else if (storageId !== undefined) {
         throw new Error(
           `upload ${raw} is in S3 store "${row.store}": a storageId is only for Convex stores`,
@@ -538,27 +563,49 @@ export const complete = mutation({
   },
 });
 
-/** The storage id a Convex upload reports, checked to be a file of this component that no live row holds. */
+/**
+ * The storage id a Convex upload reports, checked to be a file of this
+ * component that was stored after the upload was created and that no live
+ * row in any Convex store holds: a caller can't claim a file another upload
+ * stored, or one that predates its own.
+ */
 async function checkStorageId(
   ctx: MutationCtx,
-  store: NamedStore,
-  id: string,
+  row: Doc<"objects">,
   storageId: string | undefined,
 ): Promise<string> {
   if (storageId === undefined) {
     throw new Error(
-      `upload ${id} is in Convex store "${store.name}": complete it with its storageId`,
+      `upload ${row._id} is in Convex store "${row.store}": complete it with its storageId`,
     );
   }
-  if (ctx.db.system.normalizeId("_storage", storageId) === null) {
+  const fileId = ctx.db.system.normalizeId("_storage", storageId);
+  const file = fileId === null ? null : await ctx.db.system.get(fileId);
+  if (file === null) {
     throw new ObjectsError("NOT_FOUND", `no Convex file with id ${storageId}`);
   }
-  const rows = await rowsAtKey(ctx, store.name, storageId);
-  if (rows.some((r) => LIVE.has(r.status))) {
+  if (file._creationTime < row.createdAt) {
     throw new ObjectsError(
-      "KEY_TAKEN",
-      `Convex file ${storageId} is already registered in store "${store.name}"`,
+      "KEY_INVALID",
+      `Convex file ${storageId} was stored before upload ${row._id} was created`,
     );
+  }
+  // Every Convex store any recorded config declares: the config table holds
+  // one row per distinct config, so this reads a handful of rows.
+  const names = new Set<string>();
+  for (const { config } of await ctx.db.query("config").collect()) {
+    for (const [name, store] of Object.entries(config.stores)) {
+      if (adapterKindOf(store) === "convex") names.add(name);
+    }
+  }
+  for (const name of names) {
+    const rows = await rowsAtKey(ctx, name, storageId);
+    if (rows.some((r) => LIVE.has(r.status))) {
+      throw new ObjectsError(
+        "KEY_TAKEN",
+        `Convex file ${storageId} is already registered in store "${name}"`,
+      );
+    }
   }
   return storageId;
 }
