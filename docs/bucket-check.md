@@ -47,6 +47,8 @@ The `cors` step requires the headers browser uploads to that store send: `conten
 
 - **CORS on B2, Spaces, Wasabi, Railway and `custom` stores** isn't readable through their APIs. The step passes with a note to check the rule in the dashboard, and its `fix` says what the rule must allow.
 - **A key that may not read the bucket's CORS configuration** fails the step with `AccessDenied`; grant the permission (`s3:GetBucketCORS` on Amazon S3) or check the rule in the dashboard.
+- **On R2**, only an admin token may read CORS; the bucket-scoped token with Object Read & Write that [Buckets](get-started/buckets.md#cloudflare-r2) prescribes may not. Its `AccessDenied` passes the step, as on B2, with a note to check the rule under the bucket's **Settings → CORS policy**, and a `fix` holding the policy to paste. An admin token's read is checked as on Amazon S3.
+- **A missing R2 bucket** answers a bucket-scoped token with `AccessDenied`, not `NoSuchBucket`, so on R2 the `bucket` step's fix names both causes: create the bucket, or scope the token to it.
 - **MinIO** keeps CORS for the whole server rather than per bucket, so the step reports "no CORS rules" even when browser uploads work ([Buckets](get-started/buckets.md#minio)).
 - **Convex storage** has no bucket, key or CORS; the check still writes, reads and deletes its probe file there.
 

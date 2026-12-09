@@ -2,7 +2,26 @@
 
 This page lists what has been checked against real providers and a real Convex backend, what has not yet, and how the live probes that settle it are run.
 
-Every preset is **experimental** until everything it claims has been checked on the real provider, browser uploads included; [Capabilities](providers/README.md) marks each one, and only a preset whose every check passed is marked supported. MinIO is supported: its suites below run in CI on every PR, and browser uploads to it were checked on the example app. MaxIO is experimental: its server-side operations pass the same CI suites, but browser uploads to it fail its CORS preflight (403, see below).
+Every preset is **experimental** until everything it claims has been checked on the real provider, browser uploads included; [Capabilities](providers/README.md) marks each one, and only a preset whose every check passed is marked supported. Amazon S3, R2, B2 and Convex storage are supported: the live probes below passed on each ([Results](#results-2026-12-09)). MinIO is supported: its suites below run in CI on every PR, and browser uploads to it were checked on the example app. MaxIO is experimental: its server-side operations pass the same CI suites, but browser uploads to it fail its CORS preflight (403, see below).
+
+## Results (2026-12-09)
+
+The live probes ran on a cloud Convex dev deployment, with the example page served locally against it, on a throwaway AWS S3 bucket (us-east-1), an R2 bucket and a B2 bucket, each with a bucket-scoped key and CORS for the page's origin, and on the deployment's own Convex storage:
+
+| Probe                                                                 | `s3`                                                                        | `r2`                                                                                 | `b2`                                                              | `convex`                            |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------- | ----------------------------------- |
+| Bucket check (`probes:checkAll`)                                      | green                                                                       | red: the object token can't read CORS (fixed since: the step now passes with a note) | green; CORS isn't readable on B2, so the step notes the dashboard | not applicable (no bucket)          |
+| `putListCopyDelete` (key `venue=a b+ü.txt`, list, copy byte for byte) | pass                                                                        | pass                                                                                 | pass                                                              | not applicable (no app-chosen keys) |
+| Browser single upload, links read back byte for byte                  | pass                                                                        | pass                                                                                 | pass, once its CORS rule was set                                  | pass                                |
+| Browser multipart upload (20 MiB, 8 MiB parts)                        | pass                                                                        | pass                                                                                 | pass                                                              | not applicable (no multipart)       |
+| Download file name (`responseOverrides`)                              | pass (`Content-Disposition` checked with curl; CORS hides it from the page) | pass                                                                                 | not claimed                                                       | not claimed                         |
+| Delete from the page                                                  | the old link 404s                                                           | the old link 404s                                                                    | the old link 404s                                                 | the old link 404s                   |
+
+Moves of 1 MiB between providers (`crossProviderMove`), `r2` → `b2`, `b2` → `r2`, `convex` → `r2`, `s3` → `convex` and `r2` → `s3`, each kept the object's id and its bytes. Every link above was signed in a mutation or a query on Convex's cloud.
+
+The provider integration suite also ran against the three buckets ([below](#the-provider-suite-against-real-buckets)): it proved every capability each preset claims, `conditionalPut` and `signedContentLength` on Amazon S3 and R2 included (a body of another length is refused, a second conditional `PUT` gets 412), along with signed content types, download overrides, stored headers, multipart, part copies, ranged reads, listing and batch deletes. The failures it showed were the suite's own setup assumptions and R2's two answers the bucket check misread (CORS unreadable by the object token, and `AccessDenied` for a missing bucket); all are fixed since. The R2 bucket check is re-run live before the 0.1.0 release.
+
+MinIO and MaxIO weren't part of this run: a cloud deployment can't reach local containers, and CI covers both on every PR.
 
 ## Checked so far
 
@@ -35,10 +54,8 @@ On the example app with a local deployment: single and multipart browser uploads
 
 ## Not yet verified live
 
-- **Amazon S3, Cloudflare R2 and Backblaze B2**: no probe has run against them yet. Their capabilities come from their documentation; `conditionalPut` on S3 and R2 in particular is documented, not proven.
 - **DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage** and `custom` stores: not probed, and not planned before 0.1.0.
-- **Convex's cloud**: transactional signing has run on a self-hosted backend only.
-- **Convex storage's upload size limit**: `maxSinglePut` is a 2 GiB placeholder.
+- **Convex storage's upload size limit**: `maxSinglePut` is a 2 GiB placeholder, not a verified limit. The component refuses a larger single upload; one Convex itself refuses fails at the upload and is never stored half-way.
 - **MaxIO CORS**: MaxIO answered the example page's CORS preflight with 403, so browser uploads to it are unverified, and MaxIO stays experimental.
 
 ## Running the live probes
@@ -49,7 +66,7 @@ The probes run on the example app ([`example/convex/probes.ts`](../example/conve
 - `AllowedHeaders`: `content-type` and `if-none-match`.
 - `ExposeHeaders`: `ETag`.
 
-One bucket is left without CORS on purpose, so the bucket check's failure and its fix can be seen.
+Leave the Amazon S3 bucket without CORS at first, so the bucket check's failure and its fix can be seen, then set its rule. B2 can't show that failure (its CORS isn't readable through its API), and neither can R2 with the object token below (only an admin token reads R2's CORS).
 
 | Store                    | Where                                                                        | Bucket                               | Key scope                                                                                                                                                                              | Example app env vars                                                     |
 | ------------------------ | ---------------------------------------------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
@@ -71,10 +88,25 @@ Then, per store:
 
 1. `bunx convex run probes:checkAll '{"origins":["http://localhost:5173"]}'`: green on each configured bucket, and red with the right fix on the one without CORS.
 2. On the page (`bun run dev:web`): a single and a multipart upload (from 16 MiB), a download, a download with a file name where the provider has `responseOverrides`, and a delete.
-3. `bunx convex run probes:putListCopyDelete '{"store":"r2"}'`: a server-side put to an awkward key, a listing, a copy read back byte for byte.
+3. `bunx convex run probes:putListCopyDelete '{"store":"r2"}'`, on each S3 store (`s3`, `r2`, `b2`, `local`, `maxio`): a server-side put to an awkward key, a listing, a copy read back byte for byte. It needs app-chosen keys and a listing, so on `convex` it refuses up front.
 4. `bunx convex run probes:crossProviderMove '{"from":"r2","to":"b2"}'` and back, and from `convex` to `r2`: the id unchanged and the bytes equal.
 
 A preset is marked supported only when all of these pass on it; a capability a probe disproves is changed, with a test, before release. The results are recorded on this page.
+
+### The provider suite against real buckets
+
+The provider integration suite (`src/providers/s3/s3.integration.test.ts`) runs against any bucket listed in `S3_TEST_TARGETS`, a JSON array. CI fills it with the MinIO and MaxIO containers; for real buckets, write it by hand with the same keys as the probes. Each target names its preset and endpoint, and may carry `region` (Amazon S3 and B2 sign with it) and `"cors": true` for a bucket that has CORS rules (the suite expects none otherwise):
+
+```sh
+export S3_TEST_TARGETS='[
+  {"name":"aws","preset":"s3","endpoint":"https://s3.us-east-1.amazonaws.com","region":"us-east-1","bucket":"BUCKET","accessKeyId":"…","secretAccessKey":"…","cors":true},
+  {"name":"r2","preset":"r2","endpoint":"https://ACCOUNT_ID.r2.cloudflarestorage.com","bucket":"BUCKET","accessKeyId":"…","secretAccessKey":"…","cors":true},
+  {"name":"b2","preset":"b2","endpoint":"https://s3.eu-central-003.backblazeb2.com","region":"eu-central-003","bucket":"BUCKET","accessKeyId":"…","secretAccessKey":"…","cors":true}
+]'
+bun run test:integration
+```
+
+Only the provider suite uses real buckets this way; the component's end-to-end suite in the same run expects MinIO and MaxIO. The suite writes under a key prefix of its own run (`it-…/`) and deletes what it wrote; a run cut short can leave objects there, so empty the bucket afterwards, as the cleanup below does. Keep the keys out of your shell history and any committed file.
 
 ### Cleaning up the AWS probe
 

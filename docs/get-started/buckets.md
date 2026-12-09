@@ -62,7 +62,7 @@ Server-side work ([`put`](../reference/server-side.md#put), copies, moves, adopt
 ## Cloudflare R2
 
 1. Create the bucket. Declare the store with your account id ([`accountId`](../reference/stores.md#storesaccountid), from the dashboard's R2 overview) and, for a bucket in a jurisdiction, `jurisdiction: "eu"` or `"fedramp"`.
-2. Under **R2 → Manage API tokens**, create a token with **Object Read & Write**, applied to that bucket only. Its access key id and secret are the store's credentials. If the token may not read the bucket's CORS configuration, the check's `cors` step reports `AccessDenied`; check the rule in the dashboard then.
+2. Under **R2 → Manage API tokens**, create a token with **Object Read & Write**, applied to that bucket only. Its access key id and secret are the store's credentials. Such a token can't read the bucket's CORS configuration (only an admin token can), so the check's `cors` step passes with a note to check the rule in the dashboard, and its `fix` holds the policy to paste. It also gets `AccessDenied`, not `NoSuchBucket`, for a bucket that doesn't exist: if the `bucket` step fails, check the bucket's name and the token's scope.
 3. Under the bucket's **Settings → CORS policy**, add the same rule as for Amazon S3 (R2 takes the same JSON).
 
 ## Backblaze B2

@@ -33,7 +33,7 @@ Guides: [profile pictures, large video uploads, and a worker writing many files]
 
 Your app supplies credentials from a query, per call; the component uses them in memory and never stores them.
 
-Status: pre-release (0.1.0). Every provider preset is experimental until its live probe passes; what has been checked against real providers so far is under [Verified live, and what is not yet](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/verified-live.md).
+Status: pre-release (0.1.0). Amazon S3, R2, B2, MinIO and Convex storage are supported, their live probes passed; every other preset is experimental until its probe passes. What has been checked against real providers is under [Verified live, and what is not yet](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/verified-live.md).
 
 The component runs entirely in Convex's default runtime. Components can't contain `"use node"` files, so signing uses Web Crypto ([aws4fetch](https://github.com/mhart/aws4fetch)) and bodies stream rather than being held in memory.
 
