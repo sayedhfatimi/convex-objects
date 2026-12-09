@@ -29,7 +29,7 @@ import {
 import { configForRow } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { enqueueUploaded } from "./hooks.js";
-import { LIVE, rowsAtKey } from "./queries.js";
+import { keyHeld } from "./queries.js";
 import { adjust, heldBytes, reserve } from "./usage.js";
 
 /** 1 s, 2 s, 4 s, 8 s between attempts: a provider hiccup, not an outage. */
@@ -105,6 +105,9 @@ export async function enqueueVerify(
     await ctx.db.patch(job.id, { verifyWorkId: workIds[i] });
   }
 }
+
+/** How long after its expiry an upload is swept again before a failing sweep fails it. */
+export const SWEEP_FOR_MS = 24 * 3_600_000;
 
 /** Appended to a failure when the row's config is gone, so nothing could be cleaned up. */
 const NOT_CLEANED_UP =
@@ -213,8 +216,9 @@ function refusal(
  * A `sweep` run settles an upload nobody reported by its `pendingExpiresAt`
  * (spec Uploads step 4): valid bytes are accepted as if reported; otherwise
  * an open multipart is aborted, stray bytes are deleted and the upload is
- * discarded (`discard`). An in-place replacement whose key still holds the
- * previous version received nothing new, and is dropped (`unchanged`).
+ * discarded (`discard`). An in-place replacement the sweep finds still
+ * holding the previous version received nothing new, and is dropped
+ * (`unchanged`).
  */
 export const run = internalAction({
   args: {
@@ -282,8 +286,11 @@ export const run = internalAction({
         await ctx.runMutation(internal.verify.joined, { id });
       }
       const meta = await adapter.head(actx, key);
+      // Only a sweep reads an unchanged key as "nothing was uploaded": an
+      // app that reported the replace sent it, identical bytes or not.
       const { previous } = job;
       if (
+        sweep &&
         previous !== undefined &&
         meta !== null &&
         meta.etag === previous.etag &&
@@ -399,28 +406,23 @@ export async function adapterContext(
   return { target: resolveTarget(storeConfig, creds, job.store) };
 }
 
-/** The multipart upload is joined into one object: it is no longer open. */
+/** The multipart upload (a row's own, or its replacement's) is joined into one object: it is no longer open. */
 export const joined = internalMutation({
   args: { id: v.id("objects") },
   returns: v.null(),
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
-    if (row?.status === "pending" && row.uploadId !== undefined) {
+    const upload = row === null ? null : awaited(row);
+    if (row === null || upload?.uploadId === undefined) return null;
+    if (row.replacing !== undefined && upload.replacement) {
+      const { uploadId: _, ...rest } = row.replacing;
+      await ctx.db.patch(id, { replacing: rest });
+    } else {
       await ctx.db.patch(id, { uploadId: undefined });
     }
     return null;
   },
 });
-
-/** Whether a row other than `row` holds `key` in its store as a live object. */
-async function heldByOther(
-  ctx: MutationCtx,
-  row: Doc<"objects">,
-  key: string,
-): Promise<boolean> {
-  const rows = await rowsAtKey(ctx, row.store, key);
-  return rows.some((r) => r._id !== row._id && LIVE.has(r.status));
-}
 
 /**
  * The upload at `key` passed the provider checks. A pending row becomes
@@ -452,9 +454,17 @@ export const accept = internalMutation({
     const upload = awaited(row);
     if (upload === null || upload.key !== key) {
       const gone = row.status === "deleting" || row.status === "deleted";
-      return gone && !(await heldByOther(ctx, row, key))
+      return gone && !(await keyHeld(ctx, row.store, key, id))
         ? "the object was deleted while its upload was verified"
         : null;
+    }
+    // Two rows never claim one key (a Convex file reported for both): the
+    // bytes are the other row's, so they are left alone.
+    if (await keyHeld(ctx, row.store, key, id)) {
+      const reason = `key "${key}" is held by another object`;
+      if (upload.replacement) await failReplacement(ctx, row, reason, true);
+      else await fail(ctx, row, reason, true);
+      return null;
     }
     const found = await configForRow(ctx, row);
     if (found === null) return "the upload can't be accepted";
@@ -500,7 +510,7 @@ export const accept = internalMutation({
         ...(expiresAt === undefined ? {} : { expiresAt }),
         ...(stray === undefined
           ? {}
-          : { strays: [...(row.strays ?? []), stray] }),
+          : { strays: [...(row.strays ?? []), { key: stray }] }),
       });
       // Housekeeping deletes the previous version's bytes.
       if (stray !== undefined) {
@@ -593,7 +603,14 @@ async function failReplacement(
     await release({ bytes: -heldBytes(row), count: -1 });
     return;
   }
-  const stray = bytesGone ? undefined : row.replacing?.key;
+  const r = row.replacing;
+  // An open multipart is aborted; joined or single-PUT bytes are deleted.
+  const stray =
+    bytesGone || r?.key === undefined
+      ? undefined
+      : r.uploadId === undefined
+        ? { key: r.key }
+        : { key: r.key, uploadId: r.uploadId };
   await ctx.db.patch(row._id, {
     replacing: undefined,
     failure: `the replace failed: ${reason}`,
@@ -609,19 +626,23 @@ async function failReplacement(
  * The upload failed: a pending row is `failed` with the reason and its quota
  * is released; an open replacement fails (`failReplacement`). Its bytes are
  * gone (deleted, or the multipart aborted) unless `uploadOpen` says the
- * multipart upload could not be aborted.
+ * multipart upload could not be aborted. With `key`, only an upload at that
+ * key is rejected.
  */
 export const reject = internalMutation({
   args: {
     id: v.id("objects"),
     reason: v.string(),
     uploadOpen: v.optional(v.boolean()),
+    /** Only the upload at this key: a superseded replacement's leaves the new one alone. */
+    key: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { id, reason, uploadOpen }) => {
+  handler: async (ctx, { id, reason, uploadOpen, key }) => {
     const row = await ctx.db.get(id);
     const upload = row === null ? null : awaited(row);
     if (row === null || upload === null) return null;
+    if (key !== undefined && upload.key !== key) return null;
     if (upload.replacement) {
       await failReplacement(ctx, row, reason, uploadOpen !== true);
     } else {
@@ -694,7 +715,8 @@ export const unchanged = internalMutation({
 /**
  * The pool's verdict on a run, matched to its row by `verifyWorkId`. A run
  * that ended `failed` (its retries used up) or `canceled` without settling
- * its upload fails it with the scrubbed reason. Its bytes may still be on
+ * its upload fails it with the scrubbed reason; a sweep run is instead
+ * released to sweep again, until it has failed for `SWEEP_FOR_MS`. Its bytes may still be on
  * the provider: an open multipart upload keeps its `uploadId`, and
  * housekeeping cleans up.
  */
@@ -709,6 +731,22 @@ export const finished = internalMutation({
       .unique();
     const upload = row === null ? null : awaited(row);
     if (row === null || upload === null) return null;
+    // A sweep that ran out of retries may have valid bytes to find: it is
+    // released for housekeeping's hourly look to sweep again, for a day.
+    if (upload.completedBy === "sweep") {
+      const expired = upload.replacement
+        ? row.replacing?.pendingExpiresAt
+        : row.pendingExpiresAt;
+      if (expired !== undefined && Date.now() - expired < SWEEP_FOR_MS) {
+        if (row.replacing !== undefined && upload.replacement) {
+          const { completedBy: _, ...rest } = row.replacing;
+          await ctx.db.patch(row._id, { replacing: rest });
+        } else {
+          await ctx.db.patch(row._id, { completedBy: undefined });
+        }
+        return null;
+      }
+    }
     let reason = "verification was canceled";
     if (result.kind === "failed") {
       const data = result.errorData as Partial<ObjectsErrorData> | undefined;

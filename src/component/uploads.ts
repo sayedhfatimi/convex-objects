@@ -20,6 +20,7 @@ import {
 import { internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import {
+  type ActionCtx,
   action,
   internalMutation,
   type MutationCtx,
@@ -32,7 +33,7 @@ import {
   storeOf,
 } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
-import { LIVE, resolveRef, rowsAtKey } from "./queries.js";
+import { keyHeld, resolveRef, rowsAtKey } from "./queries.js";
 import { adjust, heldBytes, reserve } from "./usage.js";
 import {
   awaited,
@@ -143,10 +144,11 @@ async function checkAppKey(
   // (`resolveRef`); taking a key is not.
   const rows = await rowsAtKey(ctx, store.name, key);
   // On an immutable store a key is never reused, tombstones included, so a
-  // CDN-cached object never changes under its URL.
-  const taken = store.config.immutable
-    ? rows.length > 0
-    : rows.some((r) => LIVE.has(r.status));
+  // CDN-cached object never changes under its URL. An open replacement's key
+  // is held as a live row's is.
+  const taken =
+    (store.config.immutable && rows.length > 0) ||
+    (await keyHeld(ctx, store.name, key));
   if (taken) {
     throw new ObjectsError(
       "KEY_TAKEN",
@@ -419,15 +421,161 @@ const describeRef = (ref: ObjectRef | string) =>
     : `key "${ref.key}" in store "${ref.store}"`;
 
 /**
- * A key no version of `row` has used: `keyPrefix + id + "." + time`, so a
- * component key stays under the prefix and tied to its row.
+ * A key no row has used: `keyPrefix + id + "." + time`, so a component key
+ * stays under the prefix and tied to its row; never the row's own keys, its
+ * strays, or a key any row is registered at or replacing to.
  */
-function freshKey(store: NamedStore, row: Doc<"objects">, now: number) {
+export async function freshKey(
+  ctx: MutationCtx,
+  store: NamedStore,
+  row: Doc<"objects">,
+  now: number,
+): Promise<string> {
   const base = `${store.config.keyPrefix}${row._id}.${now.toString(36)}`;
-  const used = new Set([row.key, ...(row.strays ?? [])]);
+  const own = new Set([
+    row.key,
+    row.replacing?.key,
+    ...(row.strays ?? []).map((s) => s.key),
+  ]);
+  const used = async (key: string) =>
+    own.has(key) ||
+    (await rowsAtKey(ctx, store.name, key)).length > 0 ||
+    (await keyHeld(ctx, store.name, key));
   let key = base;
-  for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+  for (let n = 2; await used(key); n++) key = `${base}-${n}`;
   return key;
+}
+
+/** An upload of `size` bytes to `store` goes multipart: an S3 store past its threshold or its single-PUT limit. */
+function needsMultipart(store: NamedStore, size: number): boolean {
+  return (
+    !store.adapter.uploadUrl &&
+    store.caps.multipart !== false &&
+    (size >= store.config.multipartThreshold || size > store.caps.maxSinglePut)
+  );
+}
+
+const vReplaceArgs = {
+  config: vRuntimeConfig,
+  ref: vObjectRef,
+  contentType: v.string(),
+  size: v.number(),
+  expiresAt: v.optional(v.number()),
+};
+
+/**
+ * `replace`'s transaction, for the mutation and the action alike: checks the
+ * replace, re-counts the quota and opens the replacement on the row. A
+ * component key gets a fresh key each time, so a superseded replacement's
+ * link can never reach the object; the superseded key becomes a stray,
+ * deleted once its link has expired (its multipart, if any, aborted at
+ * once). With `multipart` allowed (an action), an upload past the store's
+ * threshold is planned as multipart instead of refused.
+ */
+async function openReplacement(
+  ctx: MutationCtx,
+  args: {
+    config: RuntimeConfig;
+    ref: ObjectRef | string;
+    contentType: string;
+    size: number;
+    expiresAt?: number;
+  },
+  allowMultipart: boolean,
+) {
+  const { config, ref, contentType, size, expiresAt } = args;
+  await recordConfig(ctx, config);
+  const row = await resolveRef(ctx, ref);
+  if (row === null) {
+    throw new ObjectsError("NOT_FOUND", `no object at ${describeRef(ref)}`);
+  }
+  const found = await configForRow(ctx, row);
+  if (found === null) {
+    throw new Error(
+      `object ${row._id}: the config it was created under is missing`,
+    );
+  }
+  const { store } = found;
+  if (store.config.immutable) {
+    throw new ObjectsError(
+      "IMMUTABLE",
+      `store "${store.name}" is immutable: its objects can't be replaced`,
+    );
+  }
+  const open = row.replacing;
+  if (
+    (row.status !== "ready" && row.status !== "replacing") ||
+    open?.completedBy !== undefined
+  ) {
+    throw new ObjectsError(
+      "NOT_READY",
+      open?.completedBy !== undefined
+        ? `object ${row._id} is verifying its replacement`
+        : `object ${row._id} is ${row.status}: only a ready object can be replaced`,
+    );
+  }
+  checkSize(store, size);
+  checkType(store, contentType);
+  const multipart = allowMultipart && needsMultipart(store, size);
+  if (multipart) partPlan(store, size);
+  else checkSinglePut(store, size);
+  const delta =
+    heldBytes({ ...row, replacing: { declaredSize: size } }) - heldBytes(row);
+  if (delta > 0) {
+    await reserve(ctx, store, row.tenant, row.owner, delta, 0, "bytes");
+  } else if (delta < 0) {
+    await adjust(ctx, store, row.tenant, row.owner, { bytes: delta });
+  }
+
+  const now = Date.now();
+  const convex = store.adapter.uploadUrl !== undefined;
+  const inPlace = !convex && row.componentKey !== true;
+  const key = convex
+    ? undefined
+    : inPlace
+      ? row.key
+      : await freshKey(ctx, store, row, now);
+  // The superseded replacement: its open multipart is aborted now; bytes its
+  // single PUT may still write are deleted once that link has expired.
+  const strays = [...(row.strays ?? [])];
+  if (open?.uploadId !== undefined && open.key !== undefined) {
+    strays.push({ key: open.key, uploadId: open.uploadId });
+  } else if (open?.key !== undefined && !inPlace) {
+    strays.push({
+      key: open.key,
+      after: open.startedAt + store.config.uploadTtl * 1000,
+    });
+  }
+  const added = strays.slice(row.strays?.length ?? 0);
+  const pendingExpiresAt = now + store.config.pendingTtl * 1000;
+  await ctx.db.patch(row._id, {
+    ...(inPlace ? { status: "replacing" as const } : {}),
+    failure: undefined,
+    ...(added.length > 0 ? { strays } : {}),
+    replacing: {
+      declaredSize: size,
+      contentType,
+      startedAt: now,
+      pendingExpiresAt,
+      ...(key === undefined ? {} : { key }),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    },
+  });
+  await ctx.scheduler.runAt(pendingExpiresAt, internal.housekeeping.due, {
+    id: row._id,
+  });
+  for (const stray of added) {
+    await ctx.scheduler.runAt(stray.after ?? now, internal.housekeeping.due, {
+      id: row._id,
+    });
+  }
+  const headers = {
+    contentType,
+    ...(row.contentDisposition === undefined
+      ? {}
+      : { contentDisposition: row.contentDisposition }),
+  };
+  return { row, found, key, fresh: !inPlace, multipart, headers };
 }
 
 /**
@@ -446,99 +594,100 @@ function freshKey(store: NamedStore, row: Doc<"objects">, now: number) {
  * fails it is `failed`, its previous version overwritten.
  *
  * Refused on an `immutable` store (`IMMUTABLE`), and while a replacement is
- * being verified (`NOT_READY`); one not yet reported is superseded, to the
- * same key. The quota holds the larger of the old and new sizes until the
- * new one is verified. Uploads past the multipart threshold start from an
- * action, which `replace` is not (`CAPABILITY`).
+ * being verified (`NOT_READY`); one not yet reported is superseded (to a
+ * new fresh key for a component key). The quota holds the larger of the old
+ * and new sizes until the new one is verified. Past the multipart threshold
+ * it starts from an action (`replaceFromAction`); here it throws
+ * `CAPABILITY`, as `create` does.
  */
 export const replace = mutation({
-  args: {
-    config: vRuntimeConfig,
-    ref: vObjectRef,
-    contentType: v.string(),
-    size: v.number(),
-    expiresAt: v.optional(v.number()),
-  },
+  args: vReplaceArgs,
   returns: v.object({ id: v.string(), target: vUploadTarget }),
-  handler: async (ctx, { config, ref, contentType, size, expiresAt }) => {
-    await recordConfig(ctx, config);
-    const row = await resolveRef(ctx, ref);
-    if (row === null) {
-      throw new ObjectsError("NOT_FOUND", `no object at ${describeRef(ref)}`);
-    }
-    const found = await configForRow(ctx, row);
-    if (found === null) {
-      throw new Error(
-        `object ${row._id}: the config it was created under is missing`,
-      );
-    }
-    const { store } = found;
-    if (store.config.immutable) {
-      throw new ObjectsError(
-        "IMMUTABLE",
-        `store "${store.name}" is immutable: its objects can't be replaced`,
-      );
-    }
-    const open = row.replacing;
-    if (
-      (row.status !== "ready" && row.status !== "replacing") ||
-      open?.completedBy !== undefined
-    ) {
-      throw new ObjectsError(
-        "NOT_READY",
-        open?.completedBy !== undefined
-          ? `object ${row._id} is verifying its replacement`
-          : `object ${row._id} is ${row.status}: only a ready object can be replaced`,
-      );
-    }
-    checkSize(store, size);
-    checkType(store, contentType);
-    checkSinglePut(store, size);
-    const delta =
-      heldBytes({ ...row, replacing: { declaredSize: size } }) - heldBytes(row);
-    if (delta > 0) {
-      await reserve(ctx, store, row.tenant, row.owner, delta, 0, "bytes");
-    } else if (delta < 0) {
-      await adjust(ctx, store, row.tenant, row.owner, { bytes: delta });
-    }
-
-    const now = Date.now();
-    const convex = store.adapter.uploadUrl !== undefined;
-    const inPlace = !convex && row.componentKey !== true;
-    // A superseded replacement's key may already hold its bytes.
-    const key = convex
-      ? undefined
-      : inPlace
-        ? row.key
-        : (open?.key ?? freshKey(store, row, now));
-    const fresh = !inPlace && open === undefined;
-    const pendingExpiresAt = now + store.config.pendingTtl * 1000;
-    await ctx.db.patch(row._id, {
-      ...(inPlace ? { status: "replacing" as const } : {}),
-      failure: undefined,
-      replacing: {
-        declaredSize: size,
-        contentType,
-        startedAt: now,
-        pendingExpiresAt,
-        ...(key === undefined ? {} : { key }),
-        ...(expiresAt === undefined ? {} : { expiresAt }),
-      },
-    });
-    await ctx.scheduler.runAt(pendingExpiresAt, internal.housekeeping.due, {
-      id: row._id,
-    });
-    const sign = await signer(ctx, found.config, store, row.tenant);
-    const headers = {
-      contentType,
-      ...(row.contentDisposition === undefined
-        ? {}
-        : { contentDisposition: row.contentDisposition }),
-    };
+  handler: async (ctx, args) => {
+    const { row, found, key, fresh, headers } = await openReplacement(
+      ctx,
+      args,
+      false,
+    );
+    const sign = await signer(ctx, found.config, found.store, row.tenant);
     return {
       id: row._id as unknown as ObjectId,
-      target: await sign(key, headers, { size, fresh }),
+      target: await sign(key, headers, { size: args.size, fresh }),
     };
+  },
+});
+
+/**
+ * `replaceFromAction`'s transaction: a single-PUT or Convex replace is
+ * opened and signed here; a multipart one is opened, and its parts are left
+ * to the action.
+ */
+export const openReplace = internalMutation({
+  args: vReplaceArgs,
+  returns: v.union(
+    v.object({ id: v.id("objects"), target: vUploadTarget }),
+    v.object({
+      id: v.id("objects"),
+      key: v.string(),
+      config: vRuntimeConfig,
+      store: v.string(),
+      tenant: v.optional(v.string()),
+      contentDisposition: v.optional(v.string()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const { row, found, key, fresh, multipart, headers } =
+      await openReplacement(ctx, args, true);
+    if (!multipart) {
+      const sign = await signer(ctx, found.config, found.store, row.tenant);
+      return {
+        id: row._id,
+        target: await sign(key, headers, { size: args.size, fresh }),
+      };
+    }
+    if (key === undefined) {
+      throw new Error(`store "${row.store}": a multipart upload needs a key`);
+    }
+    return {
+      id: row._id,
+      key,
+      config: found.config,
+      store: found.store.name,
+      ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
+      ...(headers.contentDisposition === undefined
+        ? {}
+        : { contentDisposition: headers.contentDisposition }),
+    };
+  },
+});
+
+/**
+ * `replace` from an action: past the store's multipart threshold the new
+ * version goes multipart (the provider's upload started and every part
+ * signed for `uploadTtl`, as `startMultipart` does); otherwise as `replace`.
+ */
+export const replaceFromAction = action({
+  args: vReplaceArgs,
+  returns: v.object({ id: v.string(), target: vUploadTarget }),
+  handler: async (ctx, args): Promise<{ id: string; target: UploadTarget }> => {
+    const opened = await ctx.runMutation(internal.uploads.openReplace, args);
+    if ("target" in opened && opened.target !== undefined) {
+      return { id: opened.id as unknown as ObjectId, target: opened.target };
+    }
+    const store = storeOf(opened.config, opened.store);
+    const target = await signParts(ctx, {
+      config: opened.config,
+      store,
+      id: opened.id,
+      key: opened.key,
+      contentType: args.contentType,
+      size: args.size,
+      ...(opened.tenant === undefined ? {} : { tenant: opened.tenant }),
+      ...(opened.contentDisposition === undefined
+        ? {}
+        : { contentDisposition: opened.contentDisposition }),
+    });
+    return { id: opened.id as unknown as ObjectId, target };
   },
 });
 
@@ -585,16 +734,122 @@ export const insertMultipart = internalMutation({
   },
 });
 
-/** Records the open multipart upload on its row. */
+/**
+ * Records the open multipart upload on the row awaiting it at `key` (its
+ * own upload, or its replacement); `false` if the row no longer awaits an
+ * upload there (deleted, or the replacement superseded), for the action to
+ * abort it.
+ */
 export const setUploadId = internalMutation({
-  args: { id: v.id("objects"), uploadId: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { id, uploadId }) => {
+  args: { id: v.id("objects"), key: v.string(), uploadId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { id, key, uploadId }) => {
     const row = await ctx.db.get(id);
-    if (row?.status === "pending") await ctx.db.patch(id, { uploadId });
-    return null;
+    const upload = row === null ? null : awaited(row);
+    if (row === null || upload === null || upload.key !== key) return false;
+    if (row.replacing !== undefined && upload.replacement) {
+      await ctx.db.patch(id, { replacing: { ...row.replacing, uploadId } });
+    } else {
+      await ctx.db.patch(id, { uploadId });
+    }
+    return true;
   },
 });
+
+/**
+ * Starts the provider's multipart upload for a registered row's upload at
+ * `key` and signs a PUT for every part, for the store's `uploadTtl` (part
+ * URLs are upload links too). If the provider refuses, or the row no longer
+ * awaits the upload, the upload is aborted and the row's upload rejected
+ * (its quota released); if even the abort fails, the row keeps the
+ * `uploadId` for a later cleanup.
+ */
+async function signParts(
+  ctx: ActionCtx,
+  job: {
+    config: RuntimeConfig;
+    store: NamedStore;
+    id: Id<"objects">;
+    key: string;
+    tenant?: string;
+    contentType: string;
+    contentDisposition?: string;
+    size: number;
+  },
+): Promise<UploadTarget> {
+  const { config, store, id, key } = job;
+  const { partSize, count } = partPlan(store, job.size);
+  const now = Date.now();
+  const ttl = store.config.uploadTtl;
+  let secrets: string[] = [];
+  let target: ReturnType<typeof resolveTarget> | undefined;
+  let uploadId: string | undefined;
+  const parts: { partNumber: number; url: string }[] = [];
+  try {
+    const creds = await requireForStore(
+      ctx,
+      config,
+      store.name,
+      job.tenant,
+      "upload",
+    );
+    secrets = secretsOf(creds);
+    target = resolveTarget(store.config, creds, store.name);
+    const { cacheControl } = store.config;
+    uploadId = await store.adapter.createMultipart({ target }, key, {
+      contentType: job.contentType,
+      ...(cacheControl === undefined ? {} : { cacheControl }),
+      ...(job.contentDisposition === undefined
+        ? {}
+        : { contentDisposition: job.contentDisposition }),
+    });
+    const recorded = await ctx.runMutation(internal.uploads.setUploadId, {
+      id,
+      key,
+      uploadId,
+    });
+    if (!recorded) {
+      throw new ObjectsError(
+        "NOT_FOUND",
+        `object ${id} no longer awaits an upload at "${key}"`,
+      );
+    }
+    for (let partNumber = 1; partNumber <= count; partNumber++) {
+      const url = await store.adapter.presignPart(
+        { target },
+        key,
+        uploadId,
+        partNumber,
+        { ttl, signedAt: now },
+      );
+      parts.push({ partNumber, url });
+    }
+  } catch (e) {
+    const error = scrubError(e, secrets);
+    let uploadOpen = false;
+    if (uploadId !== undefined && target !== undefined) {
+      try {
+        await store.adapter.abortMultipart({ target }, key, uploadId);
+      } catch {
+        uploadOpen = true;
+      }
+    }
+    const stage = uploadId === undefined ? "started" : "signed";
+    await ctx.runMutation(internal.verify.reject, {
+      id,
+      key,
+      reason: `the multipart upload could not be ${stage}: ${error.data.message}`,
+      ...(uploadOpen ? { uploadOpen } : {}),
+    });
+    throw error;
+  }
+  return {
+    kind: "multipart" as const,
+    partSize,
+    parts,
+    expiresAt: now + ttl * 1000,
+  };
+}
 
 /**
  * Starts a multipart upload: the `pending` row is inserted first (so no part
@@ -606,70 +861,22 @@ export const startMultipart = action({
   args: vCreateArgs,
   returns: v.object({ id: v.string(), target: vUploadTarget }),
   handler: async (ctx, args): Promise<{ id: string; target: UploadTarget }> => {
-    const { config, store: name, tenant, size } = args;
+    const { config, store: name, tenant } = args;
     const { id, key }: { id: Id<"objects">; key: string } =
       await ctx.runMutation(internal.uploads.insertMultipart, args);
-    const store = storeOf(config, name);
-    const { partSize, count } = partPlan(store, size);
-    const now = Date.now();
-    // Part URLs are upload links too: they live for `uploadTtl`.
-    const ttl = store.config.uploadTtl;
-    let secrets: string[] = [];
-    let target: ReturnType<typeof resolveTarget> | undefined;
-    let uploadId: string | undefined;
-    const parts: { partNumber: number; url: string }[] = [];
-    try {
-      const creds = await requireForStore(ctx, config, name, tenant, "upload");
-      secrets = secretsOf(creds);
-      target = resolveTarget(store.config, creds, name);
-      const { cacheControl } = store.config;
-      uploadId = await store.adapter.createMultipart({ target }, key, {
-        contentType: args.contentType,
-        ...(cacheControl === undefined ? {} : { cacheControl }),
-        ...(args.contentDisposition === undefined
-          ? {}
-          : { contentDisposition: args.contentDisposition }),
-      });
-      await ctx.runMutation(internal.uploads.setUploadId, { id, uploadId });
-      for (let partNumber = 1; partNumber <= count; partNumber++) {
-        const url = await store.adapter.presignPart(
-          { target },
-          key,
-          uploadId,
-          partNumber,
-          { ttl, signedAt: now },
-        );
-        parts.push({ partNumber, url });
-      }
-    } catch (e) {
-      const error = scrubError(e, secrets);
-      // Once the provider's upload exists, it is aborted; if even that
-      // fails, the row keeps its `uploadId` for a later cleanup.
-      let uploadOpen = false;
-      if (uploadId !== undefined && target !== undefined) {
-        try {
-          await store.adapter.abortMultipart({ target }, key, uploadId);
-        } catch {
-          uploadOpen = true;
-        }
-      }
-      const stage = uploadId === undefined ? "started" : "signed";
-      await ctx.runMutation(internal.verify.reject, {
-        id,
-        reason: `the multipart upload could not be ${stage}: ${error.data.message}`,
-        ...(uploadOpen ? { uploadOpen } : {}),
-      });
-      throw error;
-    }
-    return {
-      id: id as unknown as ObjectId,
-      target: {
-        kind: "multipart" as const,
-        partSize,
-        parts,
-        expiresAt: now + ttl * 1000,
-      },
-    };
+    const target = await signParts(ctx, {
+      config,
+      store: storeOf(config, name),
+      id,
+      key,
+      contentType: args.contentType,
+      size: args.size,
+      ...(tenant === undefined ? {} : { tenant }),
+      ...(args.contentDisposition === undefined
+        ? {}
+        : { contentDisposition: args.contentDisposition }),
+    });
+    return { id: id as unknown as ObjectId, target };
   },
 });
 
@@ -725,10 +932,15 @@ export const complete = mutation({
           `upload ${raw} is in S3 store "${row.store}": a storageId is only for Convex stores`,
         );
       }
+      if (upload.uploadId !== undefined && parts === undefined) {
+        throw new Error(
+          `upload ${raw} is multipart: complete it with its parts`,
+        );
+      }
+      if (upload.uploadId === undefined && parts !== undefined) {
+        throw new Error(`upload ${raw} is not multipart: it takes no parts`);
+      }
       if (row.replacing !== undefined && upload.replacement) {
-        if (parts !== undefined) {
-          throw new Error(`upload ${raw} is not multipart: it takes no parts`);
-        }
         const key = store.adapter.uploadUrl
           ? await checkStorageId(ctx, row, storageId, row.replacing.startedAt)
           : row.replacing.key;
@@ -739,20 +951,14 @@ export const complete = mutation({
             ...(key === undefined ? {} : { key }),
           },
         });
-        jobs.push({ id: row._id });
+        jobs.push(
+          parts === undefined ? { id: row._id } : { id: row._id, parts },
+        );
         continue;
       }
       const patch: Partial<Doc<"objects">> = { completedBy: "app" };
       if (store.adapter.uploadUrl) {
         patch.key = await checkStorageId(ctx, row, storageId, row.createdAt);
-      }
-      if (row.uploadId !== undefined && parts === undefined) {
-        throw new Error(
-          `upload ${raw} is multipart: complete it with its parts`,
-        );
-      }
-      if (row.uploadId === undefined && parts !== undefined) {
-        throw new Error(`upload ${raw} is not multipart: it takes no parts`);
       }
       await ctx.db.patch(row._id, patch);
       jobs.push(parts === undefined ? { id: row._id } : { id: row._id, parts });
@@ -765,8 +971,8 @@ export const complete = mutation({
 /**
  * The storage id a Convex upload reports, checked to be a file of this
  * component that was stored after the upload was created (`since`) and that
- * no live row in any Convex store holds: a caller can't claim a file another
- * upload stored, or one that predates its own.
+ * no live row or open replacement in any Convex store holds: a caller can't
+ * claim a file another upload stored, or one that predates its own.
  */
 async function checkStorageId(
   ctx: MutationCtx,
@@ -799,8 +1005,7 @@ async function checkStorageId(
     }
   }
   for (const name of names) {
-    const rows = await rowsAtKey(ctx, name, storageId);
-    if (rows.some((r) => LIVE.has(r.status))) {
+    if (await keyHeld(ctx, name, storageId)) {
       throw new ObjectsError(
         "KEY_TAKEN",
         `Convex file ${storageId} is already registered in store "${name}"`,

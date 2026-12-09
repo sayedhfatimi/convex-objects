@@ -121,6 +121,42 @@ describe("the sweep", () => {
     expect(script.uploaded).toHaveLength(1);
   });
 
+  test("a sweep that runs out of retries sweeps again an hour later instead of failing", async () => {
+    const { fake, row, until, create, upload } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const { id, key } = await create();
+    await upload(key, "hello", "image/png");
+    fake.fail("head", 5, transient());
+    await until(NOW + HOUR);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "pending" });
+    expect(r?.completedBy).toBeUndefined();
+    expect(fake.objects.has(key)).toBe(true);
+    await until(NOW + 2 * HOUR + 60_000);
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      completedBy: "sweep",
+    });
+  });
+
+  test("sweeps that keep failing for 24 hours after the expiry fail the upload", async () => {
+    const { fake, row, until, create, upload, inComponent } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const { id, key } = await create();
+    await upload(key, "hello", "image/png");
+    fake.fail("head", 10_000, transient());
+    // As if it had expired a day before this sweep runs out of retries.
+    await inComponent((ctx) =>
+      ctx.db.patch(id, { pendingExpiresAt: NOW + HOUR - 24 * HOUR }),
+    );
+    await until(NOW + HOUR);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/SlowDown/);
+  });
+
   test("a Convex upload nobody reported is removed", async () => {
     const { t, objects, row, advance } = setup({
       media: { provider: "convex", pendingTtl: "1h" },
