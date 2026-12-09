@@ -42,19 +42,6 @@ export async function recordConfig(
   }
 }
 
-/** The newest config the app passed, for work that runs without one (jobs, housekeeping). */
-export async function current(
-  ctx: Pick<QueryCtx, "db">,
-): Promise<RuntimeConfig> {
-  const row = await ctx.db
-    .query("config")
-    .withIndex("by_updatedAt")
-    .order("desc")
-    .first();
-  if (!row) throw new Error("no config recorded yet: no upload was created");
-  return row.config;
-}
-
 /**
  * Every Convex store any recorded config declares, by name, with its
  * settings in each config that declares it. The config table holds one row
