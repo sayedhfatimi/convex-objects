@@ -27,11 +27,14 @@ async function bytesOf(body: PutBody): Promise<Uint8Array> {
 }
 
 /** FNV-1a: a deterministic stand-in for an ETag. */
-function etagOf(bytes: Uint8Array): string {
+function hashOf(bytes: Uint8Array): string {
   let h = 0x811c9dc5;
   for (const b of bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0;
-  return `"${h.toString(16).padStart(8, "0")}-${bytes.length}"`;
+  return h.toString(16).padStart(8, "0");
 }
+
+/** A single write's (or a part's) ETag: never multipart-style. */
+const etagOf = (bytes: Uint8Array) => `"${hashOf(bytes)}.${bytes.length}"`;
 
 const fakeUrl = (
   kind: string,
@@ -80,11 +83,13 @@ export function createFakeAdapter(opts?: {
     key: string,
     body: Uint8Array,
     h: Partial<FakeObject> = {},
+    parts?: number,
   ) => {
     const obj: FakeObject = {
       ...h,
       body,
-      etag: etagOf(body),
+      // As S3: a joined multipart upload's ETag ends in `-<parts>`.
+      etag: parts === undefined ? etagOf(body) : `"${hashOf(body)}-${parts}"`,
       lastModified: ++clock,
     };
     objects.set(key, obj);
@@ -297,7 +302,7 @@ export function createFakeAdapter(opts?: {
         at += c.length;
       }
       uploads.delete(uploadId);
-      return { etag: store(key, whole, u.headers).etag };
+      return { etag: store(key, whole, u.headers, parts.length).etag };
     },
     async abortMultipart(_ctx, _key, uploadId) {
       guard("abortMultipart");

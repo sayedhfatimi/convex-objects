@@ -259,7 +259,7 @@ describe("replace with a component key", () => {
     expect((await row(id))?.strays).toBeUndefined();
   });
 
-  test("a stray whose key an app upload has since taken is dropped, the new bytes kept", async () => {
+  test("a previous key still owed a delete can't be taken by an app upload until it is cleaned", async () => {
     const { t, fake, objects, row, settle, advance, ready, upload, create } =
       setup({ files: minio });
     const { id, key } = await ready({}, "old");
@@ -276,13 +276,18 @@ describe("replace with a component key", () => {
     await t.run((ctx) => objects.completeUpload(ctx, { id }));
     await settle();
     expect((await row(id))?.strays).toEqual(expect.arrayContaining([{ key }]));
+    await expect(create({ key, size: 4 })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
 
+    // The hourly retry deletes it, and its old link has expired by then.
+    await advance(60 * 60_000);
+    expect((await row(id))?.strays).toBeUndefined();
+    expect(fake.objects.has(key)).toBe(false);
     const taker = await create({ key, size: 4 });
     await upload(key, "mine", "image/png");
     await t.run((ctx) => objects.completeUpload(ctx, { id: taker.id }));
     await settle();
-    await advance(60 * 60_000);
-    expect((await row(id))?.strays).toBeUndefined();
     expect(text(fake.objects.get(key)?.body)).toBe("mine");
   });
 
@@ -382,9 +387,10 @@ describe("replace with an app key", () => {
   });
 
   test("a failed replace marks the row failed: its previous version was overwritten", async () => {
-    const { t, fake, objects, row, rows, settle, ready, upload } = setup({
-      files: { ...minio, quota: { perOwner: { bytes: 100, count: 5 } } },
-    });
+    const { t, fake, objects, row, rows, settle, advance, ready, upload } =
+      setup({
+        files: { ...minio, quota: { perOwner: { bytes: 100, count: 5 } } },
+      });
     const { id } = await ready(
       { key: "doc.json", contentType: "application/json" },
       "{}",
@@ -402,16 +408,24 @@ describe("replace with an app key", () => {
     expect(fake.objects.has("doc.json")).toBe(false);
     expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
     expect(script.uploaded).toHaveLength(1);
-    // The key is free again.
-    await t.run((ctx) =>
-      objects.createUpload(ctx, {
-        store: "files",
-        owner: "user_1",
-        contentType: "application/json",
-        size: 2,
-        key: "doc.json",
-      }),
-    );
+    const again = () =>
+      t.run((ctx) =>
+        objects.createUpload(ctx, {
+          store: "files",
+          owner: "user_1",
+          contentType: "application/json",
+          size: 2,
+          key: "doc.json",
+        }),
+      );
+    // The failure still owes a cleanup at the key (a link to it may still
+    // write): no new owner until it has run.
+    await expect(again()).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+    await advance(24 * HOUR);
+    expect((await row(id))?.purgeAt).toEqual(expect.any(Number));
+    await again();
   });
 
   test("a replace nobody uploaded is swept back to ready, the old version kept", async () => {
@@ -924,6 +938,63 @@ describe("an in-place multipart replace whose join is unknown", () => {
     });
   });
 
+  test("a join whose abort the provider answers with success (MinIO) is still found by the sweep", async () => {
+    const h = setup({ files: big });
+    const { id, parts } = await start(h);
+    const complete = h.fake.completeMultipart.bind(h.fake);
+    let joined = false;
+    vi.spyOn(h.fake, "completeMultipart").mockImplementation(async (...a) => {
+      if (!joined) {
+        await complete(...a);
+        joined = true;
+      }
+      throw slowDown();
+    });
+    // MinIO answers 204 to aborting an upload it has completed.
+    vi.spyOn(h.fake, "abortMultipart").mockResolvedValue(undefined);
+    await h.t.run((ctx) => h.objects.completeUpload(ctx, { id, parts }));
+    await h.settle();
+    await h.until(NOW + HOUR + 60_000);
+    expect(await h.row(id)).toMatchObject({
+      status: "ready",
+      key: "doc.json",
+      size: 7,
+      etag: h.fake.objects.get("doc.json")?.etag,
+    });
+    expect(script.uploaded.at(-1)).toMatchObject({
+      replaced: true,
+      completedBy: "sweep",
+    });
+  });
+
+  test("a superseding replace is refused while the join is unknown", async () => {
+    const h = setup({ files: big });
+    const { id, parts } = await start(h);
+    h.fake.fail("completeMultipart", 5, slowDown());
+    await h.t.run((ctx) => h.objects.completeUpload(ctx, { id, parts }));
+    await h.settle();
+    expect((await h.row(id))?.replacing).toMatchObject({ joinUnknown: true });
+    await expect(
+      h.t.run((ctx) =>
+        h.objects.replace(ctx, id, {
+          contentType: "application/json",
+          size: 3,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      data: {
+        code: "NOT_READY",
+        message: expect.stringMatching(
+          /previous replacement is still being checked; retry later/,
+        ),
+      },
+    });
+    expect((await h.row(id))?.replacing).toMatchObject({
+      joinUnknown: true,
+      uploadId: "upload-1",
+    });
+  });
+
   test("a join still unknown when sweeps have failed for a day counts as overwritten", async () => {
     const h = setup({ files: big });
     const { id, parts } = await start(h);
@@ -967,7 +1038,9 @@ describe("an in-place multipart replace whose join is unknown", () => {
     ).rejects.toThrow(/SlowDown/);
     const r = await h.row(id);
     expect(r).toMatchObject({ status: "ready", key: "doc.json", size: 2 });
-    expect(r?.strays).toEqual([{ key: "doc.json", uploadId: "upload-1" }]);
+    expect(r?.strays).toEqual([
+      { key: "doc.json", uploadId: "upload-1", startedAt: expect.any(Number) },
+    ]);
     await h.settle();
     expect(h.fake.uploads.size).toBe(0);
     expect((await h.row(id))?.strays).toBeUndefined();
@@ -1008,7 +1081,7 @@ describe("an in-place multipart replace whose join is unknown", () => {
     release();
     await expect(replacing).rejects.toThrow(/no longer awaits/);
     expect((await h.row(id))?.strays).toEqual([
-      { key: "doc.json", uploadId: "upload-1" },
+      { key: "doc.json", uploadId: "upload-1", startedAt: expect.any(Number) },
     ]);
     await h.settle();
     expect(h.fake.uploads.size).toBe(0);
@@ -1057,5 +1130,83 @@ describe("late PUTs through links still live when a key is deleted", () => {
     await upload(next, "late", "image/png");
     await advance(15 * 60_000);
     expect(fake.objects.has(next)).toBe(false);
+  });
+});
+
+describe("multipart strays and link times", () => {
+  test("a fresh key's abandoned multipart whose abort meets NoSuchUpload after a join is deleted", async () => {
+    const h = setup({
+      files: {
+        ...minio,
+        keyPrefix: "u/",
+        quota: { perOwner: { bytes: "1 GB" } },
+      },
+    });
+    const { id, key } = await h.ready({}, "old");
+    await h.t.action((ctx) =>
+      h.objects.replace(ctx, id, { contentType: "image/png", size: 200 * MiB }),
+    );
+    const next = replacing(await h.row(id))?.key as string;
+    expect(next).not.toBe(key);
+    const etag = await h.fake.uploadPart(
+      {},
+      next,
+      "upload-1",
+      1,
+      new Blob(["joined"]).stream(),
+      6,
+    );
+    // The join happens, but every verification after it fails: the
+    // replacement fails and its multipart becomes an abort-only stray.
+    const complete = h.fake.completeMultipart.bind(h.fake);
+    let joined = false;
+    vi.spyOn(h.fake, "completeMultipart").mockImplementation(async (...a) => {
+      if (!joined) {
+        await complete(...a);
+        joined = true;
+      }
+      throw new ObjectsError("PROVIDER", "SlowDown", undefined, {
+        status: 503,
+      });
+    });
+    await h.t.run((ctx) =>
+      h.objects.completeUpload(ctx, {
+        id,
+        parts: [{ partNumber: 1, etag }],
+      }),
+    );
+    await h.settle();
+    const r = await h.row(id);
+    expect(r).toMatchObject({ status: "ready", key, size: 3 });
+    expect(r?.strays).toBeUndefined();
+    // NoSuchUpload, and the key holds a joined object: deleted.
+    expect(h.fake.objects.has(next)).toBe(false);
+    expect(text(h.fake.objects.get(key)?.body)).toBe("old");
+  });
+
+  test("an in-place supersede keeps the latest link to the key on the row", async () => {
+    const { t, objects, row, ready, advance } = setup({ files: minio });
+    const { id } = await ready(
+      { key: "doc.json", contentType: "application/json" },
+      "{}",
+    );
+    const created = (await row(id))?.linkIssuedAt as number;
+    await advance(60_000);
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "application/json", size: 3 }),
+    );
+    const first = (replacing(await row(id)) as { linkIssuedAt?: number })
+      ?.linkIssuedAt as number;
+    expect(first).toBeGreaterThan(created);
+    await advance(60_000);
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "application/json", size: 4 }),
+    );
+    const r = await row(id);
+    // The first replacement's link still writes doc.json: the row keeps it.
+    expect(r?.linkIssuedAt).toBe(Math.max(created, first));
+    expect(
+      (replacing(r) as { linkIssuedAt?: number })?.linkIssuedAt,
+    ).toBeGreaterThan(first);
   });
 });

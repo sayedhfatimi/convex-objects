@@ -31,8 +31,13 @@ import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { enqueueUploaded } from "./hooks.js";
 import { keyHeld } from "./queries.js";
 import { failReplacement } from "./replace.js";
-import { addStray, keyStrays, scheduleStrays } from "./strays.js";
-import { essence } from "./uploadChecks.js";
+import {
+  addStray,
+  keyStrays,
+  scheduleStrays,
+  syncStrayKeys,
+} from "./strays.js";
+import { abortUpload, essence } from "./uploadChecks.js";
 import { adjust, heldBytes, reserve, versionBytes } from "./usage.js";
 
 /** 1 s, 2 s, 4 s, 8 s between attempts: a provider hiccup, not an outage. */
@@ -133,6 +138,8 @@ export const load = internalQuery({
       tenant: v.optional(v.string()),
       contentType: v.optional(v.string()),
       uploadId: v.optional(v.string()),
+      /** When the upload was opened: no later than its multipart's start. */
+      startedAt: v.number(),
       storeConfig: v.union(v.null(), vStoreConfig),
       credentialsHandle: v.optional(v.string()),
       previous: v.optional(
@@ -156,6 +163,10 @@ export const load = internalQuery({
       ...(tenant === undefined ? {} : { tenant }),
       ...(contentType === undefined ? {} : { contentType }),
       ...(uploadId === undefined ? {} : { uploadId }),
+      startedAt:
+        upload.replacement && row.replacing !== undefined
+          ? row.replacing.startedAt
+          : row.createdAt,
       storeConfig: found?.store.config ?? null,
       ...(found === null
         ? {}
@@ -215,9 +226,11 @@ function refusal(
  * A `sweep` run settles an upload nobody reported by its `pendingExpiresAt`
  * (spec Uploads step 4): valid bytes are accepted as if reported; otherwise
  * an open multipart is aborted, stray bytes are deleted and the upload is
- * discarded (`discard`). An in-place replacement the sweep finds still
- * holding the previous version received nothing new, and is dropped
- * (`unchanged`).
+ * discarded (`discard`). A multipart upload counts as joined (by an earlier
+ * run whose result was lost) only when the key shows it (`joinEvidence`),
+ * whatever the provider answers the abort. An in-place replacement the
+ * sweep finds still holding the previous version received nothing new, and
+ * is dropped (`unchanged`).
  */
 export const run = internalAction({
   args: {
@@ -260,37 +273,57 @@ export const run = internalAction({
           secrets = secretsOf(c);
         },
       );
+      const { previous } = job;
+      let meta: ObjectMeta | null | undefined;
       if (job.uploadId !== undefined && sweep) {
-        // Nobody holds the part etags, so the upload can't be joined. An
-        // upload the provider no longer knows was joined by an earlier run
-        // whose result was lost: the HEAD below decides.
-        if (await abortUpload(adapter, actx, key, job.uploadId, secrets)) {
+        // Nobody holds the part etags, so the upload can't be joined: it is
+        // aborted. Neither answer proves it was still open (MinIO answers
+        // 204 to aborting an upload it has joined; NoSuchUpload may mean
+        // aborted elsewhere or expired), so what is at the key decides.
+        await abortUpload(adapter, actx, key, job.uploadId, secrets);
+        meta = await adapter.head(actx, key);
+        if (!joinEvidence(meta, job.startedAt, previous?.etag)) {
+          // Not joined: bytes at an upload's own key (never an in-place
+          // replacement's previous version) are strays.
+          if (meta !== null && previous === undefined) {
+            await adapter.delete(actx, key);
+          }
           await ctx.runMutation(internal.verify.discard, { id });
           return null;
         }
         await ctx.runMutation(internal.verify.joined, { id });
       } else if (job.uploadId !== undefined) {
-        const refused = await join(
-          adapter,
-          actx,
-          key,
-          job.uploadId,
-          parts,
+        const joining = await join(adapter, actx, key, job.uploadId, parts, {
           secrets,
-        );
-        if (refused !== null) {
+          startedAt: job.startedAt,
+          ...(previous?.etag === undefined
+            ? {}
+            : { previousEtag: previous.etag }),
+        });
+        if (joining.kind === "refused") {
+          // The refusal is recorded before any abort, so a retried run
+          // meets the same refusal, never a NoSuchUpload of its own making.
+          // An upload still open is aborted by the row's cleanup.
           await ctx.runMutation(internal.verify.reject, {
             id,
-            reason: refused,
+            key,
+            reason: joining.reason,
+            ...(joining.open
+              ? {
+                  uploadOpen: true,
+                  uploadId: job.uploadId,
+                  startedAt: job.startedAt,
+                }
+              : {}),
           });
           return null;
         }
+        meta = joining.meta;
         await ctx.runMutation(internal.verify.joined, { id });
       }
-      const meta = await adapter.head(actx, key);
+      if (meta === undefined) meta = await adapter.head(actx, key);
       // Only a sweep reads an unchanged key as "nothing was uploaded": an
       // app that reported the replace sent it, identical bytes or not.
-      const { previous } = job;
       if (
         sweep &&
         previous !== undefined &&
@@ -328,11 +361,35 @@ export const run = internalAction({
 });
 
 /**
- * Completes a multipart upload; `null` once it is one object. A part list
- * the provider refuses for good (a 4xx) aborts the upload and returns the
- * reason, scrubbed of `secrets`; a transient error throws for a retry. An
- * upload that is already gone (a retry after the join succeeded) counts as
- * joined: the HEAD decides.
+ * Whether what a HEAD found at a multipart upload's key shows the upload was
+ * joined there: an object other than the previous version (`previousEtag`)
+ * with a multipart-style etag (`"…-N"`), or written at or after the upload
+ * started (`startedAt`, to the second: HTTP dates carry no milliseconds).
+ * A provider's NoSuchUpload is no proof (the upload may have been aborted
+ * elsewhere, or expired), nor is a successful abort (MinIO answers 204 to
+ * aborting an upload it has joined).
+ */
+export function joinEvidence(
+  meta: ObjectMeta | null,
+  startedAt: number | undefined,
+  previousEtag?: string,
+): boolean {
+  if (meta === null || meta.etag === previousEtag) return false;
+  if (/-\d+"?$/.test(meta.etag)) return true;
+  return (
+    startedAt !== undefined &&
+    meta.lastModified >= Math.floor(startedAt / 1000) * 1000
+  );
+}
+
+/**
+ * Completes a multipart upload: `joined` once it is one object (with what
+ * a HEAD found, if one was needed). A part list the provider refuses for
+ * good (a 4xx), or none at all, is `refused` with the reason, scrubbed, the
+ * upload left `open` for the caller to reject before it is aborted; a
+ * transient error throws for a retry. An upload the provider no longer
+ * knows was joined (a retry after a join whose result was lost) only if
+ * the key shows it (`joinEvidence`); otherwise it is gone, and refused.
  */
 async function join(
   adapter: ObjectAdapter,
@@ -340,43 +397,42 @@ async function join(
   key: string,
   uploadId: string,
   parts: CompletedParts | undefined,
-  secrets: string[],
-): Promise<string | null> {
+  o: { secrets: string[]; startedAt: number; previousEtag?: string },
+): Promise<
+  | { kind: "joined"; meta?: ObjectMeta | null }
+  | { kind: "refused"; reason: string; open: boolean }
+> {
   if (parts === undefined || parts.length === 0) {
-    await adapter.abortMultipart(actx, key, uploadId);
-    return "the multipart upload was completed without its parts";
+    return {
+      kind: "refused",
+      reason: "the multipart upload was completed without its parts",
+      open: true,
+    };
   }
   try {
     await adapter.completeMultipart(actx, key, uploadId, parts);
+    return { kind: "joined" };
   } catch (e) {
-    const data = scrubError(e, secrets).data;
+    const data = scrubError(e, o.secrets).data;
     if (!isPermanent(data)) throw e;
     if (data.providerCode !== "NoSuchUpload") {
-      await adapter.abortMultipart(actx, key, uploadId);
-      return `the parts could not be joined: ${data.message}`;
+      return {
+        kind: "refused",
+        reason: `the parts could not be joined: ${data.message}`,
+        open: true,
+      };
     }
   }
-  return null;
-}
-
-/**
- * Aborts a multipart upload: `true` once aborted, `false` if the provider no
- * longer knows it (`NoSuchUpload`): already aborted, or joined.
- */
-export async function abortUpload(
-  adapter: ObjectAdapter,
-  actx: AdapterContext,
-  key: string,
-  uploadId: string,
-  secrets: string[],
-): Promise<boolean> {
-  try {
-    await adapter.abortMultipart(actx, key, uploadId);
-    return true;
-  } catch (e) {
-    if (scrubError(e, secrets).data.providerCode !== "NoSuchUpload") throw e;
-    return false;
+  const meta = await adapter.head(actx, key);
+  if (joinEvidence(meta, o.startedAt, o.previousEtag)) {
+    return { kind: "joined", meta };
   }
+  return {
+    kind: "refused",
+    reason:
+      "the multipart upload is gone: it was aborted or expired before it was joined",
+    open: false,
+  };
 }
 
 /** The adapter context for a row's provider work: credentials and target (S3), or storage access (Convex). */
@@ -531,6 +587,7 @@ export const accept = internalMutation({
         ...(expiresAt === undefined ? {} : { expiresAt }),
         ...(added.length > 0 ? { strays } : {}),
       });
+      await syncStrayKeys(ctx, id);
       // Housekeeping deletes the previous version's bytes.
       await scheduleStrays(ctx, id, added, now);
     } else {
@@ -596,8 +653,9 @@ async function fail(
  * The upload failed: a pending row is `failed` with the reason and its quota
  * is released; an open replacement fails (`failReplacement`). Its bytes are
  * gone (deleted, or the multipart aborted) unless `uploadOpen` says the
- * multipart upload could not be aborted. With `key`, only an upload at that
- * key is rejected.
+ * multipart upload is still open (not aborted yet, or the abort failed):
+ * the row's cleanup then aborts it, a pending row's at once. With `key`,
+ * only an upload at that key is rejected.
  */
 export const reject = internalMutation({
   args: {
@@ -610,9 +668,14 @@ export const reject = internalMutation({
     attempt: v.optional(v.string()),
     /** The multipart `uploadOpen` refers to, kept as a stray if the row has moved on. */
     uploadId: v.optional(v.string()),
+    /** When that multipart was started, at the latest. */
+    startedAt: v.optional(v.number()),
   },
   returns: v.null(),
-  handler: async (ctx, { id, reason, uploadOpen, key, attempt, uploadId }) => {
+  handler: async (
+    ctx,
+    { id, reason, uploadOpen, key, attempt, uploadId, startedAt },
+  ) => {
     const row = await ctx.db.get(id);
     if (row === null) return null;
     const upload = awaited(row);
@@ -624,8 +687,13 @@ export const reject = internalMutation({
       // The row moved on (superseded, deleted): an open multipart that
       // couldn't be aborted is kept as a stray, so the abort is retried.
       if (uploadOpen === true && key !== undefined && uploadId !== undefined) {
-        const stray = { key, uploadId };
+        const stray = {
+          key,
+          uploadId,
+          ...(startedAt === undefined ? {} : { startedAt }),
+        };
         await ctx.db.patch(id, { strays: addStray(row.strays, stray) });
+        await syncStrayKeys(ctx, id);
         await scheduleStrays(ctx, id, [stray], Date.now());
       }
       return null;
@@ -634,6 +702,10 @@ export const reject = internalMutation({
       await failReplacement(ctx, row, reason, uploadOpen !== true);
     } else {
       await fail(ctx, row, reason, uploadOpen !== true);
+      // An upload left open is aborted by the failure's cleanup, now.
+      if (uploadOpen === true) {
+        await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id });
+      }
     }
     return null;
   },
@@ -662,6 +734,7 @@ export async function discardUpload(
     });
   }
   await ctx.db.delete(row._id);
+  await syncStrayKeys(ctx, row._id);
 }
 
 /** `discardUpload`, for a sweep run. */

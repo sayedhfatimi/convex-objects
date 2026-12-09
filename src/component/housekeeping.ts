@@ -3,7 +3,7 @@ import { internal } from "./_generated/api.js";
 import { internalMutation } from "./_generated/server.js";
 import { configForRow } from "./config.js";
 import { enqueueClean, RETRY_LATER_MS, startDelete } from "./deletes.js";
-import { linkExpiry, strayDue } from "./strays.js";
+import { linkExpiry, strayDue, syncStrayKeys } from "./strays.js";
 import { discardUpload, enqueueVerify } from "./verify.js";
 
 /**
@@ -60,6 +60,7 @@ export const due = internalMutation({
       row.strays === undefined
     ) {
       await ctx.db.delete(id);
+      await syncStrayKeys(ctx, id);
       return null;
     }
     switch (row.status) {

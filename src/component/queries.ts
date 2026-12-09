@@ -45,7 +45,16 @@ export async function rowsAtKey(
 
 /**
  * Whether a row other than `except` holds `key` in `store`: as the key of a
- * live row, or as the key an open replacement writes to.
+ * live row (a `deleting` one included), as the key an open replacement
+ * writes to, or as a key it still owes a provider delete: the key of a
+ * failed row not yet cleaned up, or one of its `strays` (late-link strays
+ * included).
+ *
+ * A key owed a delete stays taken until the delete has run, so no new
+ * owner can appear between the cleanup's load and its provider delete and
+ * lose its bytes to it. An app key can therefore not be reused until its
+ * cleanup ran (for a late-link stray, up to the store's `uploadTtl`): the
+ * old upload link can still write it until then.
  */
 export async function keyHeld(
   ctx: Pick<QueryCtx, "db">,
@@ -54,14 +63,21 @@ export async function keyHeld(
   except?: Id<"objects">,
 ): Promise<boolean> {
   const rows = await rowsAtKey(ctx, store, key);
-  if (rows.some((r) => r._id !== except && LIVE.has(r.status))) return true;
+  const owes = (r: Doc<"objects">) =>
+    LIVE.has(r.status) || (r.status === "failed" && r.purgeAt === undefined);
+  if (rows.some((r) => r._id !== except && owes(r))) return true;
   const replacing = await ctx.db
     .query("objects")
     .withIndex("by_store_replacing_key", (q) =>
       q.eq("store", store).eq("replacing.key", key),
     )
     .collect();
-  return replacing.some((r) => r._id !== except);
+  if (replacing.some((r) => r._id !== except)) return true;
+  const strays = await ctx.db
+    .query("strayKeys")
+    .withIndex("by_store_key", (q) => q.eq("store", store).eq("key", key))
+    .collect();
+  return strays.some((s) => s.object !== except);
 }
 
 /**

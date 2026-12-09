@@ -1,5 +1,6 @@
 import { capabilityError } from "../providers/s3/errors.js";
 import { resolveTarget } from "../providers/s3/target.js";
+import type { AdapterContext, ObjectAdapter } from "../providers/types.js";
 import {
   ObjectsError,
   type RuntimeConfig,
@@ -13,8 +14,8 @@ import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 
 /**
  * What uploads and replaces share: the store's limits, the multipart plan,
- * and signing (single PUTs and Convex upload URLs in a transaction, multipart
- * parts from an action).
+ * signing (single PUTs and Convex upload URLs in a transaction, multipart
+ * parts from an action), and aborting a multipart upload.
  */
 
 /** The lower-cased type without parameters: `Image/PNG; q=1` is `image/png`. */
@@ -279,7 +280,8 @@ export async function signParts(
     let uploadOpen = false;
     if (uploadId !== undefined && target !== undefined) {
       try {
-        await store.adapter.abortMultipart({ target }, key, uploadId);
+        // NoSuchUpload: already gone, nothing left open.
+        await abortUpload(store.adapter, { target }, key, uploadId, secrets);
       } catch {
         uploadOpen = true;
       }
@@ -290,7 +292,9 @@ export async function signParts(
       key,
       ...(job.attempt === undefined ? {} : { attempt: job.attempt }),
       reason: `the multipart upload could not be ${stage}: ${error.data.message}`,
-      ...(uploadOpen && uploadId !== undefined ? { uploadOpen, uploadId } : {}),
+      ...(uploadOpen && uploadId !== undefined
+        ? { uploadOpen, uploadId, startedAt: now }
+        : {}),
     });
     throw error;
   }
@@ -300,4 +304,23 @@ export async function signParts(
     parts,
     expiresAt: now + ttl * 1000,
   };
+}
+
+/**
+ * Aborts a multipart upload. One the provider no longer knows
+ * (`NoSuchUpload`: aborted, expired or joined) needs no abort; what it
+ * became is for the caller to find out (`joinEvidence`).
+ */
+export async function abortUpload(
+  adapter: ObjectAdapter,
+  actx: AdapterContext,
+  key: string,
+  uploadId: string,
+  secrets: string[],
+): Promise<void> {
+  try {
+    await adapter.abortMultipart(actx, key, uploadId);
+  } catch (e) {
+    if (scrubError(e, secrets).data.providerCode !== "NoSuchUpload") throw e;
+  }
 }

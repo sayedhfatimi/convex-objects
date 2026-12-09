@@ -104,6 +104,11 @@ export default defineSchema({
           after: v.optional(v.number()),
           /** Quota bytes still reserved for what the link may upload. */
           bytes: v.optional(v.number()),
+          /**
+           * An abandoned multipart's start, at the latest: an object at the
+           * key written since shows the upload was joined there.
+           */
+          startedAt: v.optional(v.number()),
         }),
       ),
     ),
@@ -119,6 +124,19 @@ export default defineSchema({
     .index("by_verifyWorkId", ["verifyWorkId"])
     // An open replacement holds its key too: no other upload may take it.
     .index("by_store_replacing_key", ["store", "replacing.key"]),
+
+  /**
+   * One row per key a row's `strays` still owe a provider delete (kept in
+   * step by `syncStrayKeys`): while one is here, nobody may take the key
+   * (`keyHeld`), so a delete never removes a newer owner's bytes.
+   */
+  strayKeys: defineTable({
+    store: v.string(),
+    key: v.string(),
+    object: v.id("objects"),
+  })
+    .index("by_store_key", ["store", "key"])
+    .index("by_object", ["object"]),
 
   /** Quota totals, pending uploads included; only stores with a quota have rows. */
   usage: defineTable({

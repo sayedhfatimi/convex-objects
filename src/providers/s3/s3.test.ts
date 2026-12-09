@@ -566,10 +566,22 @@ describe("missing ETag", () => {
 });
 
 describe("abortMultipart", () => {
-  test("a 404 NoSuchUpload counts as aborted", async () => {
+  test("a 404 NoSuchUpload throws PROVIDER with its code, never counts as aborted", async () => {
+    // An upload the provider no longer knows was aborted, expired or joined:
+    // the caller decides which (verify.ts), so the adapter must say so.
     const { adapter, ctx } = setup(
       "minio",
       xml("<Error><Code>NoSuchUpload</Code></Error>", 404),
+    );
+    await expect(adapter.abortMultipart(ctx, "k", "u")).rejects.toMatchObject({
+      data: { code: "PROVIDER", providerCode: "NoSuchUpload", status: 404 },
+    });
+  });
+
+  test("a 204 is aborted", async () => {
+    const { adapter, ctx } = setup(
+      "minio",
+      () => new Response(null, { status: 204 }),
     );
     await expect(
       adapter.abortMultipart(ctx, "k", "u"),

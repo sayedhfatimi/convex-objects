@@ -91,3 +91,28 @@ export async function scheduleStrays(
     await ctx.scheduler.runAt(at, internal.housekeeping.due, { id });
   }
 }
+
+/**
+ * Brings `strayKeys` in step with row `id`'s `strays` (none once the row is
+ * gone): one entry per key it still owes a delete. Called after every write
+ * of a row's `strays`.
+ */
+export async function syncStrayKeys(
+  ctx: Pick<MutationCtx, "db">,
+  id: Id<"objects">,
+): Promise<void> {
+  const row = await ctx.db.get(id);
+  const owed = new Set((row?.strays ?? []).map((s) => s.key));
+  const held = await ctx.db
+    .query("strayKeys")
+    .withIndex("by_object", (q) => q.eq("object", id))
+    .collect();
+  for (const entry of held) {
+    // A row's store never changes: an entry still owed stays as it is.
+    if (!owed.delete(entry.key)) await ctx.db.delete(entry._id);
+  }
+  if (row === null) return;
+  for (const key of owed) {
+    await ctx.db.insert("strayKeys", { store: row.store, key, object: id });
+  }
+}

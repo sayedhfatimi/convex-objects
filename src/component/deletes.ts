@@ -32,9 +32,11 @@ import {
   type Stray,
   scheduleStrays,
   strayDue,
+  syncStrayKeys,
 } from "./strays.js";
+import { abortUpload } from "./uploadChecks.js";
 import { adjust, heldBytes, unreserved } from "./usage.js";
-import { abortUpload, adapterContext, RETRY, verifyPool } from "./verify.js";
+import { adapterContext, joinEvidence, RETRY, verifyPool } from "./verify.js";
 
 /** A failed provider delete is tried again this long after the pool gives up. */
 export const RETRY_LATER_MS = 3_600_000;
@@ -110,19 +112,22 @@ const vWork = v.object({
   uploadId: v.optional(v.string()),
   keep: v.optional(v.boolean()),
   deleteIfGone: v.optional(v.boolean()),
+  startedAt: v.optional(v.number()),
 });
 /**
  * Abort `uploadId` if set, and delete what is at `key` unless it is kept
- * (`keep`: another live row holds it, or the stray only needs aborting). A
- * kept key whose multipart the provider no longer knows may have been
- * joined there: with `deleteIfGone` (a key no live row holds, not the row's
- * own) it is deleted after all.
+ * (`keep`: another row holds it, or the stray only needs aborting). A kept
+ * key whose multipart may have been joined there before the abort: with
+ * `deleteIfGone` (a key no other row holds, not the row's own) it is
+ * deleted after all when what is there shows the join (`joinEvidence`
+ * against `startedAt`, the multipart's start).
  */
 type Work = {
   key: string;
   uploadId?: string;
   keep?: boolean;
   deleteIfGone?: boolean;
+  startedAt?: number;
 };
 
 /**
@@ -139,7 +144,12 @@ async function workOf(
   row: Doc<"objects">,
 ): Promise<Work[]> {
   const now = Date.now();
-  const work: { key?: string; uploadId?: string; keep?: boolean }[] = [];
+  const work: {
+    key?: string;
+    uploadId?: string;
+    keep?: boolean;
+    startedAt?: number;
+  }[] = [];
   if (row.status === "deleting") {
     work.push({ key: row.key, uploadId: row.uploadId });
     if (row.replacing !== undefined) {
@@ -156,11 +166,16 @@ async function workOf(
     work.push(
       s.uploadId === undefined
         ? { key: s.key }
-        : { key: s.key, uploadId: s.uploadId, keep: true },
+        : {
+            key: s.key,
+            uploadId: s.uploadId,
+            keep: true,
+            ...(s.startedAt === undefined ? {} : { startedAt: s.startedAt }),
+          },
     );
   }
   const owed: Work[] = [];
-  for (const { key, uploadId, keep: abortOnly } of work) {
+  for (const { key, uploadId, keep: abortOnly, startedAt } of work) {
     // A Convex upload never completed has no key, and nothing to delete.
     if (key === undefined) continue;
     const held = await keyHeld(ctx, row.store, key, row._id);
@@ -173,6 +188,7 @@ async function workOf(
       ...(uploadId === undefined ? {} : { uploadId }),
       ...(keep ? { keep } : {}),
       ...(deleteIfGone ? { deleteIfGone } : {}),
+      ...(deleteIfGone && startedAt !== undefined ? { startedAt } : {}),
     });
   }
   return owed;
@@ -235,12 +251,22 @@ export const clean = internalAction({
             secrets = secretsOf(c);
           },
         );
-        for (const { key, uploadId, keep, deleteIfGone } of job.work) {
-          let gone = false;
+        for (const w of job.work) {
+          const { key, uploadId } = w;
           if (uploadId !== undefined) {
-            gone = !(await abortUpload(adapter, actx, key, uploadId, secrets));
+            await abortUpload(adapter, actx, key, uploadId, secrets);
           }
-          if (keep && !(gone && deleteIfGone)) continue;
+          // Neither the abort's answer nor NoSuchUpload tells a join from
+          // an abort (verify.ts `joinEvidence`): what is at the key does.
+          if (
+            w.keep &&
+            !(
+              w.deleteIfGone &&
+              joinEvidence(await adapter.head(actx, key), w.startedAt)
+            )
+          ) {
+            continue;
+          }
           if (convex && (await adapter.head(actx, key)) === null) continue;
           await adapter.delete(actx, key);
         }
@@ -257,7 +283,8 @@ const sameWork = (a: Work, b: Work) =>
   a.key === b.key &&
   a.uploadId === b.uploadId &&
   a.keep === b.keep &&
-  a.deleteIfGone === b.deleteIfGone;
+  a.deleteIfGone === b.deleteIfGone &&
+  a.startedAt === b.startedAt;
 
 /**
  * Keys a link the component signed may still write once the row's delete
@@ -321,6 +348,7 @@ export const cleaned = internalMutation({
     }
     if (row.status !== "deleting" && row.status !== "failed") {
       await ctx.db.patch(id, patch);
+      await syncStrayKeys(ctx, id);
       // A tombstone kept only for its strays is purged once they are gone.
       if (
         row.status === "deleted" &&
@@ -339,6 +367,7 @@ export const cleaned = internalMutation({
     );
     if (owed.length > 0) {
       await ctx.db.patch(id, patch);
+      await syncStrayKeys(ctx, id);
       await enqueueClean(ctx, id);
       return null;
     }
@@ -347,6 +376,7 @@ export const cleaned = internalMutation({
     if (row.status === "failed") {
       if (row.purgeAt !== undefined) {
         await ctx.db.patch(id, patch);
+        await syncStrayKeys(ctx, id);
         // A failure kept only for its strays is purged once they are gone.
         if (strays.length === 0 && row.purgeAt <= now) {
           await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id });
@@ -361,6 +391,7 @@ export const cleaned = internalMutation({
         purgeAt,
         strays: kept.length > 0 ? kept : undefined,
       });
+      await syncStrayKeys(ctx, id);
       await ctx.scheduler.runAt(purgeAt, internal.housekeeping.due, { id });
       await scheduleStrays(ctx, id, late, now);
       return null;
@@ -379,6 +410,7 @@ export const cleaned = internalMutation({
       pendingExpiresAt: undefined,
       strays: kept.length > 0 ? kept : undefined,
     });
+    await syncStrayKeys(ctx, id);
     await ctx.scheduler.runAt(purgeAt, internal.housekeeping.due, { id });
     await scheduleStrays(ctx, id, late, now);
     if (found === null) return null;
