@@ -1,16 +1,10 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../../test/app/script.js";
-import {
-  HOUR,
-  minio,
-  NOW,
-  owners,
-  type Row,
-  setup,
-} from "../../../test/harness.js";
-import type { FakeObject } from "../../providers/fake.js";
-import { resetAdapters } from "../../providers/registry.js";
+import { minio, NOW, owners, type Row, setup } from "../../../test/harness.js";
+import { createFakeAdapter, type FakeObject } from "../../providers/fake.js";
+import { registerAdapter, resetAdapters } from "../../providers/registry.js";
+import { ObjectsError } from "../../shared/types.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -38,6 +32,7 @@ function seed(
 }
 
 const page = { numItems: 1000, cursor: null };
+const OTHER = "http://127.0.0.1:9100";
 
 describe("adoption", () => {
   test("adopting a prefix of 2 500 fake objects registers 2 500 rows over 3 pages, owners from the handle in 250-key batches", async () => {
@@ -187,64 +182,6 @@ describe("adoption", () => {
       progress: { objects: 1001, skipped: 0 },
     });
   }, 60_000);
-
-  test("a key whose row was deleted or cleaned up after the listing is not adopted", async () => {
-    const {
-      t,
-      fake,
-      objects,
-      row,
-      rows,
-      settle,
-      advance,
-      ready,
-      create,
-      inComponent,
-    } = setup({ files: minio });
-    const deleted = await ready({ key: "u/a.bin" });
-    await t.run((ctx) => objects.delete(ctx, deleted.id));
-    // A failed upload (no bytes ever arrived), its cleanup run.
-    const failed = await create({ key: "u/f.bin" });
-    await t.run((ctx) => objects.completeUpload(ctx, { id: failed.id }));
-    await settle();
-    // Past the failed upload's cleanup (at its `pendingTtl`) and every
-    // upload link's lifetime: nothing holds either key now.
-    await advance(25 * HOUR);
-    expect(await row(deleted.id)).toMatchObject({ status: "deleted" });
-    expect(await row(failed.id)).toMatchObject({ status: "failed" });
-    expect((await row(failed.id))?.purgeAt).toBeTypeOf("number");
-    expect(await rows("strayKeys")).toEqual([]);
-    const stale = {
-      items: ["u/a.bin", "u/f.bin"].map((key) => ({
-        key,
-        size: 5,
-        etag: `"${key}"`,
-        lastModified: 1,
-      })),
-    };
-    // Both settle a minute after the step lists (its listing, taken while
-    // their bytes were still there, is stale by the time it registers).
-    const later = Date.now() + 60_000;
-    await inComponent((ctx) => ctx.db.patch(deleted.id, { deletedAt: later }));
-    await inComponent((ctx) => ctx.db.patch(failed.id, { cleanedAt: later }));
-    const list = vi.spyOn(fake, "list");
-    for (const mode of ["report", "adopt"] as const) {
-      list.mockResolvedValueOnce(stale);
-      const jobId = await t.run((ctx) =>
-        mode === "adopt"
-          ? objects.adopt(ctx, { store: "files", prefix: "u/", owner: "sys" })
-          : objects.reconcile(ctx, { store: "files", prefix: "u/" }),
-      );
-      await settle();
-      expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
-        status: "done",
-        progress: { objects: 0, skipped: 2 },
-      });
-    }
-    expect((await rows("objects")).map((r) => r._id).sort()).toEqual(
-      [deleted.id, failed.id].sort(),
-    );
-  });
 
   test("adopt registers keys with = and unicode exactly", async () => {
     const { t, fake, objects, rows, settle } = setup({ files: minio });
@@ -404,5 +341,158 @@ describe("adoption", () => {
         objects.adopt(ctx, { store: "files", prefix: "other/", owner: "sys" }),
       ),
     ).rejects.toMatchObject({ data: { code: "KEY_INVALID" } });
+  });
+});
+
+/** Runs a component function directly, as its pool or scheduler would. */
+function fun(
+  t: ReturnType<typeof setup>["t"],
+  udfPath: string,
+  args: Record<string, unknown>,
+) {
+  return (
+    t as unknown as {
+      fun(
+        p: { componentPath: string; udfPath: string },
+        a: unknown,
+      ): Promise<unknown>;
+    }
+  ).fun({ componentPath: "objects", udfPath }, args);
+}
+
+/**
+ * The adoption step's next listing returns what the provider holds, then,
+ * a second later and before the step registers anything, `cleanup` runs:
+ * the page is stale by the time the step uses it.
+ */
+function cleanupDuringListing(
+  fake: ReturnType<typeof setup>["fake"],
+  cleanup: () => Promise<unknown>,
+) {
+  const real = fake.list;
+  return vi
+    .spyOn(fake, "list")
+    .mockImplementationOnce(async (actx, prefix, o) => {
+      const page = await real(actx, prefix, o);
+      await vi.advanceTimersByTimeAsync(1000);
+      await cleanup();
+      return page;
+    });
+}
+
+describe("a listing gone stale before the step registers it", () => {
+  const SLOW = new ObjectsError("PROVIDER", "SlowDown");
+
+  async function adoptAll(h: ReturnType<typeof setup>, prefix: string) {
+    const jobId = await h.t.run((ctx) =>
+      h.objects.adopt(ctx, { store: "files", prefix, owner: "sys" }),
+    );
+    await h.settle();
+    return jobId;
+  }
+
+  test("a move's leftover, cleaned and purged meanwhile, is not adopted", async () => {
+    const h = setup({
+      files: minio,
+      other: { ...minio, endpoint: OTHER, keyPrefix: "o/" },
+    });
+    const far = createFakeAdapter();
+    registerAdapter("s3", far, { endpoint: OTHER });
+    const { t, fake, objects, rows, settle, advance, ready } = h;
+    const { id, key } = await ready({ key: "u/a.bin" });
+    // Past the upload link's lifetime: no late-link stray holds the key.
+    await advance(16 * 60_000);
+    // The source's delete fails for now: its bytes are still listed.
+    fake.fail("delete", 5, SLOW);
+    await t.run((ctx) =>
+      objects.move(ctx, { from: id, to: { store: "other", keyPrefix: "o/" } }),
+    );
+    await settle();
+    const leftover = (await rows("objects")).find((r) => r.movedTo === id);
+    expect(leftover).toMatchObject({ status: "deleting", key });
+    const list = cleanupDuringListing(fake, async () => {
+      await fun(t, "deletes:clean", { id: leftover?._id });
+      // Retention 0: purged at once.
+      await fun(t, "housekeeping:due", { id: leftover?._id });
+    });
+    const jobId = await adoptAll(h, "u/");
+    expect(list).toHaveBeenCalled();
+    expect(fake.objects.has(key)).toBe(false);
+    const all = await rows("objects");
+    expect(all.find((r) => r._id === leftover?._id)).toBeUndefined();
+    expect(all.filter((r) => r.origin === "adopted")).toEqual([]);
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 0, skipped: 1 },
+    });
+  });
+
+  test("a delete under the shortest tombstoneRetention, finished and purged meanwhile, is not adopted", async () => {
+    // 1 s: the least a store takes (0 is refused).
+    const h = setup({ files: { ...minio, tombstoneRetention: 1 } });
+    const { t, fake, objects, rows, settle, advance, ready } = h;
+    const { id, key } = await ready({ key: "u/a.bin" });
+    await advance(16 * 60_000);
+    fake.fail("delete", 5, SLOW);
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect((await rows("objects"))[0]).toMatchObject({ status: "deleting" });
+    cleanupDuringListing(fake, async () => {
+      await fun(t, "deletes:clean", { id });
+      await vi.advanceTimersByTimeAsync(1000);
+      await fun(t, "housekeeping:due", { id });
+    });
+    const jobId = await adoptAll(h, "u/");
+    expect(fake.objects.has(key)).toBe(false);
+    expect(await rows("objects")).toEqual([]);
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 0, skipped: 1 },
+    });
+  });
+
+  test("a replaced component key's old version, cleaned meanwhile, is not adopted", async () => {
+    const h = setup({ files: { ...minio, keyPrefix: "c/" } });
+    const { t, fake, objects, row, rows, settle, advance, ready, upload } = h;
+    const { id, key: old } = await ready({}, "old");
+    await advance(16 * 60_000);
+    fake.fail("delete", 5, SLOW);
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const next = (await row(id))?.replacing as { key: string };
+    await upload(next.key, "new", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "ready", key: next.key });
+    expect(fake.objects.has(old)).toBe(true);
+    cleanupDuringListing(fake, () => fun(t, "deletes:clean", { id }));
+    const jobId = await adoptAll(h, "c/");
+    expect(fake.objects.has(old)).toBe(false);
+    expect(await rows("strayKeys")).toEqual([]);
+    expect(
+      (await rows("objects")).filter((r) => r.origin === "adopted"),
+    ).toEqual([]);
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 0, skipped: 1 },
+    });
+  });
+
+  test("an upload the verify sweep discards meanwhile is not adopted", async () => {
+    const h = setup({ files: minio });
+    const { t, fake, objects, rows, advance, create, upload } = h;
+    const { id, key } = await create({ key: "u/s.bin" });
+    // Bytes of the wrong type, never reported.
+    await upload(key, "<script>", "text/html");
+    await advance(16 * 60_000);
+    cleanupDuringListing(fake, () => fun(t, "verify:run", { id, sweep: true }));
+    const jobId = await adoptAll(h, "u/");
+    expect(fake.objects.has(key)).toBe(false);
+    expect(await rows("objects")).toEqual([]);
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 0, skipped: 1 },
+    });
   });
 });
