@@ -1,0 +1,377 @@
+import { capabilityError } from "../../providers/s3/errors.js";
+import type {
+  AdapterContext,
+  ObjectMeta,
+  WriteHeaders,
+} from "../../providers/types.js";
+import { scrub } from "../../shared/scrub.js";
+import { ObjectsError } from "../../shared/types.js";
+import type { NamedStore } from "../config.js";
+import { scrubError } from "../credentials.js";
+import { abortUpload, partPlan } from "../uploadChecks.js";
+
+/**
+ * The transfer engine: how one object's bytes get from a source store to a
+ * destination store, one pool step at a time, never held in memory (bodies
+ * stream with `content-length` and `duplex: "half"`; the default runtime's
+ * 64 MB action memory is a hard wall, signing spike). Convex storage works
+ * on either side: as a source it is read by (ranged) GETs of its serving
+ * URL, as a destination it takes one streamed POST to an upload URL. On a
+ * self-hosted backend both URLs carry `CONVEX_CLOUD_ORIGIN`, which must be
+ * reachable from inside the backend for such a copy to work.
+ */
+
+const GiB = 1024 * 1024 * 1024;
+
+/** The largest object one server-side `CopyObject` copies (S3's limit). */
+export const MAX_SERVER_COPY = 5 * GiB;
+
+/** A store as a transfer side: resolved from its config, with the call's adapter context. */
+export type Side = NamedStore & { actx: AdapterContext };
+
+/**
+ * How an item's bytes move:
+ * - `server`: one server-side copy (same provider, endpoint and access key);
+ * - `partCopy`: a multipart upload of server-side part copies (same, past 5 GiB);
+ * - `stream`: one action streams the source's GET into one PUT (or a Convex upload);
+ * - `multipart`: a multipart upload, one streamed ranged part per pool step.
+ */
+export type Method = "server" | "partCopy" | "stream" | "multipart";
+
+/**
+ * Whether both sides are the same provider account: S3 stores at one
+ * endpoint signed with one access key id, so the destination can read the
+ * source itself. Compared on the credentials of this call, never stored.
+ */
+export function sameProvider(src: Side, dst: Side): boolean {
+  const a = src.actx.target;
+  const b = dst.actx.target;
+  return (
+    a !== undefined &&
+    b !== undefined &&
+    a.endpoint === b.endpoint &&
+    a.credentials.accessKeyId === b.credentials.accessKeyId
+  );
+}
+
+/**
+ * The method for an object of `size` bytes. Same provider: a server-side
+ * copy up to 5 GiB, part copies above it (where the destination has
+ * `uploadPartCopy`). Otherwise the bytes stream: in one PUT up to the
+ * destination's `streamCopyMax` (capped by its single-PUT limit), else
+ * multipart. A destination without multipart (Convex storage) takes one
+ * streamed write up to its single-upload limit, and throws `CAPABILITY`
+ * past it.
+ */
+export function chooseMethod(src: Side, dst: Side, size: number): Method {
+  const caps = dst.caps;
+  if (caps.serverSideCopy && sameProvider(src, dst)) {
+    if (size <= MAX_SERVER_COPY) return "server";
+    if (caps.uploadPartCopy && caps.multipart !== false) return "partCopy";
+  }
+  const single =
+    caps.multipart === false
+      ? caps.maxSinglePut
+      : Math.min(dst.config.streamCopyMax, caps.maxSinglePut);
+  if (size <= single) return "stream";
+  if (caps.multipart !== false) return "multipart";
+  throw capabilityError(
+    "multipart",
+    `copying ${size} bytes into store "${dst.name}" (over its single-upload limit of ${caps.maxSinglePut})`,
+  );
+}
+
+/** One object to transfer. */
+export type CopyItem = {
+  fromKey: string;
+  /** The destination key; absent for a Convex destination (Convex chooses it). */
+  toKey?: string;
+  size: number;
+  /** The destination's write headers (stream, multipart). */
+  headers: WriteHeaders & { contentType: string };
+  /** A server-side copy's metadata `REPLACE` (absent: the source's metadata is kept). */
+  copyHeaders?: { contentType: string; cacheControl?: string };
+};
+
+/** What earlier steps of the item did, as saved on its job item. */
+export type CopyProgress = {
+  method?: Method;
+  partSize?: number;
+  uploadId?: string;
+  nextPart?: number;
+  etags: string[];
+};
+
+/** How a step saves its progress; each returns `false` once the item no longer wants it. */
+export type CopyHooks = {
+  /** The first step chose how the item moves; later steps continue the same way. */
+  chose(method: Method, partSize: number | undefined): Promise<boolean>;
+  /** The destination's multipart upload was created. */
+  started(uploadId: string): Promise<boolean>;
+  /** Part `partNumber` landed; unless it is the `last`, the next step is queued. */
+  part(
+    partNumber: number,
+    etag: string,
+    bytes: number,
+    last: boolean,
+  ): Promise<boolean>;
+  /** A Convex destination chose the key the bytes were written to. */
+  written(key: string): Promise<boolean>;
+};
+
+/**
+ * Where a step left the item: `continue` (a part landed, the next step is
+ * queued; or the item stopped wanting it), or `written` with the
+ * destination key and what a HEAD found there, for the caller to verify.
+ */
+export type StepOutcome =
+  | { kind: "continue" }
+  | { kind: "written"; key: string; meta: ObjectMeta | null };
+
+const emptyStream = () =>
+  new ReadableStream({
+    start(c) {
+      c.close();
+    },
+  });
+
+/** The body of a source GET, checked to be the length the register expects. */
+function bodyOf(res: Response, length: number): ReadableStream {
+  const declared = res.headers.get("content-length");
+  if (declared !== null && Number(declared) !== length) {
+    throw new ObjectsError(
+      "PROVIDER",
+      `the source answered ${declared} bytes, ${length} expected`,
+    );
+  }
+  return res.body ?? emptyStream();
+}
+
+/**
+ * Runs one step of an item's transfer from `src` to `dst` (`streamCopy`).
+ * The first step chooses the method (`chooseMethod`); a single-step method
+ * writes the whole object, a multipart one sends the next part (starting
+ * the upload first if need be) and saves it, so a failed step resumes at the
+ * part it failed on with every earlier part kept. Once every part is sent
+ * the upload is joined. Either way it ends with a HEAD of the destination.
+ * Provider errors throw (unscrubbed: the caller scrubs them).
+ */
+export async function streamCopy(
+  src: Side,
+  dst: Side,
+  item: CopyItem,
+  progress: CopyProgress,
+  hooks: CopyHooks,
+): Promise<StepOutcome> {
+  let { method, partSize } = progress;
+  if (method === undefined) {
+    method = chooseMethod(src, dst, item.size);
+    partSize =
+      method === "multipart" || method === "partCopy"
+        ? partPlan(dst, item.size).partSize
+        : undefined;
+    if (!(await hooks.chose(method, partSize))) return { kind: "continue" };
+  }
+  const written = async (key: string): Promise<StepOutcome> => ({
+    kind: "written",
+    key,
+    meta: await dst.adapter.head(dst.actx, key),
+  });
+  const toKey = (): string => {
+    if (item.toKey === undefined) {
+      throw new Error(`store "${dst.name}": a ${method} copy needs a key`);
+    }
+    return item.toKey;
+  };
+
+  if (method === "server") {
+    const key = toKey();
+    await dst.adapter.copy(dst.actx, item.fromKey, key, {
+      ...(src.actx.target === undefined ? {} : { fromTarget: src.actx.target }),
+      ...item.copyHeaders,
+    });
+    return written(key);
+  }
+
+  if (method === "stream") {
+    const res = await src.adapter.get(src.actx, item.fromKey);
+    const { etag } = await dst.adapter.put(
+      dst.actx,
+      item.toKey ?? "",
+      bodyOf(res, item.size),
+      { ...item.headers, contentLength: item.size },
+    );
+    // A Convex write allocates the key: its storage id comes back as the etag.
+    if (item.toKey !== undefined) return written(item.toKey);
+    if (!(await hooks.written(etag))) {
+      await dst.adapter.delete(dst.actx, etag);
+      return { kind: "continue" };
+    }
+    return written(etag);
+  }
+
+  // multipart or partCopy
+  const key = toKey();
+  const size = partSize ?? partPlan(dst, item.size).partSize;
+  const count = Math.max(1, Math.ceil(item.size / size));
+  let uploadId = progress.uploadId;
+  if (uploadId === undefined) {
+    uploadId = await dst.adapter.createMultipart(dst.actx, key, item.headers);
+    if (!(await hooks.started(uploadId))) {
+      await abortUpload(dst.adapter, dst.actx, key, uploadId, []);
+      return { kind: "continue" };
+    }
+  }
+  const etags = [...progress.etags];
+  const n = progress.nextPart ?? 1;
+  if (n <= count) {
+    const from = (n - 1) * size;
+    const to = Math.min(n * size, item.size) - 1;
+    const length = Math.max(0, to - from + 1);
+    let etag: string;
+    if (method === "partCopy") {
+      etag = await dst.adapter.uploadPartCopy(
+        dst.actx,
+        key,
+        uploadId,
+        n,
+        item.fromKey,
+        [from, to],
+        src.actx.target === undefined ? {} : { fromTarget: src.actx.target },
+      );
+    } else {
+      const body =
+        length === 0
+          ? emptyStream()
+          : bodyOf(
+              await src.adapter.get(src.actx, item.fromKey, {
+                range: [from, to],
+              }),
+              length,
+            );
+      etag = await dst.adapter.uploadPart(
+        dst.actx,
+        key,
+        uploadId,
+        n,
+        body,
+        length,
+      );
+    }
+    const last = n === count;
+    if (!(await hooks.part(n, etag, length, last)) || !last) {
+      return { kind: "continue" };
+    }
+    etags.push(etag);
+  }
+  const parts = etags.map((etag, i) => ({ partNumber: i + 1, etag }));
+  try {
+    await dst.adapter.completeMultipart(dst.actx, key, uploadId, parts);
+  } catch (e) {
+    // A join whose result was lost (a retried step): the upload is gone,
+    // and the object of the expected size at the key shows it joined.
+    if (scrubError(e, []).data.providerCode !== "NoSuchUpload") throw e;
+    const meta = await dst.adapter.head(dst.actx, key);
+    if (meta?.size !== item.size) throw e;
+    return { kind: "written", key, meta };
+  }
+  return written(key);
+}
+
+/** The strings a URL and its headers may leak into an error: the URL, its query and every header value. */
+export function urlSecrets(
+  url: string,
+  headers: Record<string, string> = {},
+): string[] {
+  const secrets = [url, ...Object.values(headers)];
+  const q = url.indexOf("?");
+  if (q !== -1) {
+    secrets.push(url.slice(q + 1));
+    for (const [, value] of new URLSearchParams(url.slice(q + 1))) {
+      secrets.push(value);
+    }
+  }
+  return secrets;
+}
+
+/** A URL's failure, without the URL (it may be a signed capability). */
+function urlError(method: string, e: unknown, secrets: string[]): ObjectsError {
+  const why = e instanceof Error ? e.message : String(e);
+  return new ObjectsError(
+    "PROVIDER",
+    scrub(`the URL could not be reached on ${method}: ${why}`, secrets),
+  );
+}
+
+function urlStatus(method: string, status: number): ObjectsError {
+  return new ObjectsError(
+    "PROVIDER",
+    `the URL answered HTTP ${status} on ${method}`,
+    undefined,
+    { status },
+  );
+}
+
+/**
+ * Streams `size` bytes to a URL someone else signed, in one PUT with the
+ * caller's headers plus `content-length` (`copyToUrl`). A single URL can't
+ * resume, so the transfer is bounded by one action's run time.
+ */
+export async function putToUrl(
+  url: string,
+  headers: Record<string, string>,
+  body: ReadableStream,
+  size: number,
+): Promise<void> {
+  const secrets = urlSecrets(url, headers);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "PUT",
+      headers: { ...headers, "content-length": String(size) },
+      body,
+      duplex: "half",
+    } as RequestInit);
+  } catch (e) {
+    throw urlError("PUT", e, secrets);
+  }
+  await res.body?.cancel();
+  if (!res.ok) throw urlStatus("PUT", res.status);
+}
+
+/**
+ * A URL's body as a stream, with its length (`restoreFromUrl`,
+ * `createFromUrl`). A reply without `content-length` can't be streamed into
+ * a store (every write declares its length): `source has no length`.
+ */
+export async function getFromUrl(
+  url: string,
+): Promise<{ body: ReadableStream; size: number; contentType?: string }> {
+  const secrets = urlSecrets(url);
+  let res: Response;
+  try {
+    res = await fetch(url, { method: "GET" });
+  } catch (e) {
+    throw urlError("GET", e, secrets);
+  }
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw urlStatus("GET", res.status);
+  }
+  const length = res.headers.get("content-length");
+  const size = length === null ? Number.NaN : Number(length);
+  if (!Number.isInteger(size) || size < 0) {
+    await res.body?.cancel();
+    // 411 Length Required: permanent, so the item fails without retries.
+    throw new ObjectsError("PROVIDER", "source has no length", undefined, {
+      providerCode: "NoLength",
+      status: 411,
+    });
+  }
+  const contentType = res.headers.get("content-type");
+  return {
+    body: res.body ?? emptyStream(),
+    size,
+    ...(contentType === null ? {} : { contentType }),
+  };
+}

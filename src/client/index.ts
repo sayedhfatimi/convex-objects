@@ -16,6 +16,9 @@ import { assertSafeKey } from "../shared/keys.js";
 import {
   type CredentialPurpose,
   type DeletedEvent,
+  type JobItem,
+  type JobItemStatus,
+  type JobStatus,
   type Limits,
   MAX_BATCH,
   type ObjectId,
@@ -35,6 +38,10 @@ export type {
   CredentialPurpose,
   DeletedEvent,
   ErrorCode,
+  JobItem,
+  JobItemStatus,
+  JobKind,
+  JobStatus,
   ObjectId,
   ObjectInfo,
   ObjectOrigin,
@@ -212,6 +219,60 @@ export type DownloadOptions = {
    * corrected.
    */
   at?: number;
+};
+
+/** What `put` takes: a small body (at most 5 MiB) and how to register it. */
+export type PutInput = {
+  store: string;
+  /** From the app's own authorisation, never from client arguments. */
+  owner: string;
+  tenant?: string;
+  /** An app-chosen key; one already registered for `tenant` is replaced. Default `keyPrefix + id`. */
+  key?: string;
+  body: string | ArrayBuffer;
+  contentType: string;
+  metadata?: Record<string, unknown>;
+};
+
+/** What the provider says of an object (`head`). */
+export type ProviderMeta = {
+  size: number;
+  etag: string;
+  contentType?: string;
+  lastModified: number;
+};
+
+export type ListProviderInput = {
+  store: string;
+  /** Under the store's `keyPrefix`. */
+  prefix: string;
+  cursor?: string;
+  /** At most 1000 (the default). */
+  limit?: number;
+};
+
+/**
+ * What `copy` takes: one object, or every registered object under a prefix,
+ * and where it goes. `to.keyPrefix` (needs `appKeys`) is put in front of
+ * each key (a prefix copy swaps `prefix` for it); without it the
+ * destination chooses each key.
+ */
+export type CopyInput = {
+  from: ObjectRef | { store: string; prefix: string };
+  to: { store: string; keyPrefix?: string };
+  /** The copies' owner; default each source's. */
+  owner?: string;
+};
+
+export type CreateFromUrlInput = {
+  store: string;
+  /** From the app's own authorisation, never from client arguments. */
+  owner: string;
+  tenant?: string;
+  key?: string;
+  /** A GET that answers with `content-length`. */
+  url: string;
+  contentType: string;
 };
 
 export type ListArgs = {
@@ -734,6 +795,162 @@ export class Objects {
       config: await this.config(),
       ref,
     });
+  }
+
+  /**
+   * Writes a small body (at most 5 MiB: control objects, not media) and
+   * registers it in one step, from an action; returns its id once it is
+   * `ready`. To a key already registered for `tenant` it replaces the
+   * object, keeping its id (`onUploaded` with `replaced: true`; `IMMUTABLE`
+   * on an immutable store).
+   */
+  async put(ctx: ActionCtx, input: PutInput): Promise<ObjectId> {
+    return (await ctx.runAction(this.component.server.put, {
+      config: await this.config(),
+      ...input,
+    })) as ObjectId;
+  }
+
+  /**
+   * A fresh signed GET (five minutes) for a `ready` object, from an action:
+   * fetch it with `headers` (the `range` header, when `range` is given as
+   * inclusive byte offsets). `null` for an unregistered ref or an object
+   * that isn't ready.
+   */
+  async read(
+    ctx: ActionCtx,
+    ref: ObjectRef,
+    opts: { range?: [number, number] } = {},
+  ): Promise<{ url: string; headers: Record<string, string> } | null> {
+    return await ctx.runAction(this.component.server.read, {
+      config: await this.config(),
+      ref,
+      ...(opts.range === undefined ? {} : { range: opts.range }),
+    });
+  }
+
+  /** A registered object as the provider sees it, from an action; `null` if unregistered, not ready, or missing there. */
+  async head(ctx: ActionCtx, ref: ObjectRef): Promise<ProviderMeta | null> {
+    return await ctx.runAction(this.component.server.head, {
+      config: await this.config(),
+      ref,
+    });
+  }
+
+  /**
+   * Lists the provider (not the register) under a prefix, from an action,
+   * paged: what is in the bucket, registered or not. Needs `list`.
+   */
+  async listProvider(
+    ctx: ActionCtx,
+    input: ListProviderInput,
+  ): Promise<{
+    items: { key: string; size: number; etag: string; lastModified: number }[];
+    cursor?: string;
+  }> {
+    return await ctx.runAction(this.component.server.list, {
+      config: await this.config(),
+      ...input,
+    });
+  }
+
+  /**
+   * Starts copying objects to a store as a job, and returns its id (watch it
+   * with `jobStatus`). Each copy is a new object (`origin: "copy"`) with the
+   * source's type and metadata, checked against the destination's limits
+   * and quota, `ready` (and `onUploaded`) once its bytes are verified. The
+   * same provider and access key copies server-side; across providers the
+   * bytes stream through one action, or a multipart upload of one part per
+   * step past the destination's `streamCopyMax`, resuming after a failure.
+   */
+  async copy(ctx: RunMutationCtx, input: CopyInput): Promise<string> {
+    return await asMutation(ctx).runMutation(this.component.jobs.copy.copy, {
+      config: await this.config(),
+      ...input,
+      keepSource: true,
+    });
+  }
+
+  /**
+   * As `copy`, but each object keeps its id: it is repointed to the
+   * destination once its bytes there are verified, then its source is
+   * deleted. References the app holds stay valid.
+   */
+  async move(
+    ctx: RunMutationCtx,
+    input: Omit<CopyInput, "owner">,
+  ): Promise<string> {
+    return await asMutation(ctx).runMutation(this.component.jobs.copy.copy, {
+      config: await this.config(),
+      ...input,
+      keepSource: false,
+    });
+  }
+
+  /**
+   * Streams an object to a write URL someone else signed (a backup), with
+   * `headers`, as a job; returns its id. One request, bounded by one
+   * action's run time.
+   */
+  async copyToUrl(
+    ctx: RunMutationCtx,
+    ref: ObjectRef,
+    target: { url: string; headers?: Record<string, string> },
+  ): Promise<string> {
+    return await asMutation(ctx).runMutation(
+      this.component.jobs.copy.copyToUrl,
+      { config: await this.config(), ref, ...target },
+    );
+  }
+
+  /**
+   * Refills an object's bytes from a URL that answers with
+   * `content-length`, keeping its id, as a job; returns its id.
+   */
+  async restoreFromUrl(
+    ctx: RunMutationCtx,
+    ref: ObjectRef,
+    source: { url: string },
+  ): Promise<string> {
+    return await asMutation(ctx).runMutation(
+      this.component.jobs.copy.restoreFromUrl,
+      { config: await this.config(), ref, ...source },
+    );
+  }
+
+  /**
+   * Registers a new object and fills it from a URL that answers with
+   * `content-length`, as a job; returns the job's id and the object's (it is
+   * `ready`, and `onUploaded` runs, once verified).
+   */
+  async createFromUrl(
+    ctx: RunMutationCtx,
+    input: CreateFromUrlInput,
+  ): Promise<{ jobId: string; id: ObjectId }> {
+    const { jobId, id } = await asMutation(ctx).runMutation(
+      this.component.jobs.copy.createFromUrl,
+      { config: await this.config(), ...input },
+    );
+    return { jobId, id: id as ObjectId };
+  }
+
+  /** A job's status and progress (objects and bytes done, items failed); `null` for an unknown id. */
+  async jobStatus(ctx: RunQueryCtx, jobId: string): Promise<JobStatus | null> {
+    return (await asQuery(ctx).runQuery(this.component.jobs.jobs.status, {
+      jobId,
+    })) as JobStatus | null;
+  }
+
+  /** A job's items, optionally of one status, paged. */
+  async jobItems(
+    ctx: RunQueryCtx,
+    jobId: string,
+    args: { status?: JobItemStatus; paginationOpts: PaginationOptions },
+  ): Promise<PaginationResult<JobItem>> {
+    return (await asQuery(ctx).runQuery(this.component.jobs.jobs.items, {
+      jobId,
+      ...args,
+    })) as PaginationResult<JobItem>;
   }
 
   /** An owner's objects (every status), oldest first; optionally in one store. */

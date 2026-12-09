@@ -17,24 +17,37 @@ const builtIn: Partial<
 };
 
 const registered = new Map<AdapterKind, ObjectAdapter>();
+const byEndpoint = new Map<string, ObjectAdapter>();
 
-/** Replaces the adapter of a kind for every store (tests plug the fake in here). */
+/**
+ * Replaces the adapter of a kind for every store (tests plug the fake in
+ * here); with `endpoint`, only for S3 stores declared at that endpoint (two
+ * fakes stand in for two providers).
+ */
 export function registerAdapter(
   kind: AdapterKind,
   adapter: ObjectAdapter,
+  o?: { endpoint?: string },
 ): void {
-  registered.set(kind, adapter);
+  if (o?.endpoint !== undefined) byEndpoint.set(o.endpoint, adapter);
+  else registered.set(kind, adapter);
 }
 
 /** Drops every adapter `registerAdapter` set, restoring the built-in ones. */
 export function resetAdapters(): void {
   registered.clear();
+  byEndpoint.clear();
 }
 
 /** Convex file storage has its own adapter; every other provider speaks S3. */
 export function adapterFor(store: StoreConfig): ObjectAdapter {
   const kind: AdapterKind = adapterKindOf(store);
-  const adapter = registered.get(kind) ?? builtIn[kind]?.(store);
+  const adapter =
+    (store.endpoint === undefined
+      ? undefined
+      : byEndpoint.get(store.endpoint)) ??
+    registered.get(kind) ??
+    builtIn[kind]?.(store);
   if (!adapter) throw new Error(`no ${kind} adapter registered`);
   return adapter;
 }

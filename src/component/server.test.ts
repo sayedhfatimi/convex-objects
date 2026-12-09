@@ -1,0 +1,231 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { resetScript, script } from "../../test/app/script.js";
+import { minio, NOW, setup } from "../../test/harness.js";
+import { resetAdapters } from "../providers/registry.js";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  resetScript();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  resetAdapters();
+});
+
+const text = (bytes: Uint8Array | undefined) =>
+  bytes === undefined ? undefined : new TextDecoder().decode(bytes);
+
+describe("server.put", () => {
+  test("put to a new key registers ready", async () => {
+    const { t, fake, objects, row, rows, settle } = setup({
+      files: {
+        ...minio,
+        keyPrefix: "ctl/",
+        quota: { perOwner: { bytes: 100 } },
+        cacheControl: "no-cache",
+      },
+    });
+    const id = await t.action((ctx) =>
+      objects.put(ctx, {
+        store: "files",
+        owner: "user_1",
+        key: "ctl/state.json",
+        body: '{"day":1}',
+        contentType: "application/json",
+        metadata: { kind: "control" },
+      }),
+    );
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      key: "ctl/state.json",
+      origin: "put",
+      size: 9,
+      contentType: "application/json",
+      metadata: { kind: "control" },
+      etag: fake.objects.get("ctl/state.json")?.etag,
+    });
+    expect(text(fake.objects.get("ctl/state.json")?.body)).toBe('{"day":1}');
+    // The store's cacheControl goes on every server-side write.
+    expect(fake.objects.get("ctl/state.json")?.cacheControl).toBe("no-cache");
+    expect(await rows("usage")).toMatchObject([{ bytes: 9, count: 1 }]);
+    await settle();
+    expect(script.uploaded).toMatchObject([
+      { id, key: "ctl/state.json", size: 9, replaced: false },
+    ]);
+  });
+
+  test("put without a key gets a component key; an ArrayBuffer body works", async () => {
+    const { t, fake, objects, row } = setup({
+      files: { ...minio, keyPrefix: "u/" },
+    });
+    const id = await t.action((ctx) =>
+      objects.put(ctx, {
+        store: "files",
+        owner: "user_1",
+        body: new TextEncoder().encode("bytes").buffer as ArrayBuffer,
+        contentType: "application/octet-stream",
+      }),
+    );
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      key: `u/${id}`,
+      componentKey: true,
+      size: 5,
+    });
+    expect(text(fake.objects.get(`u/${id}`)?.body)).toBe("bytes");
+  });
+
+  test("put to a registered key replaces it and fires onUploaded with replaced: true", async () => {
+    const { t, fake, objects, row, settle } = setup({ files: minio });
+    const put = (body: string) =>
+      t.action((ctx) =>
+        objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          key: "state.json",
+          body,
+          contentType: "application/json",
+        }),
+      );
+    const id = await put("{}");
+    const putFn = vi.spyOn(fake, "put");
+    const again = await put('{"v":2}');
+    expect(again).toBe(id);
+    // A server-side write never signs a condition: it is a plain PUT.
+    expect(putFn).toHaveBeenCalledTimes(1);
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      key: "state.json",
+      size: 7,
+    });
+    expect((await row(id))?.linkIssuedAt).toBeUndefined();
+    expect(text(fake.objects.get("state.json")?.body)).toBe('{"v":2}');
+    await settle();
+    expect(script.uploaded).toMatchObject([
+      { id, replaced: false },
+      { id, key: "state.json", size: 7, replaced: true },
+    ]);
+  });
+
+  test("put to a registered key on an immutable store throws IMMUTABLE", async () => {
+    const { t, fake, objects } = setup({
+      files: { ...minio, immutable: true },
+    });
+    const put = (body: string) =>
+      t.action((ctx) =>
+        objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          key: "a.txt",
+          body,
+          contentType: "text/plain",
+        }),
+      );
+    await put("one");
+    await expect(put("two")).rejects.toMatchObject({
+      data: { code: "IMMUTABLE" },
+    });
+    expect(text(fake.objects.get("a.txt")?.body)).toBe("one");
+  });
+
+  test("a body over 5 MiB is refused before anything is registered", async () => {
+    const { t, objects, rows } = setup({ files: minio });
+    await expect(
+      t.action((ctx) =>
+        objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          body: "x".repeat(5 * 1024 * 1024 + 1),
+          contentType: "text/plain",
+        }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "TOO_LARGE" } });
+    expect(await rows("objects")).toEqual([]);
+  });
+
+  test("a failed write fails the row and releases its quota", async () => {
+    const { t, fake, objects, rows } = setup({
+      files: { ...minio, quota: { perOwner: { bytes: 100 } } },
+    });
+    const { ObjectsError } = await import("../shared/types.js");
+    fake.fail(
+      "put",
+      1,
+      new ObjectsError("PROVIDER", "InternalError (HTTP 500)", undefined, {
+        status: 500,
+      }),
+    );
+    await expect(
+      t.action((ctx) =>
+        objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          key: "a.txt",
+          body: "abc",
+          contentType: "text/plain",
+        }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "PROVIDER" } });
+    expect(await rows("objects")).toMatchObject([
+      { status: "failed", failure: expect.stringMatching(/the put failed/) },
+    ]);
+    expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+  });
+});
+
+describe("server.read, head and list", () => {
+  test("read returns a fresh short-lived link for a ready object, null otherwise", async () => {
+    const { t, objects, ready, create } = setup({ files: minio });
+    const { id } = await ready({}, "hello");
+    const link = await t.action((ctx) =>
+      objects.read(ctx, id, { range: [0, 1] }),
+    );
+    expect(link?.url).toContain(
+      `fake://get/${id}?ttl=300&signedAt=${Date.now()}`,
+    );
+    expect(link?.headers).toEqual({ range: "bytes=0-1" });
+    const pending = await create();
+    expect(await t.action((ctx) => objects.read(ctx, pending.id))).toBeNull();
+    expect(
+      await t.action((ctx) =>
+        objects.read(ctx, { store: "files", key: "nope" }),
+      ),
+    ).toBeNull();
+  });
+
+  test("head asks the provider about a registered object", async () => {
+    const { t, fake, objects, ready } = setup({ files: minio });
+    const { id, key } = await ready({}, "hello");
+    const meta = await t.action((ctx) => objects.head(ctx, id));
+    expect(meta).toMatchObject({ size: 5, contentType: "image/png" });
+    fake.objects.delete(key);
+    expect(await t.action((ctx) => objects.head(ctx, id))).toBeNull();
+  });
+
+  test("listProvider lists the bucket under a prefix, paged", async () => {
+    const { t, upload, objects } = setup({
+      files: { ...minio, keyPrefix: "p/" },
+    });
+    for (const k of ["p/a", "p/b", "p/c", "q/x"]) await upload(k, "1");
+    const first = await t.action((ctx) =>
+      objects.listProvider(ctx, { store: "files", prefix: "p/", limit: 2 }),
+    );
+    expect(first.items.map((i) => i.key)).toEqual(["p/a", "p/b"]);
+    const second = await t.action((ctx) =>
+      objects.listProvider(ctx, {
+        store: "files",
+        prefix: "p/",
+        limit: 2,
+        ...(first.cursor === undefined ? {} : { cursor: first.cursor }),
+      }),
+    );
+    expect(second.items.map((i) => i.key)).toEqual(["p/c"]);
+    await expect(
+      t.action((ctx) =>
+        objects.listProvider(ctx, { store: "files", prefix: "q/" }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "KEY_INVALID" } });
+  });
+});

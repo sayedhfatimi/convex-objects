@@ -1,0 +1,204 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { resetScript } from "../../../test/app/script.js";
+import { minio, NOW, setup } from "../../../test/harness.js";
+import { createFakeAdapter } from "../../providers/fake.js";
+import { registerAdapter, resetAdapters } from "../../providers/registry.js";
+import { ObjectsError } from "../../shared/types.js";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  resetScript();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  resetAdapters();
+});
+
+const MiB = 1024 * 1024;
+const GiB = 1024 * MiB;
+const OTHER = "http://127.0.0.1:9100";
+
+/**
+ * Three stores: `files` and `backup` on one provider (one fake, one
+ * endpoint, one access key), `other` on a second provider (its own fake).
+ */
+function twoProviders(other: Record<string, unknown> = {}) {
+  const h = setup({
+    files: { ...minio, keyPrefix: "a/" },
+    backup: { ...minio, bucket: "bkt2", keyPrefix: "b/" },
+    other: { ...minio, endpoint: OTHER, ...other },
+  });
+  const far = createFakeAdapter();
+  registerAdapter("s3", far, { endpoint: OTHER });
+  /** A ready object in `files` the register (and the fake's HEAD) says is `size` bytes. */
+  const big = async (size: number, body = "abcdefgh") => {
+    const made = await h.ready({}, body);
+    await h.inComponent((ctx) => ctx.db.patch(made.id, { size }));
+    const obj = h.fake.objects.get(made.key);
+    if (obj) obj.size = size;
+    return made;
+  };
+  return { ...h, far, big };
+}
+
+describe("streamCopy", () => {
+  test("a same-provider copy uses copy, not get/put", async () => {
+    const { t, fake, objects, ready, row, rows, settle } = twoProviders();
+    const { id } = await ready({}, "hello");
+    const get = vi.spyOn(fake, "get");
+    const put = vi.spyOn(fake, "put");
+    const copy = vi.spyOn(fake, "copy");
+    const jobId = await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "backup" } }),
+    );
+    await settle();
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(get).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    const copyRow = (await rows("objects")).find((r) => r._id !== id);
+    expect(copyRow).toMatchObject({
+      store: "backup",
+      key: `b/${copyRow?._id}`,
+      status: "ready",
+      size: 5,
+      origin: "copy",
+    });
+    expect(await row(id)).toMatchObject({ status: "ready", store: "files" });
+    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+      kind: "copy",
+      status: "done",
+      progress: { objects: 1, bytes: 5, failed: 0 },
+    });
+  });
+
+  test("a cross-provider copy up to streamCopyMax streams one GET into one PUT", async () => {
+    const { t, fake, far, objects, ready, rows, settle } = twoProviders();
+    const { id } = await ready({}, "hello");
+    const put = vi.spyOn(far, "put");
+    const multipart = vi.spyOn(far, "createMultipart");
+    await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "other" } }),
+    );
+    await settle();
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(multipart).not.toHaveBeenCalled();
+    const copyRow = (await rows("objects")).find((r) => r._id !== id);
+    expect(copyRow).toMatchObject({ store: "other", status: "ready" });
+    expect(far.objects.get(copyRow?.key as string)?.body).toEqual(
+      fake.objects.get(`a/${id}`)?.body,
+    );
+  });
+
+  test("a 2 GiB cross-provider copy with streamCopyMax 1 GiB and 16 MiB parts uses multipart", async () => {
+    const { t, far, objects, big, rows, settle } = twoProviders({
+      streamCopyMax: "1 GiB",
+      partSize: "16 MiB",
+    });
+    const { id } = await big(2 * GiB);
+    const put = vi.spyOn(far, "put");
+    const create = vi.spyOn(far, "createMultipart");
+    const part = vi.spyOn(far, "uploadPart");
+    // The fake can't hold 2 GiB: the joined object reports the size it stands for.
+    const complete = far.completeMultipart.bind(far);
+    far.completeMultipart = async (ctx, key, uploadId, parts) => {
+      const r = await complete(ctx, key, uploadId, parts);
+      const obj = far.objects.get(key);
+      if (obj) obj.size = 2 * GiB;
+      return r;
+    };
+    const jobId = await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "other" } }),
+    );
+    await settle();
+    expect(put).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(part).toHaveBeenCalledTimes(128);
+    expect(part.mock.calls.map((c) => c[3])).toEqual(
+      Array.from({ length: 128 }, (_, i) => i + 1),
+    );
+    // Every part but the last streamed a 16 MiB range.
+    expect(part.mock.calls[0]?.[5]).toBe(16 * MiB);
+    const copyRow = (await rows("objects")).find((r) => r._id !== id);
+    expect(copyRow).toMatchObject({
+      store: "other",
+      status: "ready",
+      size: 2 * GiB,
+    });
+    expect(copyRow?.uploadId).toBeUndefined();
+    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 1, bytes: 2 * GiB, failed: 0 },
+    });
+  }, 60_000);
+
+  test("cross-provider multipart copy resumes after a failed step", async () => {
+    const { t, far, objects, big, rows, settle, inComponent } = twoProviders({
+      streamCopyMax: "5 MiB",
+      partSize: "5 MiB",
+    });
+    const { id } = await big(20 * MiB);
+    const sent: number[] = [];
+    const uploadPart = far.uploadPart.bind(far);
+    let failed = false;
+    far.uploadPart = async (ctx, key, uploadId, n, body, length) => {
+      sent.push(n);
+      if (n === 3 && !failed) {
+        failed = true;
+        throw new ObjectsError(
+          "PROVIDER",
+          "InternalError (HTTP 500)",
+          undefined,
+          {
+            status: 500,
+          },
+        );
+      }
+      return uploadPart(ctx, key, uploadId, n, body, length);
+    };
+    const complete = far.completeMultipart.bind(far);
+    const joined: { partNumber: number; etag: string }[][] = [];
+    far.completeMultipart = async (ctx, key, uploadId, parts) => {
+      joined.push(parts);
+      const r = await complete(ctx, key, uploadId, parts);
+      const obj = far.objects.get(key);
+      if (obj) obj.size = 20 * MiB;
+      return r;
+    };
+    const jobId = await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "other" } }),
+    );
+    // Run until part 3 has failed, then stop short of its retry (at least
+    // half a second away): progress is readable mid-run.
+    for (let i = 0; i < 1000 && !failed; i++) {
+      await settle(10);
+      vi.advanceTimersByTime(10);
+    }
+    await settle(100);
+    expect(sent).toEqual([1, 2, 3]);
+    const mid = await t.run((ctx) => objects.jobStatus(ctx, jobId));
+    expect(mid).toMatchObject({
+      status: "running",
+      progress: { objects: 0, bytes: 10 * MiB, failed: 0 },
+    });
+    const [item] = await inComponent<{ etags: string[]; nextPart: number }[]>(
+      (ctx) => ctx.db.query("jobItems").collect() as never,
+    );
+    expect(item).toMatchObject({ nextPart: 3 });
+    expect(item?.etags).toHaveLength(2);
+
+    await settle();
+    // Parts 1 and 2 were not sent again; part 3 was retried.
+    expect(sent).toEqual([1, 2, 3, 3, 4]);
+    expect(joined).toHaveLength(1);
+    expect(joined[0]?.map((p) => p.partNumber)).toEqual([1, 2, 3, 4]);
+    expect(joined[0]?.every((p) => p.etag !== "")).toBe(true);
+    const copyRow = (await rows("objects")).find((r) => r._id !== id);
+    expect(copyRow).toMatchObject({ status: "ready", size: 20 * MiB });
+    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 1, bytes: 20 * MiB, failed: 0 },
+    });
+  });
+});

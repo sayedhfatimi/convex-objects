@@ -4,7 +4,7 @@ import type { AdapterContext, SignOptions, WriteHeaders } from "../types.js";
 import { assertOk, okXml, requireEtag } from "./errors.js";
 import { checkTtl, copySource, escapeXml, writeHeaders } from "./http.js";
 import { presign, send, targetOf } from "./sign.js";
-import { objectUrl } from "./target.js";
+import { objectUrl, type S3Target } from "./target.js";
 
 const partQuery = (uploadId: string, partNumber: number) => ({
   partNumber: String(partNumber),
@@ -66,7 +66,10 @@ export async function uploadPart(
   return requireEtag(res.headers.get("etag"), "UploadPart", res.status);
 }
 
-/** One part copied server-side from `fromKey`'s inclusive byte `range`, in the same bucket. */
+/**
+ * One part copied server-side from `fromKey`'s inclusive byte `range`, in
+ * the same bucket or `fromTarget`'s (same endpoint, same credentials).
+ */
 export async function uploadPartCopy(
   ctx: AdapterContext,
   key: string,
@@ -74,15 +77,24 @@ export async function uploadPartCopy(
   partNumber: number,
   fromKey: string,
   range: [number, number],
+  o?: { fromTarget?: S3Target },
 ): Promise<string> {
   const t = targetOf(ctx);
+  if (o?.fromTarget && o.fromTarget.endpoint !== t.endpoint) {
+    throw new Error(
+      `uploadPartCopy: a server-side copy needs the source on the same endpoint (${o.fromTarget.endpoint} is not ${t.endpoint})`,
+    );
+  }
   const res = await send(
     ctx,
     objectUrl(t, key, partQuery(uploadId, partNumber)),
     {
       method: "PUT",
       headers: {
-        "x-amz-copy-source": copySource(t.bucket, fromKey),
+        "x-amz-copy-source": copySource(
+          o?.fromTarget?.bucket ?? t.bucket,
+          fromKey,
+        ),
         "x-amz-copy-source-range": `bytes=${range[0]}-${range[1]}`,
       },
     },

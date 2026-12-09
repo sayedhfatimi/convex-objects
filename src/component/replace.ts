@@ -109,10 +109,13 @@ const vReplaceArgs = {
  * component key gets a fresh key each time, so a superseded replacement's
  * link can never reach the object; the superseded key becomes a stray,
  * deleted once its link has expired (its multipart, if any, aborted at
- * once). With `multipart` allowed (an action), an upload past the store's
- * threshold is planned as multipart instead of refused.
+ * once). `mode` says who sends the bytes: an upload link signed in a
+ * mutation (`link`: past the store's threshold it throws, as `create`
+ * does), or from an action (`action`: past the threshold it is planned as
+ * multipart), or the component itself in one write (`server`: `server.put`,
+ * up to the provider's single-PUT limit, with no link issued).
  */
-async function openReplacement(
+export async function openReplacement(
   ctx: MutationCtx,
   args: {
     config: RuntimeConfig;
@@ -121,7 +124,7 @@ async function openReplacement(
     size: number;
     expiresAt?: number;
   },
-  allowMultipart: boolean,
+  mode: "link" | "action" | "server",
 ) {
   const { config, ref, contentType, size, expiresAt } = args;
   await recordConfig(ctx, config);
@@ -165,9 +168,15 @@ async function openReplacement(
   }
   checkSize(store, size);
   checkType(store, contentType);
-  const multipart = allowMultipart && needsMultipart(store, size);
+  const multipart = mode === "action" && needsMultipart(store, size);
   if (multipart) partPlan(store, size);
-  else checkSinglePut(store, size);
+  else if (mode !== "server") checkSinglePut(store, size);
+  else if (size > store.caps.maxSinglePut) {
+    throw new ObjectsError(
+      "TOO_LARGE",
+      `${size} bytes is over store "${store.name}"'s single-write limit of ${store.caps.maxSinglePut}`,
+    );
+  }
 
   const now = Date.now();
   const convex = store.adapter.uploadUrl !== undefined;
@@ -236,8 +245,10 @@ async function openReplacement(
       pendingExpiresAt,
       attempt,
       ...(multipart ? { multipart: true } : {}),
-      // A single PUT is signed to the key below.
-      ...(!multipart && !convex ? { linkIssuedAt: now } : {}),
+      // A single PUT is signed to the key below (none for a server write).
+      ...(!multipart && !convex && mode !== "server"
+        ? { linkIssuedAt: now }
+        : {}),
       ...(key === undefined ? {} : { key }),
       ...(expiresAt === undefined ? {} : { expiresAt }),
     },
@@ -288,7 +299,7 @@ export const replace = mutation({
     const { row, found, key, fresh, headers } = await openReplacement(
       ctx,
       args,
-      false,
+      "link",
     );
     const sign = await signer(ctx, found.config, found.store, row.tenant);
     return {
@@ -319,7 +330,7 @@ export const openReplace = internalMutation({
   ),
   handler: async (ctx, args) => {
     const { row, found, key, fresh, multipart, headers, attempt } =
-      await openReplacement(ctx, args, true);
+      await openReplacement(ctx, args, "action");
     if (!multipart) {
       const sign = await signer(ctx, found.config, found.store, row.tenant);
       return {

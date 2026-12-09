@@ -188,3 +188,47 @@ export const vDeletedEvent = v.object({
   owner: v.string(),
   tenant: v.optional(v.string()),
 });
+
+export const vJobKind = v.union(
+  v.literal("copy"),
+  v.literal("move"),
+  v.literal("copyToUrl"),
+  v.literal("restore"),
+  v.literal("createFromUrl"),
+  v.literal("adopt"),
+  v.literal("reconcile"),
+  v.literal("deletePrefix"),
+);
+
+export const vJobItemStatus = v.union(
+  v.literal("queued"),
+  v.literal("running"),
+  v.literal("done"),
+  v.literal("failed"),
+  v.literal("missing"),
+);
+
+export const vJobProgress = v.object({
+  objects: v.number(),
+  bytes: v.number(),
+  failed: v.number(),
+});
+
+export const vJobStatus = v.object({
+  id: v.string(),
+  kind: vJobKind,
+  status: v.union(v.literal("running"), v.literal("done"), v.literal("failed")),
+  progress: vJobProgress,
+  error: v.optional(v.string()),
+  createdAt: v.number(),
+  finishedAt: v.optional(v.number()),
+});
+
+export const vJobItem = v.object({
+  id: v.string(),
+  objectId: v.optional(vObjectId),
+  key: v.string(),
+  status: vJobItemStatus,
+  bytesDone: v.number(),
+  error: v.optional(v.string()),
+});
