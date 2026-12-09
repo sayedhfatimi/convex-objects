@@ -408,20 +408,30 @@ export class Objects {
     return { ids, targets };
   }
 
-  /** An object by id or `{ store, key }`; `null` when unregistered. Never a link. */
+  /**
+   * An object by id or `{ store, key, tenant? }` (a key-form ref sees only
+   * its tenant's rows); `null` when unregistered. Never a link.
+   */
   async get(ctx: RunQueryCtx, ref: ObjectRef): Promise<ObjectInfo | null> {
     return (await asQuery(ctx).runQuery(this.component.queries.get, {
       ref,
     })) as ObjectInfo | null;
   }
 
-  /** The object registered at `key` in `store`, or `null`. Never a link. */
+  /**
+   * The object registered at `key` in `store` for `tenant` (none: only
+   * tenantless rows), or `null`. Never a link.
+   */
   async getByKey(
     ctx: RunQueryCtx,
     store: string,
     key: string,
+    tenant?: string,
   ): Promise<ObjectInfo | null> {
-    return await this.get(ctx, { store, key });
+    return await this.get(
+      ctx,
+      tenant === undefined ? { store, key } : { store, key, tenant },
+    );
   }
 
   /** An owner's objects (every status), oldest first; optionally in one store. */

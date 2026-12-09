@@ -271,6 +271,35 @@ describe("createUpload", () => {
     ).rejects.toMatchObject({ data: { code: "TOO_LARGE" } });
   });
 
+  test("a custom store without appKeys still gets keyPrefix + id, and refuses an app key", async () => {
+    const { t, objects, row } = setup({
+      files: {
+        provider: "custom",
+        endpoint: "http://127.0.0.1:9000",
+        bucket: "bkt",
+        keyPrefix: "c/",
+        capabilities: { appKeys: false },
+      },
+    });
+    const create = (key?: string) =>
+      t.run((ctx) =>
+        objects.createUpload(ctx, {
+          store: "files",
+          owner: "o",
+          contentType: "text/plain",
+          size: 1,
+          ...(key === undefined ? {} : { key }),
+        }),
+      );
+    const { id, target } = await create();
+    if (target.kind !== "put") throw new Error("expected a put target");
+    expect(new URL(target.url).pathname).toBe(`/bkt/c/${id}`);
+    expect(await row(id)).toMatchObject({ key: `c/${id}`, status: "pending" });
+    await expect(create("c/mine.txt")).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "appKeys" },
+    });
+  });
+
   test("a 200 MiB upload in a mutation throws CAPABILITY", async () => {
     const { t, objects } = setup({ files: minio });
     await expect(

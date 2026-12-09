@@ -27,7 +27,11 @@ export const LIVE: ReadonlySet<ObjectStatus> = new Set([
   "deleting",
 ]);
 
-/** Every row ever registered at `(store, key)`, oldest first: a live one, plus tombstones and failures. */
+/**
+ * Every row ever registered at `(store, key)`, oldest first, across tenants:
+ * a live one, plus tombstones and failures. Reads filter by tenant
+ * (`resolveRef`); the key-taken check deliberately does not.
+ */
 export async function rowsAtKey(
   ctx: Pick<QueryCtx, "db">,
   store: string,
@@ -40,8 +44,10 @@ export async function rowsAtKey(
 }
 
 /**
- * The row a ref names: by id, or by `(store, key)` (the live row, else the
- * newest tombstone or failure). `null` for anything unregistered.
+ * The row a ref names: by id, or by `(store, key)` within the ref's tenant
+ * (the live row, else the newest tombstone or failure). A key-form ref sees
+ * only rows whose `tenant` equals its own, so no tenant sees only tenantless
+ * rows. `null` for anything unregistered there.
  */
 export async function resolveRef(
   ctx: Pick<QueryCtx, "db">,
@@ -51,7 +57,9 @@ export async function resolveRef(
     const id = ctx.db.normalizeId("objects", ref);
     return id === null ? null : await ctx.db.get(id);
   }
-  const rows = await rowsAtKey(ctx, ref.store, ref.key);
+  const rows = (await rowsAtKey(ctx, ref.store, ref.key)).filter(
+    (r) => r.tenant === ref.tenant,
+  );
   return rows.find((r) => LIVE.has(r.status)) ?? rows.at(-1) ?? null;
 }
 

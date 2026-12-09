@@ -3,8 +3,14 @@ import { ConvexError } from "convex/values";
 /** An object's id: opaque, issued by the register. */
 export type ObjectId = string & { __objectId: true };
 
-/** An object is addressed by id, or by the store and key it is registered under. */
-export type ObjectRef = ObjectId | { store: string; key: string };
+/**
+ * An object is addressed by id, or by the store and key it is registered
+ * under. A key-form ref sees only rows of its `tenant` (no tenant: only rows
+ * without one).
+ */
+export type ObjectRef =
+  | ObjectId
+  | { store: string; key: string; tenant?: string };
 
 export type ProviderName =
   | "s3"

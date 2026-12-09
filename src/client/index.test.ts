@@ -229,7 +229,7 @@ describe("reads", () => {
       await t.run((ctx) => objects.get(ctx, "not-an-id" as ObjectId)),
     ).toBeNull();
     const byKey = await t.run((ctx) =>
-      objects.getByKey(ctx, "files", "u/a.txt"),
+      objects.getByKey(ctx, "files", "u/a.txt", "org_1"),
     );
     const byId = await t.run((ctx) => objects.get(ctx, id));
     expect(byKey).toEqual(byId);
@@ -246,6 +246,68 @@ describe("reads", () => {
       createdAt: expect.any(Number),
     });
     expect(JSON.stringify(byKey)).not.toMatch(/fake:|https?:/);
+  });
+
+  test("reads by key are tenant-scoped; KEY_TAKEN stays global", async () => {
+    registerAdapter("s3", createFakeAdapter());
+    const { t, objects } = setup({ files: minio });
+    const create = (tenant?: string) =>
+      t.run((ctx) =>
+        objects.createUpload(ctx, {
+          store: "files",
+          owner: "o",
+          contentType: "text/plain",
+          size: 1,
+          key: "shared/a.txt",
+          ...(tenant === undefined ? {} : { tenant }),
+        }),
+      );
+    const { id: idB } = await create("B");
+    const read = (tenant?: string) =>
+      t.run((ctx) => objects.getByKey(ctx, "files", "shared/a.txt", tenant));
+    const readRef = (tenant?: string) =>
+      t.run((ctx) =>
+        objects.get(ctx, {
+          store: "files",
+          key: "shared/a.txt",
+          ...(tenant === undefined ? {} : { tenant }),
+        }),
+      );
+    expect(await read("B")).toMatchObject({ id: idB, tenant: "B" });
+    expect(await readRef("B")).toMatchObject({ id: idB, tenant: "B" });
+    // Tenant A doesn't see tenant B's row at the same key.
+    expect(await read("A")).toBeNull();
+    expect(await readRef("A")).toBeNull();
+    // A tenantless ref doesn't see a tenant's row.
+    expect(await read()).toBeNull();
+    expect(await readRef()).toBeNull();
+    // In a shared bucket one key is one physical object: A can't take it.
+    await expect(create("A")).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+    await expect(create()).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+  });
+
+  test("a tenantless ref sees only tenantless rows", async () => {
+    registerAdapter("s3", createFakeAdapter());
+    const { t, objects } = setup({ files: minio });
+    const { id } = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "text/plain",
+        size: 1,
+        key: "a.txt",
+      }),
+    );
+    expect(
+      await t.run((ctx) => objects.getByKey(ctx, "files", "a.txt")),
+    ).toMatchObject({ id });
+    expect(
+      await t.run((ctx) => objects.getByKey(ctx, "files", "a.txt", "A")),
+    ).toBeNull();
   });
 
   test("list pages an owner's objects, optionally in one store", async () => {
