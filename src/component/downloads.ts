@@ -24,7 +24,13 @@ import { resolveRef } from "./queries.js";
  */
 export const LINK_BUCKET_MS = 300_000;
 
-/** Rows that serve bytes: a `replacing` row still serves its old version, at its own `key`. */
+/**
+ * Rows that serve bytes at their own `key`. Only a replacement at an
+ * app-chosen key is `replacing` (a component key's goes to a fresh key, the
+ * row `ready` on its verified version): its key is overwritten in place, so
+ * a link serves the old version until the uploader's PUT lands, then the
+ * new bytes, unverified.
+ */
 const SERVED: ReadonlySet<ObjectStatus> = new Set(["ready", "replacing"]);
 
 export type DownloadOptions = {
@@ -232,8 +238,8 @@ async function linksFor(
 }
 
 /**
- * A signed GET for a `ready` object (or a `replacing` one's old version),
- * by id or `{ store, key, tenant? }`; `null` for anything else. Signed for
+ * A signed GET for a `ready` or `replacing` object (at an app-chosen key,
+ * whatever its key holds: the new bytes, unverified, once they land), by id or `{ store, key, tenant? }`; `null` for anything else. Signed for
  * the five-minute bucket `at` falls in (default the query's clock; `at` is
  * clamped to within five minutes of it) and valid for at least `ttl` from
  * any moment in it, unless `ttl` is within five minutes of `maxLinkTtl`.
