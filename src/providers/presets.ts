@@ -1,0 +1,164 @@
+import type {
+  Capabilities,
+  ProviderName,
+  StoreConfig,
+} from "../shared/types.js";
+
+const MiB = 1024 * 1024;
+const GiB = 1024 * MiB;
+const WEEK = 604_800;
+
+export type Preset = {
+  /** Absent when the store must say where it lives (`endpoint` required). */
+  endpoint?: (s: StoreConfig) => string;
+  /** The endpoint is built from `accountId`, which the store must then carry. */
+  requiresAccountId?: boolean;
+  regionDefault?: string;
+  addressing: "path" | "virtual";
+  capabilities: Capabilities;
+  /** True once the live probe (Task 15/16) has passed for this provider. */
+  verified: boolean;
+};
+
+const multipart = (equalParts = false): Capabilities["multipart"] => ({
+  minPart: 5 * MiB,
+  maxPart: 5 * GiB,
+  maxParts: 10_000,
+  equalParts,
+});
+
+const full: Capabilities = {
+  list: true,
+  multipart: multipart(),
+  maxSinglePut: 5 * GiB,
+  maxLinkTtl: WEEK,
+  expiringLinks: true,
+  appKeys: true,
+  publicUrls: true,
+  serverSideCopy: true,
+  uploadPartCopy: true,
+  batchDelete: true,
+  signedContentType: true,
+  responseOverrides: true,
+  corsReadable: true,
+};
+
+/** Documented to work on every S3-compatible store; the rest is unproven until probed. */
+const baseline: Capabilities = {
+  ...full,
+  serverSideCopy: true,
+  uploadPartCopy: false,
+  signedContentType: false,
+  responseOverrides: false,
+  corsReadable: false,
+};
+
+export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
+  s3: {
+    endpoint: (s) => `https://s3.${s.region}.amazonaws.com`,
+    addressing: "virtual",
+    capabilities: full,
+    verified: false,
+  },
+  r2: {
+    endpoint: (s) =>
+      s.jurisdiction
+        ? `https://${s.accountId}.${s.jurisdiction}.r2.cloudflarestorage.com`
+        : `https://${s.accountId}.r2.cloudflarestorage.com`,
+    requiresAccountId: true,
+    regionDefault: "auto",
+    addressing: "path",
+    capabilities: {
+      ...full,
+      multipart: multipart(true),
+      maxSinglePut: 5 * GiB - 5 * MiB,
+    },
+    verified: false,
+  },
+  b2: {
+    endpoint: (s) => `https://s3.${s.region}.backblazeb2.com`,
+    addressing: "path",
+    capabilities: { ...full, corsReadable: false, responseOverrides: false },
+    verified: false,
+  },
+  minio: {
+    regionDefault: "us-east-1",
+    addressing: "path",
+    capabilities: full,
+    verified: false,
+  },
+  maxio: {
+    regionDefault: "us-east-1",
+    addressing: "path",
+    capabilities: {
+      ...full,
+      signedContentType: false,
+      responseOverrides: false,
+    },
+    verified: false,
+  },
+  spaces: {
+    endpoint: (s) => `https://${s.region}.digitaloceanspaces.com`,
+    addressing: "virtual",
+    capabilities: baseline,
+    verified: false,
+  },
+  wasabi: {
+    endpoint: (s) => `https://s3.${s.region}.wasabisys.com`,
+    addressing: "virtual",
+    capabilities: baseline,
+    verified: false,
+  },
+  railway: {
+    regionDefault: "auto",
+    addressing: "virtual",
+    capabilities: baseline,
+    verified: false,
+  },
+  gcs: {
+    endpoint: () => "https://storage.googleapis.com",
+    regionDefault: "auto",
+    addressing: "path",
+    capabilities: { ...full, batchDelete: false, uploadPartCopy: false },
+    verified: false,
+  },
+  custom: {
+    regionDefault: "us-east-1",
+    addressing: "path",
+    capabilities: {
+      ...baseline,
+      multipart: false,
+      serverSideCopy: false,
+      batchDelete: false,
+    },
+    verified: false,
+  },
+};
+
+/** Convex file storage: no keys, no listing, no multipart, links do not expire. */
+export const CONVEX_CAPABILITIES: Capabilities = {
+  list: false,
+  multipart: false,
+  maxSinglePut: 2 * GiB,
+  maxLinkTtl: WEEK,
+  expiringLinks: false,
+  appKeys: false,
+  publicUrls: false,
+  serverSideCopy: false,
+  uploadPartCopy: false,
+  batchDelete: false,
+  signedContentType: false,
+  responseOverrides: false,
+  corsReadable: false,
+};
+
+/** The preset's capabilities with the store's override applied; only `custom` may override. */
+export function capabilitiesOf(store: StoreConfig): Capabilities {
+  if (store.provider === "convex") return CONVEX_CAPABILITIES;
+  if (store.capabilities && store.provider !== "custom") {
+    throw new Error(
+      `capabilities override is only allowed for provider custom, not ${store.provider}`,
+    );
+  }
+  return { ...PRESETS[store.provider].capabilities, ...store.capabilities };
+}
