@@ -10,18 +10,24 @@ import {
   type RuntimeConfig,
   type UploadTarget,
 } from "../shared/types.js";
-import { vRuntimeConfig, vUploadTarget } from "../shared/validators.js";
+import {
+  vCompletedParts,
+  vRuntimeConfig,
+  vUploadTarget,
+} from "../shared/validators.js";
 import { internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
-import { type MutationCtx, mutation } from "./_generated/server.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
+import {
+  action,
+  internalMutation,
+  type MutationCtx,
+  mutation,
+} from "./_generated/server.js";
 import { type NamedStore, recordConfig, storeOf } from "./config.js";
-import { requireForStore } from "./credentials.js";
+import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { LIVE, rowsAtKey } from "./queries.js";
 import { reserve } from "./usage.js";
-
-/** The lower-cased type without parameters: `Image/PNG; q=1` is `image/png`. */
-export const essence = (contentType: string) =>
-  (contentType.split(";")[0] ?? "").trim().toLowerCase();
+import { type CompletedParts, enqueueVerify, essence } from "./verify.js";
 
 function checkSize(store: NamedStore, size: number | undefined): void {
   if (size === undefined) return;
@@ -255,24 +261,27 @@ async function signer(
 
 const vMetadata = v.record(v.string(), v.any());
 
+/** One upload's arguments, for `create` and `startMultipart` alike. */
+const vCreateArgs = {
+  config: vRuntimeConfig,
+  store: v.string(),
+  owner: v.string(),
+  tenant: v.optional(v.string()),
+  contentType: v.string(),
+  size: v.number(),
+  key: v.optional(v.string()),
+  metadata: v.optional(vMetadata),
+  expiresAt: v.optional(v.number()),
+  contentDisposition: v.optional(v.string()),
+};
+
 /**
  * Registers one upload as `pending` and returns where to send its bytes, in
  * one transaction. Single PUTs and Convex uploads only: past the store's
- * multipart threshold the upload starts from an action.
+ * multipart threshold the upload starts from an action (`startMultipart`).
  */
 export const create = mutation({
-  args: {
-    config: vRuntimeConfig,
-    store: v.string(),
-    owner: v.string(),
-    tenant: v.optional(v.string()),
-    contentType: v.string(),
-    size: v.number(),
-    key: v.optional(v.string()),
-    metadata: v.optional(vMetadata),
-    expiresAt: v.optional(v.number()),
-    contentDisposition: v.optional(v.string()),
-  },
+  args: vCreateArgs,
   returns: v.object({ id: v.string(), target: vUploadTarget }),
   handler: async (ctx, { config, store: name, ...input }) => {
     await recordConfig(ctx, config);
@@ -350,3 +359,206 @@ export const createBatch = mutation({
     return { ids, targets };
   },
 });
+
+/**
+ * The part size and count for an upload of `size` bytes: the store's
+ * `partSize`, raised to the provider's minimum and until the parts fit
+ * `maxParts`. Every part but the last is the same size, which is what
+ * `equalParts` providers (R2) demand.
+ */
+export function partPlan(
+  store: NamedStore,
+  size: number,
+): { partSize: number; count: number } {
+  const m = store.caps.multipart;
+  if (m === false) throw capabilityError("multipart", "a multipart upload");
+  const partSize = Math.max(
+    store.config.partSize,
+    m.minPart,
+    Math.ceil(size / m.maxParts),
+  );
+  if (partSize > m.maxPart) {
+    throw new ObjectsError(
+      "TOO_LARGE",
+      `${size} bytes is over store "${store.name}"'s multipart limit of ${m.maxPart * m.maxParts}`,
+    );
+  }
+  return { partSize, count: Math.max(1, Math.ceil(size / partSize)) };
+}
+
+/** `startMultipart`'s transaction: checks the upload and inserts its `pending` row. */
+export const insertMultipart = internalMutation({
+  args: vCreateArgs,
+  returns: v.object({ id: v.id("objects"), key: v.string() }),
+  handler: async (ctx, { config, store: name, ...input }) => {
+    await recordConfig(ctx, config);
+    const store = storeOf(config, name);
+    partPlan(store, input.size);
+    const { id, key } = await insertPending(ctx, store, input);
+    await reserve(ctx, store, input.tenant, input.owner, input.size);
+    if (key === undefined) {
+      throw new Error(`store "${name}": a multipart upload needs a key`);
+    }
+    return { id, key };
+  },
+});
+
+/** Records the open multipart upload on its row. */
+export const setUploadId = internalMutation({
+  args: { id: v.id("objects"), uploadId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id, uploadId }) => {
+    const row = await ctx.db.get(id);
+    if (row?.status === "pending") await ctx.db.patch(id, { uploadId });
+    return null;
+  },
+});
+
+/**
+ * Starts a multipart upload: the `pending` row is inserted first (so no part
+ * is ever signed for an unregistered key), then the provider's upload is
+ * created, its id stored on the row, and a PUT signed for every part. If the
+ * provider refuses to start, the row fails and its quota is released.
+ */
+export const startMultipart = action({
+  args: vCreateArgs,
+  returns: v.object({ id: v.string(), target: vUploadTarget }),
+  handler: async (ctx, args): Promise<{ id: string; target: UploadTarget }> => {
+    const { config, store: name, tenant, size } = args;
+    const { id, key }: { id: Id<"objects">; key: string } =
+      await ctx.runMutation(internal.uploads.insertMultipart, args);
+    const store = storeOf(config, name);
+    const { partSize, count } = partPlan(store, size);
+    let secrets: string[] = [];
+    let target: ReturnType<typeof resolveTarget>;
+    let uploadId: string;
+    try {
+      const creds = await requireForStore(ctx, config, name, tenant, "upload");
+      secrets = secretsOf(creds);
+      target = resolveTarget(store.config, creds, name);
+      const { cacheControl } = store.config;
+      uploadId = await store.adapter.createMultipart({ target }, key, {
+        contentType: args.contentType,
+        ...(cacheControl === undefined ? {} : { cacheControl }),
+        ...(args.contentDisposition === undefined
+          ? {}
+          : { contentDisposition: args.contentDisposition }),
+      });
+    } catch (e) {
+      const error = scrubError(e, secrets);
+      await ctx.runMutation(internal.verify.reject, {
+        id,
+        reason: `the multipart upload could not be started: ${error.data.message}`,
+      });
+      throw error;
+    }
+    await ctx.runMutation(internal.uploads.setUploadId, { id, uploadId });
+    const now = Date.now();
+    const ttl = Math.min(store.config.linkTtl, store.caps.maxLinkTtl);
+    const parts: { partNumber: number; url: string }[] = [];
+    for (let partNumber = 1; partNumber <= count; partNumber++) {
+      const url = await store.adapter.presignPart(
+        { target },
+        key,
+        uploadId,
+        partNumber,
+        { ttl, signedAt: now },
+      );
+      parts.push({ partNumber, url });
+    }
+    return {
+      id: id as unknown as ObjectId,
+      target: {
+        kind: "multipart" as const,
+        partSize,
+        parts,
+        expiresAt: now + ttl * 1000,
+      },
+    };
+  },
+});
+
+/**
+ * Reports uploads as sent and queues their verification on the `verify`
+ * pool, one job per id (at most 500 per call). A multipart upload passes its
+ * part etags and a Convex upload its storage id (which becomes its key),
+ * each with one id only. Every id must name a `pending` row (`NOT_FOUND`
+ * otherwise); one already reported is not queued again.
+ */
+export const complete = mutation({
+  args: {
+    config: vRuntimeConfig,
+    ids: v.array(v.string()),
+    parts: v.optional(vCompletedParts),
+    storageId: v.optional(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, { config, ids, parts, storageId }) => {
+    if (ids.length > MAX_BATCH) {
+      throw new Error(
+        `completeUpload takes at most ${MAX_BATCH} ids, got ${ids.length}: call it from an action to split a longer list`,
+      );
+    }
+    const unique = [...new Set(ids)];
+    if ((parts !== undefined || storageId !== undefined) && unique.length > 1) {
+      throw new Error("parts and storageId go with one id only");
+    }
+    await recordConfig(ctx, config);
+    const jobs: { id: Id<"objects">; parts?: CompletedParts }[] = [];
+    for (const raw of unique) {
+      const id = ctx.db.normalizeId("objects", raw);
+      const row = id === null ? null : await ctx.db.get(id);
+      if (row === null || row.status !== "pending") {
+        throw new ObjectsError("NOT_FOUND", `no pending upload with id ${raw}`);
+      }
+      // Already reported (a worker's retry): its verification is queued.
+      if (row.completedBy !== undefined) continue;
+      const store = storeOf(config, row.store);
+      const patch: Partial<Doc<"objects">> = { completedBy: "app" };
+      if (store.adapter.uploadUrl) {
+        patch.key = await checkStorageId(ctx, store, raw, storageId);
+      } else if (storageId !== undefined) {
+        throw new Error(
+          `upload ${raw} is in S3 store "${row.store}": a storageId is only for Convex stores`,
+        );
+      }
+      if (row.uploadId !== undefined && parts === undefined) {
+        throw new Error(
+          `upload ${raw} is multipart: complete it with its parts`,
+        );
+      }
+      if (row.uploadId === undefined && parts !== undefined) {
+        throw new Error(`upload ${raw} is not multipart: it takes no parts`);
+      }
+      await ctx.db.patch(row._id, patch);
+      jobs.push(parts === undefined ? { id: row._id } : { id: row._id, parts });
+    }
+    await enqueueVerify(ctx, jobs);
+    return null;
+  },
+});
+
+/** The storage id a Convex upload reports, checked to be a file of this component that no live row holds. */
+async function checkStorageId(
+  ctx: MutationCtx,
+  store: NamedStore,
+  id: string,
+  storageId: string | undefined,
+): Promise<string> {
+  if (storageId === undefined) {
+    throw new Error(
+      `upload ${id} is in Convex store "${store.name}": complete it with its storageId`,
+    );
+  }
+  if (ctx.db.system.normalizeId("_storage", storageId) === null) {
+    throw new ObjectsError("NOT_FOUND", `no Convex file with id ${storageId}`);
+  }
+  const rows = await rowsAtKey(ctx, store.name, storageId);
+  if (rows.some((r) => LIVE.has(r.status))) {
+    throw new ObjectsError(
+      "KEY_TAKEN",
+      `Convex file ${storageId} is already registered in store "${store.name}"`,
+    );
+  }
+  return storageId;
+}
