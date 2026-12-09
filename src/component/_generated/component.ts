@@ -448,6 +448,64 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           string,
           Name
         >;
+      };
+      jobs: {
+        items: FunctionReference<
+          "query",
+          "internal",
+          {
+            jobId: string;
+            paginationOpts: {
+              cursor: string | null;
+              endCursor?: string | null;
+              id?: number;
+              maximumBytesRead?: number;
+              maximumRowsRead?: number;
+              numItems: number;
+            };
+            status?: "queued" | "running" | "done" | "failed" | "missing";
+          },
+          {
+            continueCursor: string;
+            isDone: boolean;
+            page: Array<{
+              bytesDone: number;
+              error?: string;
+              id: string;
+              key: string;
+              objectId?: string;
+              status: "queued" | "running" | "done" | "failed" | "missing";
+            }>;
+            pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+            splitCursor?: string | null;
+          },
+          Name
+        >;
+        status: FunctionReference<
+          "query",
+          "internal",
+          { jobId: string },
+          null | {
+            createdAt: number;
+            error?: string;
+            finishedAt?: number;
+            id: string;
+            kind:
+              | "copy"
+              | "move"
+              | "copyToUrl"
+              | "restore"
+              | "createFromUrl"
+              | "adopt"
+              | "reconcile"
+              | "deletePrefix";
+            progress: { bytes: number; failed: number; objects: number };
+            status: "running" | "done" | "failed";
+          },
+          Name
+        >;
+      };
+      urls: {
         copyToUrl: FunctionReference<
           "mutation",
           "internal",
@@ -697,62 +755,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             url: string;
           },
           string,
-          Name
-        >;
-      };
-      jobs: {
-        items: FunctionReference<
-          "query",
-          "internal",
-          {
-            jobId: string;
-            paginationOpts: {
-              cursor: string | null;
-              endCursor?: string | null;
-              id?: number;
-              maximumBytesRead?: number;
-              maximumRowsRead?: number;
-              numItems: number;
-            };
-            status?: "queued" | "running" | "done" | "failed" | "missing";
-          },
-          {
-            continueCursor: string;
-            isDone: boolean;
-            page: Array<{
-              bytesDone: number;
-              error?: string;
-              id: string;
-              key: string;
-              objectId?: string;
-              status: "queued" | "running" | "done" | "failed" | "missing";
-            }>;
-            pageStatus?: "SplitRecommended" | "SplitRequired" | null;
-            splitCursor?: string | null;
-          },
-          Name
-        >;
-        status: FunctionReference<
-          "query",
-          "internal",
-          { jobId: string },
-          null | {
-            createdAt: number;
-            error?: string;
-            finishedAt?: number;
-            id: string;
-            kind:
-              | "copy"
-              | "move"
-              | "copyToUrl"
-              | "restore"
-              | "createFromUrl"
-              | "adopt"
-              | "reconcile"
-              | "deletePrefix";
-            progress: { bytes: number; failed: number; objects: number };
-            status: "running" | "done" | "failed";
-          },
           Name
         >;
       };

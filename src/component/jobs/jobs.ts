@@ -80,7 +80,7 @@ export async function insertItem(
 }
 
 /**
- * Queues an item's next pool step (`jobs/copy.step`), with retries; its
+ * Queues an item's next pool step (`jobs/steps.step`), with retries; its
  * `onComplete` fails the item once they run out, and the job carries on.
  */
 export async function enqueueStep(
@@ -89,11 +89,11 @@ export async function enqueueStep(
 ): Promise<void> {
   await transferPool.enqueueAction(
     ctx,
-    internal.jobs.copy.step,
+    internal.jobs.steps.step,
     { item },
     {
       retry: RETRY,
-      onComplete: internal.jobs.copy.stepFinished,
+      onComplete: internal.jobs.steps.stepFinished,
       context: { item },
     },
   );
