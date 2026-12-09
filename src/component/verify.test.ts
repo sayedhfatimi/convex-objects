@@ -572,7 +572,9 @@ describe("multipart", () => {
       expect(p.url).toContain("uploadId=upload-1");
       expect(p.url).toContain(`partNumber=${p.partNumber}`);
     }
-    expect(target.expiresAt).toBe(NOW + 3600 * 1000);
+    // Part URLs live for the store's uploadTtl (default 15 min), not linkTtl.
+    for (const p of target.parts) expect(p.url).toContain("ttl=900");
+    expect(target.expiresAt).toBe(NOW + 900 * 1000);
     expect(await row(id)).toMatchObject({
       status: "pending",
       uploadId: "upload-1",

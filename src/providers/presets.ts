@@ -43,6 +43,8 @@ export const FULL_CAPABILITIES: Capabilities = {
   responseOverrides: true,
   corsReadable: true,
   storedHeaders: true,
+  signedContentLength: true,
+  conditionalPut: true,
 };
 
 /** Documented to work on every S3-compatible store; the rest is unproven until probed. */
@@ -53,7 +55,15 @@ const baseline: Capabilities = {
   signedContentType: false,
   responseOverrides: false,
   corsReadable: false,
+  signedContentLength: false,
+  conditionalPut: false,
 };
+
+/**
+ * Stores that enforce every SigV4 signed header, so a signed `content-length`
+ * holds; `If-None-Match: *` on PUT is documented only for S3 and R2.
+ */
+const signedHeadersOnly = { signedContentLength: true, conditionalPut: false };
 
 export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
   s3: {
@@ -82,6 +92,7 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
     addressing: "path",
     capabilities: {
       ...FULL_CAPABILITIES,
+      ...signedHeadersOnly,
       corsReadable: false,
       responseOverrides: false,
     },
@@ -90,6 +101,8 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
   minio: {
     regionDefault: "us-east-1",
     addressing: "path",
+    // Probed (s3.integration.test.ts): a body of another length than the
+    // signed one is refused 403, a second conditional PUT 412.
     capabilities: FULL_CAPABILITIES,
     verified: false,
   },
@@ -101,19 +114,23 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
       signedContentType: false,
       responseOverrides: false,
       storedHeaders: false,
+      // Probed: MaxIO answers 403 to a presigned PUT signing any header but
+      // `host`, so neither can be signed.
+      signedContentLength: false,
+      conditionalPut: false,
     },
     verified: false,
   },
   spaces: {
     endpoint: (s) => `https://${s.region}.digitaloceanspaces.com`,
     addressing: "virtual",
-    capabilities: baseline,
+    capabilities: { ...baseline, ...signedHeadersOnly },
     verified: false,
   },
   wasabi: {
     endpoint: (s) => `https://s3.${s.region}.wasabisys.com`,
     addressing: "virtual",
-    capabilities: baseline,
+    capabilities: { ...baseline, ...signedHeadersOnly },
     verified: false,
   },
   railway: {
@@ -128,6 +145,7 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
     addressing: "path",
     capabilities: {
       ...FULL_CAPABILITIES,
+      ...signedHeadersOnly,
       batchDelete: false,
       uploadPartCopy: false,
     },
@@ -164,6 +182,8 @@ export const CONVEX_CAPABILITIES: Capabilities = {
   responseOverrides: false,
   corsReadable: false,
   storedHeaders: false,
+  signedContentLength: false,
+  conditionalPut: false,
 };
 
 /** The preset's capabilities with the store's override applied; only `custom` may override. */

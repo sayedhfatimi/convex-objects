@@ -52,12 +52,25 @@ export type WriteHeaders = {
   contentDisposition?: string;
 };
 
+/**
+ * Best-effort hardening of an upload link, so it can't be reused for other
+ * bytes. Each is signed (and returned in `headers`) only where the store has
+ * the capability, and silently skipped elsewhere: the app never asked for
+ * them, so the silent-flattening rule doesn't apply.
+ */
+export type PutConditions = {
+  /** Signed as `content-length` where `signedContentLength`. */
+  contentLength?: number;
+  /** Signs `if-none-match: *` where `conditionalPut`: only for a key with no object behind it. */
+  ifNoneMatch?: boolean;
+};
+
 export interface ObjectAdapter {
   capabilities: Capabilities;
   presignPut(
     ctx: AdapterContext,
     key: string,
-    o: SignOptions & WriteHeaders,
+    o: SignOptions & WriteHeaders & PutConditions,
   ): Promise<{ url: string; headers: Record<string, string> }>;
   presignGet(
     ctx: AdapterContext,

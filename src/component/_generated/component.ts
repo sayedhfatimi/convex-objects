@@ -125,6 +125,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 capabilities?: {
                   appKeys?: boolean;
                   batchDelete?: boolean;
+                  conditionalPut?: boolean;
                   corsReadable?: boolean;
                   expiringLinks?: boolean;
                   list?: boolean;
@@ -141,6 +142,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   publicUrls?: boolean;
                   responseOverrides?: boolean;
                   serverSideCopy?: boolean;
+                  signedContentLength?: boolean;
                   signedContentType?: boolean;
                   storedHeaders?: boolean;
                   uploadPartCopy?: boolean;
@@ -175,6 +177,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 region?: string;
                 streamCopyMax: number;
                 tombstoneRetention: number;
+                uploadTtl: number;
               }
             >;
           };
@@ -205,6 +208,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 capabilities?: {
                   appKeys?: boolean;
                   batchDelete?: boolean;
+                  conditionalPut?: boolean;
                   corsReadable?: boolean;
                   expiringLinks?: boolean;
                   list?: boolean;
@@ -221,6 +225,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   publicUrls?: boolean;
                   responseOverrides?: boolean;
                   serverSideCopy?: boolean;
+                  signedContentLength?: boolean;
                   signedContentType?: boolean;
                   storedHeaders?: boolean;
                   uploadPartCopy?: boolean;
@@ -255,6 +260,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 region?: string;
                 streamCopyMax: number;
                 tombstoneRetention: number;
+                uploadTtl: number;
               }
             >;
           };
@@ -307,6 +313,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 capabilities?: {
                   appKeys?: boolean;
                   batchDelete?: boolean;
+                  conditionalPut?: boolean;
                   corsReadable?: boolean;
                   expiringLinks?: boolean;
                   list?: boolean;
@@ -323,6 +330,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   publicUrls?: boolean;
                   responseOverrides?: boolean;
                   serverSideCopy?: boolean;
+                  signedContentLength?: boolean;
                   signedContentType?: boolean;
                   storedHeaders?: boolean;
                   uploadPartCopy?: boolean;
@@ -357,6 +365,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 region?: string;
                 streamCopyMax: number;
                 tombstoneRetention: number;
+                uploadTtl: number;
               }
             >;
           };
@@ -405,6 +414,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 capabilities?: {
                   appKeys?: boolean;
                   batchDelete?: boolean;
+                  conditionalPut?: boolean;
                   corsReadable?: boolean;
                   expiringLinks?: boolean;
                   list?: boolean;
@@ -421,6 +431,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   publicUrls?: boolean;
                   responseOverrides?: boolean;
                   serverSideCopy?: boolean;
+                  signedContentLength?: boolean;
                   signedContentType?: boolean;
                   storedHeaders?: boolean;
                   uploadPartCopy?: boolean;
@@ -455,6 +466,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 region?: string;
                 streamCopyMax: number;
                 tombstoneRetention: number;
+                uploadTtl: number;
               }
             >;
           };

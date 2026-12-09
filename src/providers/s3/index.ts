@@ -28,7 +28,8 @@ export { objectUrl, resolveTarget } from "./target.js";
 
 /**
  * The S3 adapter for one store's capabilities (its preset's, with a `custom`
- * store's override): they decide what is signed (`signedContentType`), what is
+ * store's override): they decide what is signed (`signedContentType`,
+ * `signedContentLength`, `conditionalPut`), what is
  * refused with `CAPABILITY` (`responseOverrides`, `maxLinkTtl`, `storedHeaders`,
  * server-side copy, multipart, CORS reads) and how deletes batch.
  */

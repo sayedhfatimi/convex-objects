@@ -65,7 +65,7 @@ type LimitsInput = { bytes?: Size; count?: number };
 
 /**
  * A store as the app declares it: `StoreConfig` with human units and these
- * defaults: `keyPrefix ""`, `linkTtl "1h"`, `pendingTtl "24h"`,
+ * defaults: `keyPrefix ""`, `linkTtl "1h"`, `uploadTtl "15m"`, `pendingTtl "24h"`,
  * `tombstoneRetention "30d"`, `multipartThreshold "100 MiB"`,
  * `partSize "16 MiB"`, `streamCopyMax "1 GiB"`, `immutable false`.
  */
@@ -74,6 +74,7 @@ export type StoreInput = Omit<
   | "keyPrefix"
   | "maxSize"
   | "linkTtl"
+  | "uploadTtl"
   | "pendingTtl"
   | "expireAfter"
   | "immutable"
@@ -86,6 +87,8 @@ export type StoreInput = Omit<
   keyPrefix?: string;
   maxSize?: Size;
   linkTtl?: Duration;
+  /** How long an upload link stays valid (at most the provider's `maxLinkTtl`). */
+  uploadTtl?: Duration;
   pendingTtl?: Duration;
   expireAfter?: Duration;
   immutable?: boolean;
@@ -195,6 +198,7 @@ const isAction = (ctx: RunMutationCtx): ctx is ActionCtx => "runAction" in ctx;
 const DEFAULTS = {
   keyPrefix: "",
   linkTtl: "1h",
+  uploadTtl: "15m",
   pendingTtl: "24h",
   tombstoneRetention: "30d",
   multipartThreshold: "100 MiB",
@@ -239,6 +243,7 @@ function parseStore(name: string, input: StoreInput): StoreConfig {
         ? undefined
         : wrap(() => parseSize(input.maxSize as Size)),
     linkTtl: wrap(() => parseDuration(input.linkTtl ?? DEFAULTS.linkTtl)),
+    uploadTtl: wrap(() => parseDuration(input.uploadTtl ?? DEFAULTS.uploadTtl)),
     pendingTtl: wrap(() =>
       parseDuration(input.pendingTtl ?? DEFAULTS.pendingTtl),
     ),
@@ -287,6 +292,11 @@ function parseStore(name: string, input: StoreInput): StoreConfig {
         `keyPrefix "${store.keyPrefix}" is not a safe key prefix (${(e as Error).message})`,
       );
     }
+  }
+  if (store.uploadTtl > caps.maxLinkTtl) {
+    fail(
+      `uploadTtl of ${store.uploadTtl} s is over ${store.provider}'s maxLinkTtl of ${caps.maxLinkTtl} s`,
+    );
   }
   if (store.cacheControl !== undefined && !caps.storedHeaders) {
     fail(
