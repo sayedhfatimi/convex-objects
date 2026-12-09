@@ -93,7 +93,7 @@ One owner's objects, a page at a time, in every status. It works from a query, a
 **Example:**
 
 ```ts
-/** The caller's objects, oldest first, every status included. */
+/** The caller's objects, every status included: by store, then oldest first. */
 export const myObjects = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (
