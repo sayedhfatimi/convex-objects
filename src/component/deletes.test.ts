@@ -222,6 +222,35 @@ describe("delete", () => {
     expect(fake.objects.has(key)).toBe(false);
   });
 
+  test("a key whose delete is still owed can't be taken, so the delete never removes a newer owner's bytes", async () => {
+    const { t, fake, objects, row, settle, advance, ready, create, upload } =
+      setup({ files: minio });
+    const { id } = await ready({ key: "a.png" });
+    await t.run((ctx) => objects.delete(ctx, id));
+    // Deleting: the provider delete is queued, its work loaded later.
+    await expect(create({ key: "a.png" })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    // Its upload link is still live: the key is cleaned once more then.
+    await expect(create({ key: "a.png" })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+
+    await advance(15 * 60_000);
+    expect((await row(id))?.strays).toBeUndefined();
+    const next = await create({ key: "a.png" });
+    await upload("a.png", "mine!", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id: next.id }));
+    await settle();
+    await advance(24 * HOUR);
+    expect(await row(next.id)).toMatchObject({ status: "ready" });
+    expect(new TextDecoder().decode(fake.objects.get("a.png")?.body)).toBe(
+      "mine!",
+    );
+  });
+
   test("deleting an open multipart upload aborts it", async () => {
     const { t, fake, objects, row, settle } = setup({
       files: { ...minio, multipartThreshold: "32 MiB" },

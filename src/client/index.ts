@@ -443,9 +443,12 @@ export class Objects {
    * with the headers to send (S3), or an upload URL (Convex storage). Checks
    * the store's limits, accepted types, quota and capabilities first, and an
    * app-chosen key must be under the store's prefix and not already
-   * registered (`KEY_TAKEN`). Past the store's multipart threshold, from an
-   * action, it starts a multipart upload and returns a URL per part; from a
-   * mutation such an upload throws `CAPABILITY`.
+   * registered (`KEY_TAKEN`). A key still owed a provider delete stays
+   * taken until that cleanup has run: a failed upload's (cleaned up at its
+   * `pendingTtl`), or a deleted key an upload link may still write (until
+   * the link's `uploadTtl` is over). Past the store's multipart threshold,
+   * from an action, it starts a multipart upload and returns a URL per part;
+   * from a mutation such an upload throws `CAPABILITY`.
    */
   async createUpload(
     ctx: RunMutationCtx,

@@ -95,6 +95,69 @@ describe("the sweep", () => {
     expect(await rows("usage")).toMatchObject([{ count: 0 }]);
   });
 
+  test("an open multipart gone without a join (aborted elsewhere) is not taken for joined: bytes that show no join are deleted with the row", async () => {
+    const { fake, row, rows, until, upload, t, objects } = setup({
+      files: {
+        ...minio,
+        pendingTtl: "1h",
+        multipartThreshold: "32 MiB",
+        quota: { perOwner: { bytes: "1 GB" } },
+      },
+    });
+    const { id } = await t.action((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "video/mp4",
+        size: 40 * MiB,
+      }),
+    );
+    const key = (await row(id))?.key as string;
+    fake.uploads.delete("upload-1");
+    await upload(key, "not a join", "video/mp4");
+    await until(NOW + HOUR + 60_000);
+    expect(await row(id)).toBeNull();
+    expect(fake.objects.has(key)).toBe(false);
+    expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+    expect(script.uploaded).toHaveLength(0);
+  });
+
+  test("a join whose abort the provider answers with success (MinIO) is still found by the sweep", async () => {
+    const { fake, row, until, t, objects } = setup({
+      files: { ...minio, pendingTtl: "1h", multipartThreshold: "32 MiB" },
+    });
+    const { id } = await t.action((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "video/mp4",
+        size: 40 * MiB,
+      }),
+    );
+    const key = (await row(id))?.key as string;
+    // Joined by a run whose result was lost.
+    const etag = await fake.uploadPart(
+      {},
+      key,
+      "upload-1",
+      1,
+      new Blob(["joined!"]).stream(),
+      7,
+    );
+    await fake.completeMultipart({}, key, "upload-1", [
+      { partNumber: 1, etag },
+    ]);
+    // MinIO answers 204 to aborting an upload it has completed.
+    vi.spyOn(fake, "abortMultipart").mockResolvedValue(undefined);
+    await until(NOW + HOUR + 60_000);
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      size: 7,
+      etag: fake.objects.get(key)?.etag,
+    });
+    expect(script.uploaded).toMatchObject([{ id, completedBy: "sweep" }]);
+  });
+
   test("an upload still being verified at pendingExpiresAt is left to its verification", async () => {
     const { t, fake, objects, row, settle, advance, create, upload, dues } =
       setup({ files: { ...minio, pendingTtl: "1h" } });
@@ -272,7 +335,7 @@ describe("tombstones and failures", () => {
     expect(r?.purgeAt).toEqual(expect.any(Number));
   });
 
-  test("a failed upload's key, taken again by a live upload, keeps the new bytes", async () => {
+  test("a failed upload's key can't be taken until its cleanup has run; then a new upload keeps its bytes", async () => {
     const { t, fake, objects, row, settle, advance, create, upload } = setup({
       files: { ...minio, pendingTtl: "1h" },
     });
@@ -282,15 +345,21 @@ describe("tombstones and failures", () => {
     await t.run((ctx) => objects.completeUpload(ctx, { id: first.id }));
     await settle();
     expect(await row(first.id)).toMatchObject({ status: "failed" });
+    // Its cleanup still owes a delete at the key: a new owner's bytes would go with it.
+    await expect(create({ key: "k.png" })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
 
+    await advance(HOUR);
+    expect((await row(first.id))?.purgeAt).toEqual(expect.any(Number));
+    expect(fake.objects.has("k.png")).toBe(false);
     const second = await create({ key: "k.png" });
     await upload("k.png", "again", "image/png");
     await t.run((ctx) => objects.completeUpload(ctx, { id: second.id }));
     await settle();
     expect(await row(second.id)).toMatchObject({ status: "ready" });
 
-    await advance(HOUR);
-    expect(await row(first.id)).toMatchObject({ status: "failed" });
+    await advance(DAY);
     expect(new TextDecoder().decode(fake.objects.get("k.png")?.body)).toBe(
       "again",
     );

@@ -405,6 +405,45 @@ describe.each(targets)("S3 adapter on $name", (t) => {
     expect(await adapter.head(ctx, k)).toBeNull();
   });
 
+  test("probe: aborting an unknown, aborted or completed upload; a joined object shows a multipart etag", async () => {
+    // What the server answers, as the adapter reports it. Measured
+    // 2026-12-09: MaxIO answers 404 NoSuchUpload to all three; MinIO
+    // answers 204 to aborting an upload it has aborted or completed. So an
+    // abort's answer never proves a join, nor that the upload was still
+    // open: the component decides by what is at the key (verify.ts
+    // `joinEvidence`), and NoSuchUpload must reach it as an error.
+    const answer = (k: string, uploadId: string) =>
+      adapter.abortMultipart(ctx, k, uploadId).then(
+        () => "ok",
+        (e: { data?: { status?: number; providerCode?: string } }) =>
+          `${e.data?.status} ${e.data?.providerCode}`,
+      );
+    const k = key("probe/abort.bin");
+    const unknown = await answer(k, "no-such-upload-id");
+    const abortedId = await adapter.createMultipart(ctx, k, {});
+    await adapter.abortMultipart(ctx, k, abortedId);
+    const aborted = await answer(k, abortedId);
+    const doneKey = key("probe/joined.bin");
+    const doneId = await adapter.createMultipart(ctx, doneKey, {});
+    const url = await adapter.presignPart(ctx, doneKey, doneId, 1, {
+      ttl: 600,
+      signedAt: Date.now(),
+    });
+    const res = await fetch(url, { method: "PUT", body: bytes(1024) });
+    const done = await adapter.completeMultipart(ctx, doneKey, doneId, [
+      { partNumber: 1, etag: res.headers.get("etag") ?? "" },
+    ]);
+    const completed = await answer(doneKey, doneId);
+    const seen = JSON.stringify({ unknown, aborted, completed });
+    for (const a of [unknown, aborted, completed]) {
+      expect(a, seen).toMatch(/^(ok|404 NoSuchUpload)$/);
+    }
+    expect(unknown, seen).toBe("404 NoSuchUpload");
+    // The joined object shows it: a multipart-style etag.
+    expect(done.etag).toMatch(/-1"?$/);
+    expect((await adapter.head(ctx, doneKey))?.etag).toMatch(/-1"?$/);
+  });
+
   test("getCors returns null on a bucket without CORS", async () => {
     expect(await adapter.getCors(ctx)).toBeNull();
   });

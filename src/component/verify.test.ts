@@ -16,6 +16,7 @@ import { registerAdapter, resetAdapters } from "../providers/registry.js";
 import { type ObjectId, ObjectsError } from "../shared/types.js";
 import { register } from "../test.js";
 import { components } from "./_generated/api.js";
+import { joinEvidence } from "./verify.js";
 
 const appModules = import.meta.glob("../../test/app/**/*.*s");
 
@@ -768,5 +769,154 @@ describe("multipart", () => {
     if (target.kind !== "multipart") throw new Error("expected multipart");
     expect(target.partSize).toBe(7.5 * MiB);
     expect(target.parts).toHaveLength(4);
+  });
+});
+
+describe("multipart uploads the provider no longer knows", () => {
+  const big = {
+    files: { ...minio, multipartThreshold: "32 MiB", partSize: "16 MiB" },
+  };
+  const start = async (h: ReturnType<typeof setup>) => {
+    const { id } = await h.t.action((ctx) =>
+      h.objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "video/mp4",
+        size: 40 * MiB,
+      }),
+    );
+    return { id, key: (await h.row(id))?.key as string };
+  };
+  const slowDown = () =>
+    new ObjectsError("PROVIDER", "SlowDown", undefined, { status: 503 });
+  /** An abort that reaches the provider but whose reply is lost: retried, it meets NoSuchUpload. */
+  const abortThenLose = (fake: ReturnType<typeof createFakeAdapter>) => {
+    const abort = fake.abortMultipart.bind(fake);
+    let lost = false;
+    vi.spyOn(fake, "abortMultipart").mockImplementation(async (...a) => {
+      await abort(...a);
+      if (!lost) {
+        lost = true;
+        throw slowDown();
+      }
+    });
+  };
+
+  test("completed without its parts: the reason holds when the abort is retried", async () => {
+    const h = setup(big);
+    const { id } = await start(h);
+    abortThenLose(h.fake);
+    await h.t.run((ctx) => h.objects.completeUpload(ctx, { id, parts: [] }));
+    await h.drain();
+    const r = await h.row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/completed without its parts/);
+    expect(r?.uploadId).toBeUndefined();
+    expect(h.fake.uploads.size).toBe(0);
+  });
+
+  test("a part list refused for good: the reason holds when the run is retried after the abort", async () => {
+    const h = setup(big);
+    const { id } = await start(h);
+    h.fake.fail(
+      "completeMultipart",
+      1,
+      new ObjectsError("PROVIDER", "InvalidPart", undefined, {
+        providerCode: "InvalidPart",
+        status: 400,
+      }),
+    );
+    abortThenLose(h.fake);
+    await h.t.run((ctx) =>
+      h.objects.completeUpload(ctx, {
+        id,
+        parts: [{ partNumber: 1, etag: '"x"' }],
+      }),
+    );
+    await h.drain();
+    const r = await h.row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/could not be joined: InvalidPart/);
+    expect(r?.uploadId).toBeUndefined();
+    expect(h.fake.uploads.size).toBe(0);
+  });
+
+  test("gone at the join, with bytes at the key that show no join: refused, not accepted", async () => {
+    const h = setup(big);
+    const { id, key } = await start(h);
+    // Aborted elsewhere (or expired); something else wrote the key.
+    h.fake.uploads.delete("upload-1");
+    await h.upload(key, "not a join", "video/mp4");
+    await h.t.run((ctx) =>
+      h.objects.completeUpload(ctx, {
+        id,
+        parts: [{ partNumber: 1, etag: '"x"' }],
+      }),
+    );
+    await h.drain();
+    const r = await h.row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/multipart upload is gone/);
+    expect(script.uploaded).toHaveLength(0);
+  });
+
+  test("a part signing failure whose abort finds the upload gone leaves nothing open", async () => {
+    const h = setup(big);
+    h.fake.fail("presignPart", 1, slowDown());
+    vi.spyOn(h.fake, "abortMultipart").mockImplementationOnce(
+      async (_ctx, _key, uploadId) => {
+        h.fake.uploads.delete(uploadId);
+        throw new ObjectsError("PROVIDER", "NoSuchUpload", undefined, {
+          providerCode: "NoSuchUpload",
+          status: 404,
+        });
+      },
+    );
+    await expect(
+      h.t.action((ctx) =>
+        h.objects.createUpload(ctx, {
+          store: "files",
+          owner: "o",
+          contentType: "video/mp4",
+          size: 40 * MiB,
+        }),
+      ),
+    ).rejects.toThrow(/SlowDown/);
+    const [r] = await h.rows("objects");
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.uploadId).toBeUndefined();
+  });
+});
+
+describe("joinEvidence", () => {
+  const meta = (etag: string, lastModified: number) => ({
+    size: 1,
+    etag,
+    lastModified,
+  });
+  const started = Date.UTC(2026, 11, 9, 12, 0, 0, 400);
+
+  test("a multipart-style etag shows a join", () => {
+    expect(joinEvidence(meta('"abc-3"', 0), started)).toBe(true);
+    expect(joinEvidence(meta("abc-12", 0), undefined)).toBe(true);
+  });
+
+  test("a write at or after the start shows a join, to the second (HTTP dates)", () => {
+    expect(
+      joinEvidence(meta('"abc"', Date.UTC(2026, 11, 9, 12)), started),
+    ).toBe(true);
+    expect(
+      joinEvidence(meta('"abc"', Date.UTC(2026, 11, 9, 11, 59, 59)), started),
+    ).toBe(false);
+    expect(
+      joinEvidence(meta('"abc"', Date.UTC(2026, 11, 9, 13)), undefined),
+    ).toBe(false);
+  });
+
+  test("nothing there, or the previous version, shows none", () => {
+    expect(joinEvidence(null, started)).toBe(false);
+    expect(joinEvidence(meta('"abc-2"', started), started, '"abc-2"')).toBe(
+      false,
+    );
   });
 });

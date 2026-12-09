@@ -32,6 +32,7 @@ import {
   linkExpiry,
   type Stray,
   scheduleStrays,
+  syncStrayKeys,
 } from "./strays.js";
 import {
   checkSinglePut,
@@ -153,6 +154,15 @@ async function openReplacement(
         : `object ${row._id} is ${row.status}: only a ready object can be replaced`,
     );
   }
+  // A verification ran out of retries around the join: the key may hold
+  // the new bytes or the previous version, and only the sweep can tell.
+  // Superseding now would drop the upload the sweep must look at.
+  if (open?.joinUnknown === true) {
+    throw new ObjectsError(
+      "NOT_READY",
+      `object ${row._id}: the previous replacement is still being checked; retry later`,
+    );
+  }
   checkSize(store, size);
   checkType(store, contentType);
   const multipart = allowMultipart && needsMultipart(store, size);
@@ -167,7 +177,11 @@ async function openReplacement(
   // its declared size stays reserved until then.
   const added: Stray[] = [];
   if (open?.uploadId !== undefined && open.key !== undefined) {
-    added.push({ key: open.key, uploadId: open.uploadId });
+    added.push({
+      key: open.key,
+      uploadId: open.uploadId,
+      startedAt: open.startedAt,
+    });
   } else if (open?.key !== undefined && !inPlace) {
     const after = linkExpiry(open.linkIssuedAt, store, now);
     // Superseded replacements only (they carry reserved bytes): keys that
@@ -228,6 +242,7 @@ async function openReplacement(
       ...(expiresAt === undefined ? {} : { expiresAt }),
     },
   });
+  await syncStrayKeys(ctx, row._id);
   await ctx.scheduler.runAt(pendingExpiresAt, internal.housekeeping.due, {
     id: row._id,
   });
@@ -408,7 +423,13 @@ export async function failReplacement(
   const added: Stray[] = [];
   if (r?.key !== undefined) {
     if (r.uploadId !== undefined) {
-      if (!bytesGone) added.push({ key: r.key, uploadId: r.uploadId });
+      if (!bytesGone) {
+        added.push({
+          key: r.key,
+          uploadId: r.uploadId,
+          startedAt: r.startedAt,
+        });
+      }
     } else if (row.status !== "replacing") {
       if (found !== null) {
         added.push(
@@ -427,6 +448,7 @@ export async function failReplacement(
     failure: `the replace failed: ${reason}`,
     ...(added.length > 0 ? { strays } : {}),
   });
+  await syncStrayKeys(ctx, row._id);
   await release({ bytes: -(versionBytes(row) - (row.size ?? 0)) });
   await scheduleStrays(ctx, row._id, added, now);
 }

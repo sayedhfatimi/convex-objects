@@ -1,7 +1,7 @@
 import type { Capabilities } from "../../shared/types.js";
 import { xmlText } from "../../shared/xml.js";
 import type { AdapterContext, SignOptions, WriteHeaders } from "../types.js";
-import { assertOk, okXml, providerError, requireEtag } from "./errors.js";
+import { assertOk, okXml, requireEtag } from "./errors.js";
 import { checkTtl, copySource, escapeXml, writeHeaders } from "./http.js";
 import { presign, send, targetOf } from "./sign.js";
 import { objectUrl } from "./target.js";
@@ -120,7 +120,11 @@ export async function completeMultipart(
   };
 }
 
-/** `DELETE ?uploadId`; an upload already gone (404 `NoSuchUpload`) counts as aborted. */
+/**
+ * `DELETE ?uploadId`. An upload the provider no longer knows throws
+ * `PROVIDER` with `providerCode: "NoSuchUpload"` (404): it was aborted,
+ * expired or joined, and only the caller can tell which.
+ */
 export async function abortMultipart(
   ctx: AdapterContext,
   key: string,
@@ -129,8 +133,5 @@ export async function abortMultipart(
   const res = await send(ctx, objectUrl(targetOf(ctx), key, { uploadId }), {
     method: "DELETE",
   });
-  if (res.ok) return;
-  const body = await res.text();
-  if (res.status === 404 && xmlText(body, "Code") === "NoSuchUpload") return;
-  throw providerError(ctx, res.status, body, res.statusText);
+  await assertOk(ctx, res);
 }
