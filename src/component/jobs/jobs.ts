@@ -4,12 +4,14 @@ import {
   paginationResultValidator,
 } from "convex/server";
 import { v } from "convex/values";
-import type {
-  JobItem,
-  JobKind,
-  JobStatus,
-  ObjectId,
-  RuntimeConfig,
+import { keyUnderPrefix } from "../../shared/keys.js";
+import {
+  type JobItem,
+  type JobKind,
+  type JobStatus,
+  type ObjectId,
+  ObjectsError,
+  type RuntimeConfig,
 } from "../../shared/types.js";
 import {
   vJobItem,
@@ -23,11 +25,12 @@ import {
   type QueryCtx,
   query,
 } from "../_generated/server.js";
+import type { NamedStore } from "../config.js";
 import { RETRY } from "../verify.js";
 
 /**
  * Jobs: background work over many objects or long transfers (copies,
- * moves, URL transfers), as rows in `jobs` and one `jobItems` row per
+ * moves, URL transfers, adoption, prefix deletes), as rows in `jobs` and one `jobItems` row per
  * object. A copy or move item's work runs as pool steps on the `transfer`
  * pool, with retries; a URL transfer runs inline in the caller's action
  * (`urls.ts`), its job row a record of it. Every state change is a
@@ -59,6 +62,31 @@ export async function createJob(
     configHash,
     progress: { objects: 0, bytes: 0, failed: 0 },
     createdAt: Date.now(),
+  });
+}
+
+/** Throws `KEY_INVALID` unless `prefix` is under the store's `keyPrefix`. */
+export function assertPrefix(store: NamedStore, prefix: string): void {
+  if (!keyUnderPrefix(prefix, store.config.keyPrefix)) {
+    throw new ObjectsError(
+      "KEY_INVALID",
+      `invalid prefix: "${prefix}" is not under store "${store.name}"'s prefix "${store.config.keyPrefix}"`,
+    );
+  }
+}
+
+/** Ends a job that can't go on: `failed` with the reason (a step's retries ran out). */
+export async function failJob(
+  ctx: MutationCtx,
+  jobId: Id<"jobs">,
+  reason: string,
+): Promise<void> {
+  const job = await ctx.db.get(jobId);
+  if (job?.status !== "running") return;
+  await ctx.db.patch(jobId, {
+    status: "failed",
+    error: reason,
+    finishedAt: Date.now(),
   });
 }
 

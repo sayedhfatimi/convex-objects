@@ -360,6 +360,93 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     jobs: {
+      adopt: {
+        adopt: FunctionReference<
+          "mutation",
+          "internal",
+          {
+            config: {
+              credentialsHandle: string;
+              hash: string;
+              onDeletedHandle?: string;
+              onUploadedHandle?: string;
+              stores: Record<
+                string,
+                {
+                  accept?: Array<string>;
+                  accountId?: string;
+                  addressing?: "path" | "virtual";
+                  bucket?: string;
+                  cacheControl?: string;
+                  capabilities?: {
+                    appKeys?: boolean;
+                    batchDelete?: boolean;
+                    conditionalPut?: boolean;
+                    corsReadable?: boolean;
+                    expiringLinks?: boolean;
+                    list?: boolean;
+                    maxLinkTtl?: number;
+                    maxSinglePut?: number;
+                    multipart?:
+                      | false
+                      | {
+                          equalParts: boolean;
+                          maxPart: number;
+                          maxParts: number;
+                          minPart: number;
+                        };
+                    publicUrls?: boolean;
+                    responseOverrides?: boolean;
+                    serverSideCopy?: boolean;
+                    signedContentLength?: boolean;
+                    signedContentType?: boolean;
+                    storedHeaders?: boolean;
+                    uploadPartCopy?: boolean;
+                  };
+                  endpoint?: string;
+                  expireAfter?: number;
+                  immutable: boolean;
+                  jurisdiction?: "eu" | "fedramp";
+                  keyPrefix: string;
+                  linkTtl: number;
+                  maxSize?: number;
+                  multipartThreshold: number;
+                  partSize: number;
+                  pendingTtl: number;
+                  provider:
+                    | "s3"
+                    | "r2"
+                    | "b2"
+                    | "minio"
+                    | "maxio"
+                    | "spaces"
+                    | "wasabi"
+                    | "railway"
+                    | "gcs"
+                    | "custom"
+                    | "convex";
+                  publicBaseUrl?: string;
+                  quota?: {
+                    perOwner?: { bytes?: number; count?: number };
+                    perTenant?: { bytes?: number; count?: number };
+                  };
+                  region?: string;
+                  streamCopyMax: number;
+                  tombstoneRetention: number;
+                  uploadTtl: number;
+                }
+              >;
+            };
+            mode: "adopt" | "report";
+            owner?: string | { handle: string };
+            prefix: string;
+            store: string;
+            tenant?: string;
+          },
+          string,
+          Name
+        >;
+      };
       copy: {
         copy: FunctionReference<
           "mutation",
@@ -499,9 +586,99 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | "adopt"
               | "reconcile"
               | "deletePrefix";
-            progress: { bytes: number; failed: number; objects: number };
+            progress: {
+              bytes: number;
+              failed: number;
+              objects: number;
+              skipped?: number;
+            };
             status: "running" | "done" | "failed";
           },
+          Name
+        >;
+      };
+      prefix: {
+        deletePrefix: FunctionReference<
+          "mutation",
+          "internal",
+          {
+            config: {
+              credentialsHandle: string;
+              hash: string;
+              onDeletedHandle?: string;
+              onUploadedHandle?: string;
+              stores: Record<
+                string,
+                {
+                  accept?: Array<string>;
+                  accountId?: string;
+                  addressing?: "path" | "virtual";
+                  bucket?: string;
+                  cacheControl?: string;
+                  capabilities?: {
+                    appKeys?: boolean;
+                    batchDelete?: boolean;
+                    conditionalPut?: boolean;
+                    corsReadable?: boolean;
+                    expiringLinks?: boolean;
+                    list?: boolean;
+                    maxLinkTtl?: number;
+                    maxSinglePut?: number;
+                    multipart?:
+                      | false
+                      | {
+                          equalParts: boolean;
+                          maxPart: number;
+                          maxParts: number;
+                          minPart: number;
+                        };
+                    publicUrls?: boolean;
+                    responseOverrides?: boolean;
+                    serverSideCopy?: boolean;
+                    signedContentLength?: boolean;
+                    signedContentType?: boolean;
+                    storedHeaders?: boolean;
+                    uploadPartCopy?: boolean;
+                  };
+                  endpoint?: string;
+                  expireAfter?: number;
+                  immutable: boolean;
+                  jurisdiction?: "eu" | "fedramp";
+                  keyPrefix: string;
+                  linkTtl: number;
+                  maxSize?: number;
+                  multipartThreshold: number;
+                  partSize: number;
+                  pendingTtl: number;
+                  provider:
+                    | "s3"
+                    | "r2"
+                    | "b2"
+                    | "minio"
+                    | "maxio"
+                    | "spaces"
+                    | "wasabi"
+                    | "railway"
+                    | "gcs"
+                    | "custom"
+                    | "convex";
+                  publicBaseUrl?: string;
+                  quota?: {
+                    perOwner?: { bytes?: number; count?: number };
+                    perTenant?: { bytes?: number; count?: number };
+                  };
+                  region?: string;
+                  streamCopyMax: number;
+                  tombstoneRetention: number;
+                  uploadTtl: number;
+                }
+              >;
+            };
+            prefix: string;
+            store: string;
+            tenant?: string;
+          },
+          string,
           Name
         >;
       };

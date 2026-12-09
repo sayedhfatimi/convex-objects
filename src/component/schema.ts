@@ -158,8 +158,8 @@ export default defineSchema({
   }).index("by_scope", ["store", "scope", "tenant", "owner"]),
 
   /**
-   * Background jobs (copies, moves, URL transfers; later adoption and
-   * prefix deletes). `params` are the job's own arguments, by kind; a URL
+   * Background jobs (copies, moves, URL transfers, adoption and
+   * reconciliation, prefix deletes). `params` are the job's own arguments, by kind; a URL
    * and its headers (a write capability someone else signed) are dropped
    * from them once the job finishes. Never a credential.
    */
@@ -174,8 +174,15 @@ export default defineSchema({
     /** The config the job was started under: every step reads its stores from it. */
     configHash: v.string(),
     progress: vJobProgress,
-    /** The next page of a paged job's enumeration; absent once every page is read. */
+    /**
+     * The next page of a paged job's enumeration (adoption: of the
+     * provider's listing); absent once every page is read.
+     */
     cursor: v.optional(v.string()),
+    /** Adoption: the last register key its merge with the listing has passed. */
+    after: v.optional(v.string()),
+    /** A prefix delete has read its whole register range. */
+    scanned: v.optional(v.boolean()),
     error: v.optional(v.string()),
     createdAt: v.number(),
     finishedAt: v.optional(v.number()),

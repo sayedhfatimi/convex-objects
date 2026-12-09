@@ -104,7 +104,7 @@ describe("copyToUrl", () => {
       headers: { "content-type": "image/png", "content-length": "5" },
       body: "hello",
     });
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       kind: "copyToUrl",
       status: "done",
       progress: { objects: 1, bytes: 5, failed: 0 },
@@ -384,7 +384,7 @@ describe("restoreFromUrl", () => {
     });
     expect(r?.replacing).toBeUndefined();
     expect(await rows("usage")).toMatchObject([{ bytes: 6, count: 1 }]);
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       kind: "restore",
       status: "done",
       progress: { objects: 1, bytes: 6 },
@@ -606,7 +606,7 @@ describe("createFromUrl", () => {
     expect(await rows("usage")).toMatchObject([{ bytes: 5, count: 1 }]);
     await settle();
     expect(script.uploaded).toMatchObject([{ id, replaced: false }]);
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       status: "done",
       progress: { objects: 1, bytes: 5 },
     });

@@ -42,7 +42,7 @@ import { adapterContext, joinEvidence, RETRY, verifyPool } from "./verify.js";
 export const RETRY_LATER_MS = 3_600_000;
 
 /** The statuses `delete` (and expiry) moves to `deleting`. */
-const DELETABLE: ReadonlySet<Doc<"objects">["status"]> = new Set([
+export const DELETABLE: ReadonlySet<Doc<"objects">["status"]> = new Set([
   "pending",
   "ready",
   "replacing",
@@ -107,7 +107,7 @@ export const remove = mutation({
   },
 });
 
-const vWork = v.object({
+export const vWork = v.object({
   key: v.string(),
   uploadId: v.optional(v.string()),
   keep: v.optional(v.boolean()),
@@ -122,7 +122,7 @@ const vWork = v.object({
  * deleted after all when what is there shows the join (`joinEvidence`
  * against `startedAt`, the multipart's start).
  */
-type Work = {
+export type Work = {
   key: string;
   uploadId?: string;
   keep?: boolean;
@@ -139,7 +139,7 @@ type Work = {
  * (an app key reused after a failure); an open multipart there is still
  * aborted.
  */
-async function workOf(
+export async function workOf(
   ctx: Pick<QueryCtx, "db">,
   row: Doc<"objects">,
 ): Promise<Work[]> {
@@ -319,126 +319,135 @@ export const cleaned = internalMutation({
   args: { id: v.id("objects"), work: v.array(vWork) },
   returns: v.null(),
   handler: async (ctx, { id, work }) => {
-    const row = await ctx.db.get(id);
-    if (row === null) return null;
-    const now = Date.now();
-    const strays: Stray[] = [];
-    let freed = 0;
-    for (const s of row.strays ?? []) {
-      // A stray still waiting for its link wasn't in the work, whatever its key.
-      const done =
-        strayDue(s, now) &&
-        work.some((w) => w.key === s.key && w.uploadId === s.uploadId);
-      const taken =
-        !done &&
-        s.uploadId === undefined &&
-        strayDue(s, now) &&
-        (await keyHeld(ctx, row.store, s.key, id));
-      if (done || taken) freed += s.bytes ?? 0;
-      else strays.push(s);
+    await finishClean(ctx, id, work);
+    return null;
+  },
+});
+
+/** `cleaned`, in the caller's transaction (a prefix delete settles its batch's rows at once). */
+export async function finishClean(
+  ctx: MutationCtx,
+  id: Id<"objects">,
+  work: Work[],
+): Promise<void> {
+  const row = await ctx.db.get(id);
+  if (row === null) return;
+  const now = Date.now();
+  const strays: Stray[] = [];
+  let freed = 0;
+  for (const s of row.strays ?? []) {
+    // A stray still waiting for its link wasn't in the work, whatever its key.
+    const done =
+      strayDue(s, now) &&
+      work.some((w) => w.key === s.key && w.uploadId === s.uploadId);
+    const taken =
+      !done &&
+      s.uploadId === undefined &&
+      strayDue(s, now) &&
+      (await keyHeld(ctx, row.store, s.key, id));
+    if (done || taken) freed += s.bytes ?? 0;
+    else strays.push(s);
+  }
+  const patch: Partial<Doc<"objects">> = {
+    strays: strays.length > 0 ? strays : undefined,
+  };
+  const found = await configForRow(ctx, row);
+  // A cleaned stray's reservation goes back to the quota (a failed or
+  // deleted row's were released with the rest of what it held).
+  if (freed > 0 && found !== null) {
+    await adjust(ctx, found.store, row.tenant, row.owner, { bytes: -freed });
+  }
+  if (row.status !== "deleting" && row.status !== "failed") {
+    await ctx.db.patch(id, patch);
+    await syncStrayKeys(ctx, id);
+    // A tombstone kept only for its strays is purged once they are gone.
+    if (
+      row.status === "deleted" &&
+      strays.length === 0 &&
+      row.purgeAt !== undefined &&
+      row.purgeAt <= now
+    ) {
+      await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id });
     }
-    const patch: Partial<Doc<"objects">> = {
-      strays: strays.length > 0 ? strays : undefined,
-    };
-    const found = await configForRow(ctx, row);
-    // A cleaned stray's reservation goes back to the quota (a failed or
-    // deleted row's were released with the rest of what it held).
-    if (freed > 0 && found !== null) {
-      await adjust(ctx, found.store, row.tenant, row.owner, { bytes: -freed });
-    }
-    if (row.status !== "deleting" && row.status !== "failed") {
+    return;
+  }
+  // Work loaded before the row's current state (a stray cleanup that was
+  // queued before the row's delete) leaves this state's work owed.
+  const owed = (await workOf(ctx, { ...row, ...patch })).filter(
+    (w) => !work.some((d) => sameWork(d, w)),
+  );
+  if (owed.length > 0) {
+    await ctx.db.patch(id, patch);
+    await syncStrayKeys(ctx, id);
+    await enqueueClean(ctx, id);
+    return;
+  }
+  // A row a move left behind is no tombstone the app keeps: it goes as
+  // soon as its strays are cleaned.
+  const retention =
+    row.movedTo === undefined
+      ? (found?.store.config.tombstoneRetention ?? 0) * 1000
+      : 0;
+  const purgeAt = now + retention;
+  if (row.status === "failed") {
+    if (row.purgeAt !== undefined) {
       await ctx.db.patch(id, patch);
       await syncStrayKeys(ctx, id);
-      // A tombstone kept only for its strays is purged once they are gone.
-      if (
-        row.status === "deleted" &&
-        strays.length === 0 &&
-        row.purgeAt !== undefined &&
-        row.purgeAt <= now
-      ) {
+      // A failure kept only for its strays is purged once they are gone.
+      if (strays.length === 0 && row.purgeAt <= now) {
         await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id });
       }
-      return null;
-    }
-    // Work loaded before the row's current state (a stray cleanup that was
-    // queued before the row's delete) leaves this state's work owed.
-    const owed = (await workOf(ctx, { ...row, ...patch })).filter(
-      (w) => !work.some((d) => sameWork(d, w)),
-    );
-    if (owed.length > 0) {
-      await ctx.db.patch(id, patch);
-      await syncStrayKeys(ctx, id);
-      await enqueueClean(ctx, id);
-      return null;
-    }
-    // A row a move left behind is no tombstone the app keeps: it goes as
-    // soon as its strays are cleaned.
-    const retention =
-      row.movedTo === undefined
-        ? (found?.store.config.tombstoneRetention ?? 0) * 1000
-        : 0;
-    const purgeAt = now + retention;
-    if (row.status === "failed") {
-      if (row.purgeAt !== undefined) {
-        await ctx.db.patch(id, patch);
-        await syncStrayKeys(ctx, id);
-        // A failure kept only for its strays is purged once they are gone.
-        if (strays.length === 0 && row.purgeAt <= now) {
-          await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id });
-        }
-        return null;
-      }
-      const late = found === null ? [] : linkStrays(row, found.store, now);
-      let kept: Stray[] = strays;
-      for (const s of late) kept = addStray(kept, s);
-      await ctx.db.patch(id, {
-        uploadId: undefined,
-        purgeAt,
-        strays: kept.length > 0 ? kept : undefined,
-      });
-      await syncStrayKeys(ctx, id);
-      await ctx.scheduler.runAt(purgeAt, internal.housekeeping.due, { id });
-      await scheduleStrays(ctx, id, late, now);
-      return null;
+      return;
     }
     const late = found === null ? [] : linkStrays(row, found.store, now);
-    // The tombstone's whole holding is released below, reservations included.
-    let kept = unreserved(strays);
+    let kept: Stray[] = strays;
     for (const s of late) kept = addStray(kept, s);
     await ctx.db.patch(id, {
-      status: "deleted",
-      deletedAt: now,
-      purgeAt,
-      failure: undefined,
       uploadId: undefined,
-      replacing: undefined,
-      pendingExpiresAt: undefined,
+      purgeAt,
       strays: kept.length > 0 ? kept : undefined,
     });
     await syncStrayKeys(ctx, id);
     await ctx.scheduler.runAt(purgeAt, internal.housekeeping.due, { id });
     await scheduleStrays(ctx, id, late, now);
-    if (found === null) return null;
-    await adjust(ctx, found.store, row.tenant, row.owner, {
-      bytes: -heldBytes({ ...row, strays }),
-      count: -1,
+    return;
+  }
+  const late = found === null ? [] : linkStrays(row, found.store, now);
+  // The tombstone's whole holding is released below, reservations included.
+  let kept = unreserved(strays);
+  for (const s of late) kept = addStray(kept, s);
+  await ctx.db.patch(id, {
+    status: "deleted",
+    deletedAt: now,
+    purgeAt,
+    failure: undefined,
+    uploadId: undefined,
+    replacing: undefined,
+    pendingExpiresAt: undefined,
+    strays: kept.length > 0 ? kept : undefined,
+  });
+  await syncStrayKeys(ctx, id);
+  await ctx.scheduler.runAt(purgeAt, internal.housekeeping.due, { id });
+  await scheduleStrays(ctx, id, late, now);
+  if (found === null) return;
+  await adjust(ctx, found.store, row.tenant, row.owner, {
+    bytes: -heldBytes({ ...row, strays }),
+    count: -1,
+  });
+  if (
+    row.readyAt !== undefined &&
+    row.key !== undefined &&
+    row.movedTo === undefined
+  ) {
+    await enqueueDeleted(ctx, found.config, {
+      id: id as unknown as ObjectId,
+      store: row.store,
+      key: row.key,
+      owner: row.owner,
+      ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
     });
-    if (
-      row.readyAt !== undefined &&
-      row.key !== undefined &&
-      row.movedTo === undefined
-    ) {
-      await enqueueDeleted(ctx, found.config, {
-        id: id as unknown as ObjectId,
-        store: row.store,
-        key: row.key,
-        owner: row.owner,
-        ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
-      });
-    }
-    return null;
-  },
-});
+  }
+}
 
 /**
  * The pool's verdict on a row's provider work. When its retries ran out

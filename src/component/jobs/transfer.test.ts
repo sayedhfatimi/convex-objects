@@ -104,7 +104,7 @@ describe("streamCopy", () => {
       origin: "copy",
     });
     expect(await row(id)).toMatchObject({ status: "ready", store: "files" });
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       kind: "copy",
       status: "done",
       progress: { objects: 1, bytes: 5, failed: 0 },
@@ -165,7 +165,7 @@ describe("streamCopy", () => {
       size: 2 * GiB,
     });
     expect(copyRow?.uploadId).toBeUndefined();
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       status: "done",
       progress: { objects: 1, bytes: 2 * GiB, failed: 0 },
     });
@@ -215,7 +215,7 @@ describe("streamCopy", () => {
     }
     await settle(100);
     expect(sent).toEqual([1, 2, 3]);
-    const mid = await t.run((ctx) => objects.jobStatus(ctx, jobId));
+    const mid = await t.run((ctx) => objects.job(ctx, jobId));
     expect(mid).toMatchObject({
       status: "running",
       progress: { objects: 0, bytes: 10 * MiB, failed: 0 },
@@ -234,7 +234,7 @@ describe("streamCopy", () => {
     expect(joined[0]?.every((p) => p.etag !== "")).toBe(true);
     const copyRow = (await rows("objects")).find((r) => r._id !== id);
     expect(copyRow).toMatchObject({ status: "ready", size: 20 * MiB });
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       status: "done",
       progress: { objects: 1, bytes: 20 * MiB, failed: 0 },
     });
@@ -294,7 +294,7 @@ describe("streamCopy", () => {
       objects.copy(ctx, { from: id, to: { store: "other" } }),
     );
     await settle();
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       status: "failed",
       error: expect.stringMatching(/source changed during the copy/),
       progress: { objects: 0, failed: 1 },
@@ -327,7 +327,7 @@ describe("streamCopy", () => {
       await db.insert("objects", { ...doc, status: "ready", size: 1 });
     });
     await settle();
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       status: "failed",
       progress: { objects: 0, failed: 1 },
     });

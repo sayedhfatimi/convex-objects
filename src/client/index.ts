@@ -272,6 +272,38 @@ export type CopyInput = {
  */
 export type UrlTarget = { url: string; allowPrivateNetwork?: boolean };
 
+/**
+ * What `adopt` takes: the objects already under `prefix` in `store` (under
+ * its `keyPrefix`), whom they belong to, and their tenant.
+ */
+export type AdoptInput = {
+  store: string;
+  prefix: string;
+  /**
+   * A fixed owner, or the app's internal query mapping a batch of keys (at
+   * most 250) to their owners, `null` to skip a key. Decided by the app's
+   * own rules, never from client arguments.
+   */
+  owner:
+    | string
+    | FunctionReference<
+        "query",
+        "internal",
+        { store: string; keys: string[] },
+        (string | null)[]
+      >;
+  /** The adopted objects' tenant, and whose rows the job reports missing. */
+  tenant?: string;
+};
+
+/** What `deletePrefix` takes: every registered object under `prefix` whose tenant is `tenant`. */
+export type DeletePrefixInput = {
+  store: string;
+  prefix: string;
+  /** None: only tenantless objects, as key lookups. */
+  tenant?: string;
+};
+
 export type CreateFromUrlInput = {
   store: string;
   /** From the app's own authorisation, never from client arguments. */
@@ -865,7 +897,7 @@ export class Objects {
 
   /**
    * Starts copying objects to a store as a job, and returns its id (watch it
-   * with `jobStatus`). Each copy is a new object (`origin: "copy"`) with the
+   * with `job`). Each copy is a new object (`origin: "copy"`) with the
    * source's type and metadata, checked against the destination's limits
    * and quota, `ready` (and `onUploaded`) once its bytes are verified. The
    * same provider and access key copies server-side; across providers the
@@ -950,8 +982,77 @@ export class Objects {
     return { jobId, id: id as ObjectId };
   }
 
-  /** A job's status and progress (objects and bytes done, items failed); `null` for an unknown id. */
-  async jobStatus(ctx: RunQueryCtx, jobId: string): Promise<JobStatus | null> {
+  /**
+   * Registers the objects already in a store under a prefix, as a job;
+   * returns its id (watch it with `job`). The provider is listed a page
+   * (1000 keys) at a time and merged with the register: each key not yet
+   * registered becomes a `ready` object (`origin: "adopted"`, its key as
+   * is, the listing's size and etag, `readyAt` its last-modified time,
+   * counted in the store's quota), owned by `owner` (a query is asked once
+   * per 250 keys). Keys the register can't take (a folder placeholder such
+   * as `dir/`, an empty segment), keys the owner query maps to `null` and
+   * keys a delete still holds are skipped and counted
+   * (`progress.skipped`). Registered objects of `tenant` whose bytes the
+   * provider no longer has become `missing` items (`jobItems`). Needs
+   * `list`; a second run registers nothing new.
+   */
+  async adopt(ctx: RunMutationCtx, input: AdoptInput): Promise<string> {
+    const { owner, ...rest } = input;
+    return await asMutation(ctx).runMutation(this.component.jobs.adopt.adopt, {
+      config: await this.config(),
+      ...rest,
+      owner:
+        typeof owner === "string"
+          ? owner
+          : {
+              handle: (await createFunctionHandle(owner as never)) as string,
+            },
+      mode: "adopt",
+    });
+  }
+
+  /**
+   * `adopt` without writing a row: reports the drift between a prefix and
+   * the register, as a job. Registered objects of `tenant` the provider no
+   * longer has become `missing` items; keys adoption would register are
+   * counted (`progress.objects`), and keys it would skip too
+   * (`progress.skipped`). Needs `list`.
+   */
+  async reconcile(
+    ctx: RunMutationCtx,
+    input: Omit<AdoptInput, "owner">,
+  ): Promise<string> {
+    return await asMutation(ctx).runMutation(this.component.jobs.adopt.adopt, {
+      config: await this.config(),
+      ...input,
+      mode: "report",
+    });
+  }
+
+  /**
+   * Deletes every registered object under a prefix whose tenant is
+   * `tenant`, as a job over the register (never the provider's listing);
+   * returns its id. Each is deleted as `delete` deletes it (`deleting`,
+   * retried until the provider delete succeeds, then a tombstone, quota
+   * released, `onDeleted` queued); keys go to the provider in batches of
+   * 1000, or one by one on a store without `batchDelete`. Bytes nobody
+   * registered stay: `reconcile` finds them.
+   */
+  async deletePrefix(
+    ctx: RunMutationCtx,
+    input: DeletePrefixInput,
+  ): Promise<string> {
+    return await asMutation(ctx).runMutation(
+      this.component.jobs.prefix.deletePrefix,
+      { config: await this.config(), ...input },
+    );
+  }
+
+  /**
+   * A job's status and progress (objects and bytes done, items failed, keys
+   * skipped); `null` for an unknown id.
+   */
+  async job(ctx: RunQueryCtx, jobId: string): Promise<JobStatus | null> {
     return (await asQuery(ctx).runQuery(this.component.jobs.jobs.status, {
       jobId,
     })) as JobStatus | null;

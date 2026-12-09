@@ -20,11 +20,17 @@ export const script: {
   uploaded: Record<string, unknown>[];
   /** Every event the test app's `onDeleted` hook received, in order. */
   deleted: Record<string, unknown>[];
+  /** Every batch the test app's owner query was asked for, in order. */
+  ownerCalls: { store: string; keys: string[] }[];
+  /** What the owner query answers for a batch of keys. */
+  owners: (keys: string[]) => (string | null)[];
 } = {
   calls: [],
   respond: () => TEST_CREDENTIALS,
   uploaded: [],
   deleted: [],
+  ownerCalls: [],
+  owners: (keys) => keys.map(() => "system"),
 };
 
 export function resetScript() {
@@ -32,4 +38,6 @@ export function resetScript() {
   script.respond = () => TEST_CREDENTIALS;
   script.uploaded = [];
   script.deleted = [];
+  script.ownerCalls = [];
+  script.owners = (keys) => keys.map(() => "system");
 }
