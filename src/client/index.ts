@@ -170,6 +170,28 @@ export type CompleteUploadInput =
     }
   | { ids: ObjectId[] };
 
+export type DownloadOptions = {
+  /**
+   * How long the link must stay valid; default the store's `linkTtl`, capped
+   * at the provider's `maxLinkTtl` (7 days on SigV4). A Convex store's links
+   * don't expire, so a `ttl` there throws `CAPABILITY expiringLinks`.
+   */
+  ttl?: Duration;
+  /** The download's file name; needs `responseOverrides`. */
+  filename?: string;
+  /** `attachment` (the default with a filename) or `inline`; needs `responseOverrides`. */
+  disposition?: "inline" | "attachment";
+  /**
+   * The caller's coarse clock (ms since the epoch), which picks the
+   * five-minute bucket the link is signed for. Pass `useTimeBucket()` from
+   * `@sayedhfatimi/convex-objects/react` through your query's arguments: a
+   * subscribed query is not re-run as time passes, so without `at` a link
+   * is valid for `ttl` from when the query last ran, not from when the page
+   * reads it.
+   */
+  at?: number;
+};
+
 export type ListArgs = {
   owner: string;
   tenant?: string;
@@ -212,6 +234,18 @@ function parseLimits(l: LimitsInput): Limits {
     ...(l.bytes === undefined ? {} : { bytes: parseSize(l.bytes) }),
     ...(l.count === undefined ? {} : { count: l.count }),
   };
+}
+
+/**
+ * `DownloadOptions` as the component takes them: `ttl` in seconds. A number
+ * passes through unchanged, for the component to check.
+ */
+function downloadArgs(o: DownloadOptions) {
+  const { ttl, ...rest } = o;
+  return defined({
+    ...rest,
+    ttl: typeof ttl === "string" ? parseDuration(ttl) : ttl,
+  });
 }
 
 /** Drops `undefined` fields: stored documents and hashes leave them out. */
@@ -512,6 +546,83 @@ export class Objects {
       ctx,
       tenant === undefined ? { store, key } : { store, key, tenant },
     );
+  }
+
+  /**
+   * A signed GET for a `ready` object (a `replacing` one serves its old
+   * version), by id or `{ store, key, tenant? }`; `null` for an unregistered
+   * ref, a row that isn't ready, or a row in a store this instance doesn't
+   * declare. Decide first whether the caller may read it. Works in queries
+   * (links stay reactive), mutations and actions.
+   *
+   * In a query the link is signed for a five-minute bucket, so every call in
+   * one bucket returns the identical URL and it is valid for at least `ttl`
+   * from any moment in that bucket. A subscription is not re-run as time
+   * passes: pass `useTimeBucket()` (from `./react`) as `at` through the
+   * query's arguments, or the link is valid for `ttl` from when the query
+   * last ran. `filename` and `disposition` need `responseOverrides`;
+   * elsewhere they throw `CAPABILITY`, unless they match the object's own
+   * `Content-Disposition` set at upload, which is then served as is.
+   */
+  async downloadUrl(
+    ctx: RunQueryCtx,
+    ref: ObjectRef,
+    opts: DownloadOptions = {},
+  ): Promise<string | null> {
+    return await asQuery(ctx).runQuery(this.component.downloads.url, {
+      config: await this.config(),
+      ref,
+      ...downloadArgs(opts),
+    });
+  }
+
+  /**
+   * As `downloadUrl` for many refs (Plutarc's 365 days), in order, with
+   * `null` in place for each that gets no link. One query takes at most 500;
+   * from an action a longer list is split into queries of 500, all signed
+   * for the same bucket.
+   */
+  async downloadUrls(
+    ctx: RunQueryCtx,
+    refs: ObjectRef[],
+    opts: DownloadOptions = {},
+  ): Promise<(string | null)[]> {
+    const config = await this.config();
+    const args = downloadArgs(opts);
+    if (!("runAction" in ctx) || refs.length <= MAX_BATCH) {
+      return await asQuery(ctx).runQuery(this.component.downloads.urls, {
+        config,
+        refs,
+        ...args,
+      });
+    }
+    // Each query reads its own clock: one `at` keeps the chunks in one bucket.
+    const at = args.at ?? Date.now();
+    const links: (string | null)[] = [];
+    for (let i = 0; i < refs.length; i += MAX_BATCH) {
+      links.push(
+        ...(await asQuery(ctx).runQuery(this.component.downloads.urls, {
+          config,
+          refs: refs.slice(i, i + MAX_BATCH),
+          ...args,
+          at,
+        })),
+      );
+    }
+    return links;
+  }
+
+  /**
+   * The stable, unsigned URL of a `ready` object on a store with
+   * `publicBaseUrl` (a CDN in front of the bucket): the base plus the
+   * encoded key. `null` as for `downloadUrl`; a store without
+   * `publicBaseUrl` throws `CAPABILITY publicUrls`.
+   */
+  async publicUrl(ctx: RunQueryCtx, ref: ObjectRef): Promise<string | null> {
+    return await asQuery(ctx).runQuery(this.component.downloads.publicUrl, {
+      config: await this.config(),
+      ref,
+    });
   }
 
   /** An owner's objects (every status), oldest first; optionally in one store. */
