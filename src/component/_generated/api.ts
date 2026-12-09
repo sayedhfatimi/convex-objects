@@ -10,6 +10,7 @@
 
 import type * as config from "../config.js";
 import type * as credentials from "../credentials.js";
+import type * as downloads from "../downloads.js";
 import type * as hooks from "../hooks.js";
 import type * as housekeeping from "../housekeeping.js";
 import type * as queries from "../queries.js";
@@ -28,6 +29,7 @@ import { anyApi, componentsGeneric } from "convex/server";
 const fullApi: ApiFromModules<{
   config: typeof config;
   credentials: typeof credentials;
+  downloads: typeof downloads;
   hooks: typeof hooks;
   housekeeping: typeof housekeeping;
   queries: typeof queries;

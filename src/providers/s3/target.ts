@@ -49,7 +49,8 @@ export function resolveTarget(
   };
 }
 
-const encodeKey = (key: string) =>
+/** A key as a URL path: each segment encoded, `/` kept. */
+export const encodeKey = (key: string) =>
   key.split("/").map(encodeURIComponent).join("/");
 
 /** The URL of a key (each segment encoded, `/` kept), with an optional query. */
