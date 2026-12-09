@@ -78,6 +78,25 @@ describe("fake adapter", () => {
       data: { code: "CAPABILITY", capability: "responseOverrides" },
     });
   });
+  test("stored headers without the capability throw CAPABILITY", async () => {
+    const a = createFakeAdapter({ capabilities: { storedHeaders: false } });
+    const refused = {
+      data: { code: "CAPABILITY", capability: "storedHeaders" },
+    };
+    const o = { ttl: 1, signedAt: 1 };
+    await expect(
+      a.presignPut(ctx, "k", { ...o, contentDisposition: "attachment" }),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      a.put(ctx, "k", "v", { contentLength: 1, cacheControl: "no-store" }),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      a.createMultipart(ctx, "k", { cacheControl: "no-store" }),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      a.presignPut(ctx, "k", { ...o, contentType: "text/plain" }),
+    ).resolves.toMatchObject({ headers: { "content-type": "text/plain" } });
+  });
   test("replays scripted failures, then recovers", async () => {
     const a = createFakeAdapter();
     const err = new ObjectsError("PROVIDER", "boom");
