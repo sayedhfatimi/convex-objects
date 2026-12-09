@@ -104,7 +104,8 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
     // Probed (s3.integration.test.ts): a body of another length than the
     // signed one is refused 403, a second conditional PUT 412.
     capabilities: FULL_CAPABILITIES,
-    verified: false,
+    // The integration suites and the backend probes pass in CI.
+    verified: true,
   },
   maxio: {
     regionDefault: "us-east-1",
@@ -119,7 +120,8 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
       signedContentLength: false,
       conditionalPut: false,
     },
-    verified: false,
+    // The integration suites pass in CI.
+    verified: true,
   },
   spaces: {
     endpoint: (s) => `https://${s.region}.digitaloceanspaces.com`,

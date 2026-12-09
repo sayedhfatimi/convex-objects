@@ -2,7 +2,7 @@
 
 This page lists what has been checked against real providers and a real Convex backend, what has not yet, and how the live probes that settle it are run.
 
-Every preset is **experimental** until its live probe passes; [Capabilities](providers/README.md) marks each one, and only a preset whose every probe passed is marked supported.
+Every preset is **experimental** until its live probe passes; [Capabilities](providers/README.md) marks each one, and only a preset whose every probe passed is marked supported. MinIO and MaxIO are supported: their suites below run in CI on every PR (MaxIO's browser uploads aside, see below).
 
 ## Checked so far
 
