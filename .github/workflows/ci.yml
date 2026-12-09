@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# `shell: bash` runs each step with `-eo pipefail`: a failing script fails
+# its step even when piped.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -26,9 +32,58 @@ jobs:
       - name: Build
         run: bun run build
 
-  # Stub: Task 15 fills this with MinIO and MaxIO service containers and runs
-  # `bun run test:integration`.
+  # The provider suite and the component end to end (convex-test with the
+  # real S3 adapter) against MinIO and MaxIO. scripts/s3-up.sh starts both
+  # with `docker run -d` (GitHub `services:` can't pass MinIO its command),
+  # pinned by digest, creates the buckets and prints S3_TEST_TARGETS, with
+  # its throwaway test credentials.
   integration:
     runs-on: ubuntu-latest
     steps:
-      - run: echo "integration tests arrive with the provider suite"
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Start MinIO and MaxIO
+        run: scripts/s3-up.sh | grep '^S3_TEST_TARGETS=' >> "$GITHUB_ENV"
+      - name: Integration tests
+        run: bun run test:integration
+
+  # The self-hosted runtime check: a real self-hosted Convex backend on the
+  # docker network MinIO joins, the example app deployed to it, and
+  # example/scripts/backend-probes.ts run against it.
+  backend:
+    runs-on: ubuntu-latest
+    env:
+      CO_NETWORK: co-net
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Start MinIO and MaxIO
+        run: scripts/s3-up.sh | grep '^S3_TEST_TARGETS=' >> "$GITHUB_ENV"
+      - name: Start the Convex backend
+        run: |
+          scripts/convex-up.sh > "$RUNNER_TEMP/convex.env"
+          while IFS='=' read -r name value; do
+            if [ "$name" = CONVEX_SELF_HOSTED_ADMIN_KEY ]; then
+              echo "::add-mask::$value"
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done < "$RUNNER_TEMP/convex.env"
+          rm "$RUNNER_TEMP/convex.env"
+      - name: Deploy the example app
+        run: |
+          scripts/probes-up.sh | grep -v '^EXAMPLE_AUTH_KEY=' |
+            while IFS='=' read -r name value; do
+              bunx --bun convex env set "$name" "$value" < /dev/null
+            done
+          bunx --bun convex deploy -y
+      - name: Backend probes
+        run: bun example/scripts/backend-probes.ts
+      - name: Backend logs
+        if: failure()
+        run: docker logs --tail 200 co-convex
