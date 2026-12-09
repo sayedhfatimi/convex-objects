@@ -2,7 +2,7 @@
 
 This page lists what has been checked against real providers and a real Convex backend, what has not yet, and how the live probes that settle it are run.
 
-Every preset is **experimental** until its live probe passes; [Capabilities](providers/README.md) marks each one, and only a preset whose every probe passed is marked supported. MinIO and MaxIO are supported: their suites below run in CI on every PR (MaxIO's browser uploads aside, see below).
+Every preset is **experimental** until everything it claims has been checked on the real provider, browser uploads included; [Capabilities](providers/README.md) marks each one, and only a preset whose every check passed is marked supported. MinIO is supported: its suites below run in CI on every PR, and browser uploads to it were checked on the example app. MaxIO is experimental: its server-side operations pass the same CI suites, but browser uploads to it fail its CORS preflight (403, see below).
 
 ## Checked so far
 
@@ -18,9 +18,9 @@ On a self-hosted Convex backend, on every PR ([`example/scripts/backend-probes.t
 
 - an upload link signed in a mutation and a download link signed in a query, used with `fetch`; a Convex storage upload through the component, read whole and by range (206);
 - 200 MiB streamed through an action into MinIO, then moved into Convex storage keeping its id; moves Convex → Convex, Convex → MinIO and MinIO → Convex keeping their ids;
-- `redirect: "manual"` in the runtime hands back the real 302 and its `Location`, so a guarded GET follows it by hand and a guarded upload refuses it;
-- the orphan sweep's indexed range over `_storage` runs in a component mutation and schedules its next run at the horizon;
-- a full `createBatch` (500 links), an adoption batch (250 keys) and `downloadUrls` (500 links), each within the 1 s limit on a function's own time;
+- `redirect: "manual"` in the runtime (an app action, the runtime component actions run in) hands back the real 302 and its `Location`, so a guarded GET follows it by hand and a guarded upload refuses it;
+- the orphan sweep's indexed range over `_storage` runs in a component mutation and schedules its next run no later than the horizon of a file it has not checked (CI doesn't wait the hour out to see the delete);
+- a full `createBatch` (500 links), an adoption batch (250 keys) and `downloadUrls` (500 links), each within half the 1 s limit on a function's own time (CI fails at 500 ms);
 - the register's `by_store_key` index orders keys by their UTF-8 bytes (fullwidth and emoji keys included), as adoption's merge with the provider's listing needs;
 - `convex export --include-file-storage` holds the component's tables and its files.
 
@@ -39,7 +39,7 @@ On the example app with a local deployment: single and multipart browser uploads
 - **DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage** and `custom` stores: not probed, and not planned before 0.1.0.
 - **Convex's cloud**: transactional signing has run on a self-hosted backend only.
 - **Convex storage's upload size limit**: `maxSinglePut` is a 2 GiB placeholder.
-- **MaxIO CORS**: MaxIO answered the example page's CORS preflight with 403, so browser uploads to it are unverified.
+- **MaxIO CORS**: MaxIO answered the example page's CORS preflight with 403, so browser uploads to it are unverified, and MaxIO stays experimental.
 
 ## Running the live probes
 

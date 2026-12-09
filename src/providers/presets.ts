@@ -104,7 +104,9 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
     // Probed (s3.integration.test.ts): a body of another length than the
     // signed one is refused 403, a second conditional PUT 412.
     capabilities: FULL_CAPABILITIES,
-    // The integration suites and the backend probes pass in CI.
+    // The provider suite and the component end to end pass against MinIO
+    // in CI on every PR (the `integration` job), and the `backend` job's
+    // probes use it; browser uploads were checked on the example app.
     verified: true,
   },
   maxio: {
@@ -120,8 +122,10 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
       signedContentLength: false,
       conditionalPut: false,
     },
-    // The integration suites pass in CI.
-    verified: true,
+    // Experimental: server-side operations pass the same CI suites as
+    // MinIO, but MaxIO answers a browser upload's CORS preflight with 403,
+    // so browser uploads are unverified.
+    verified: false,
   },
   spaces: {
     endpoint: (s) => `https://${s.region}.digitaloceanspaces.com`,
