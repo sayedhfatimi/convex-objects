@@ -91,10 +91,15 @@ export interface ObjectAdapter {
     o: SignOptions,
   ): Promise<string>;
   head(ctx: AdapterContext, key: string): Promise<ObjectMeta | null>;
+  /**
+   * The object's bytes (a range of them). With `ifMatch` (an S3 etag) the
+   * provider refuses with 412 once the object is another version, so a
+   * transfer read in parts never stitches two versions together.
+   */
   get(
     ctx: AdapterContext,
     key: string,
-    o?: { range?: [number, number] },
+    o?: { range?: [number, number]; ifMatch?: string },
   ): Promise<Response>;
   /**
    * Writes a body. On S3 the etag is the object's ETag; on Convex storage a
@@ -124,7 +129,14 @@ export interface ObjectAdapter {
     ctx: AdapterContext,
     fromKey: string,
     toKey: string,
-    o?: { contentType?: string; cacheControl?: string; fromTarget?: S3Target },
+    o?: {
+      contentType?: string;
+      cacheControl?: string;
+      contentDisposition?: string;
+      fromTarget?: S3Target;
+      /** `x-amz-copy-source-if-match`: 412 once the source is another version. */
+      ifMatch?: string;
+    },
   ): Promise<{ etag: string }>;
   createMultipart(
     ctx: AdapterContext,
@@ -147,7 +159,7 @@ export interface ObjectAdapter {
     partNumber: number,
     fromKey: string,
     range: [number, number],
-    o?: { fromTarget?: S3Target },
+    o?: { fromTarget?: S3Target; ifMatch?: string },
   ): Promise<string>;
   completeMultipart(
     ctx: AdapterContext,

@@ -142,13 +142,14 @@ export async function head(
 export async function get(
   ctx: AdapterContext,
   key: string,
-  o?: { range?: [number, number] },
+  o?: { range?: [number, number]; ifMatch?: string },
 ): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (o?.range) headers.range = `bytes=${o.range[0]}-${o.range[1]}`;
+  if (o?.ifMatch !== undefined) headers["if-match"] = o.ifMatch;
   const res = await send(ctx, objectUrl(targetOf(ctx), key), {
     method: "GET",
-    ...(o?.range
-      ? { headers: { range: `bytes=${o.range[0]}-${o.range[1]}` } }
-      : {}),
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
   });
   await assertOk(ctx, res);
   return res;
@@ -287,7 +288,13 @@ export async function copy(
   ctx: AdapterContext,
   fromKey: string,
   toKey: string,
-  o?: { contentType?: string; cacheControl?: string; fromTarget?: S3Target },
+  o?: {
+    contentType?: string;
+    cacheControl?: string;
+    contentDisposition?: string;
+    fromTarget?: S3Target;
+    ifMatch?: string;
+  },
 ): Promise<{ etag: string }> {
   const t = targetOf(ctx);
   if (o?.fromTarget && o.fromTarget.endpoint !== t.endpoint) {
@@ -295,14 +302,20 @@ export async function copy(
       `copy: a server-side copy needs the source on the same endpoint (${o.fromTarget.endpoint} is not ${t.endpoint})`,
     );
   }
-  if (o?.cacheControl !== undefined && o.contentType === undefined) {
+  if (
+    (o?.cacheControl !== undefined || o?.contentDisposition !== undefined) &&
+    o.contentType === undefined
+  ) {
     throw new Error(
-      "copy: cacheControl needs contentType too (a metadata REPLACE resets the type)",
+      "copy: cacheControl and contentDisposition need contentType too (a metadata REPLACE resets the type)",
     );
   }
   const headers: Record<string, string> = {
     "x-amz-copy-source": copySource(o?.fromTarget?.bucket ?? t.bucket, fromKey),
   };
+  if (o?.ifMatch !== undefined) {
+    headers["x-amz-copy-source-if-match"] = o.ifMatch;
+  }
   if (o?.contentType !== undefined) {
     headers["x-amz-metadata-directive"] = "REPLACE";
     Object.assign(
@@ -312,6 +325,9 @@ export async function copy(
         ...(o.cacheControl === undefined
           ? {}
           : { cacheControl: o.cacheControl }),
+        ...(o.contentDisposition === undefined
+          ? {}
+          : { contentDisposition: o.contentDisposition }),
       }),
     );
   }

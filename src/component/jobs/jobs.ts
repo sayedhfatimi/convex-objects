@@ -28,10 +28,13 @@ import { RETRY } from "../verify.js";
 /**
  * Jobs: background work over many objects or long transfers (copies,
  * moves, URL transfers), as rows in `jobs` and one `jobItems` row per
- * object. Each item's work runs as pool steps on the `transfer` pool, with
- * retries; every state change is a mutation, so progress is readable
- * mid-run (`status`). A paged job enumerates its objects a page at a time,
- * reading the next page only once the last one's items have settled.
+ * object. A copy or move item's work runs as pool steps on the `transfer`
+ * pool, with retries; a URL transfer runs inline in the caller's action
+ * (`urls.ts`), its job row a record of it. Every state change is a
+ * mutation, so progress is readable mid-run (`status`). A paged job
+ * enumerates its objects a page at a time, reading the next page only once
+ * the last one's items have settled. No job row ever holds a URL, a header
+ * or a credential.
  */
 
 /** Transfers: long streams and multipart parts, kept apart from verifications and hooks. */
@@ -68,6 +71,11 @@ export async function insertItem(
     objectId?: Id<"objects">;
     destId?: Id<"objects">;
     destKey?: string;
+    /** An inline URL transfer's item starts `running`. */
+    status?: "running";
+    size?: number;
+    srcStore?: string;
+    srcEtag?: string;
   },
 ): Promise<Id<"jobItems">> {
   return await ctx.db.insert("jobItems", {
@@ -194,8 +202,7 @@ export async function advance(
 
 /**
  * Finishes a job: `failed` when it had items and none was done (with the
- * first one's reason), else `done`. A URL and its headers are dropped from
- * its parameters: they may be a write capability someone else signed.
+ * first one's reason), else `done`.
  */
 async function finishJob(ctx: MutationCtx, job: Doc<"jobs">): Promise<void> {
   const done = await ctx.db
@@ -219,15 +226,9 @@ async function finishJob(ctx: MutationCtx, job: Doc<"jobs">): Promise<void> {
       }
     }
   }
-  const {
-    url: _url,
-    headers: _headers,
-    ...params
-  } = job.params as Record<string, unknown>;
   await ctx.db.patch(job._id, {
     status: error === undefined ? "done" : "failed",
     finishedAt: Date.now(),
-    params,
     ...(error === undefined ? {} : { error }),
   });
 }

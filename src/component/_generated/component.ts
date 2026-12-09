@@ -507,9 +507,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       };
       urls: {
         copyToUrl: FunctionReference<
-          "mutation",
+          "action",
           "internal",
           {
+            allowPrivateNetwork?: boolean;
             config: {
               credentialsHandle: string;
               hash: string;
@@ -590,9 +591,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           Name
         >;
         createFromUrl: FunctionReference<
-          "mutation",
+          "action",
           "internal",
           {
+            allowPrivateNetwork?: boolean;
             config: {
               credentialsHandle: string;
               hash: string;
@@ -676,9 +678,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           Name
         >;
         restoreFromUrl: FunctionReference<
-          "mutation",
+          "action",
           "internal",
           {
+            allowPrivateNetwork?: boolean;
             config: {
               credentialsHandle: string;
               hash: string;

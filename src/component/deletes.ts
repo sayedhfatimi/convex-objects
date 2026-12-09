@@ -371,7 +371,12 @@ export const cleaned = internalMutation({
       await enqueueClean(ctx, id);
       return null;
     }
-    const retention = (found?.store.config.tombstoneRetention ?? 0) * 1000;
+    // A row a move left behind is no tombstone the app keeps: it goes as
+    // soon as its strays are cleaned.
+    const retention =
+      row.movedTo === undefined
+        ? (found?.store.config.tombstoneRetention ?? 0) * 1000
+        : 0;
     const purgeAt = now + retention;
     if (row.status === "failed") {
       if (row.purgeAt !== undefined) {
@@ -418,7 +423,11 @@ export const cleaned = internalMutation({
       bytes: -heldBytes({ ...row, strays }),
       count: -1,
     });
-    if (row.readyAt !== undefined && row.key !== undefined) {
+    if (
+      row.readyAt !== undefined &&
+      row.key !== undefined &&
+      row.movedTo === undefined
+    ) {
       await enqueueDeleted(ctx, found.config, {
         id: id as unknown as ObjectId,
         store: row.store,

@@ -10,9 +10,11 @@ import {
   type MutationCtx,
   mutation,
 } from "../_generated/server.js";
-import { recordConfig, storeOf } from "../config.js";
+import { type NamedStore, recordConfig, storeOf } from "../config.js";
 import { resolveRef } from "../queries.js";
+import { checkSize, checkType } from "../uploadChecks.js";
 import { advance, createJob, enqueueStep, insertItem } from "./jobs.js";
+import { MAX_SERVER_COPY } from "./transfer.js";
 
 /**
  * Copy and move as jobs (spec "Cross-store copy and move"): starting one,
@@ -57,6 +59,58 @@ export async function readyRow(
     );
   }
   return row as Doc<"objects"> & { key: string };
+}
+
+/**
+ * Whether a same-store prefix copy's destination keys can fall in the
+ * source range (`prefix`), where a later page would read them again. With
+ * `to.keyPrefix` the destination keys are exactly those under it, so the
+ * two ranges meet when one prefix starts the other. Component keys are the
+ * store's `keyPrefix` plus an id (Convex ids, and storage ids, are
+ * `[0-9a-z]`), which meet the range only if the rest of `prefix` could
+ * start an id.
+ */
+export function rereads(
+  prefix: string,
+  to: { keyPrefix?: string },
+  dest: NamedStore,
+): boolean {
+  if (to.keyPrefix !== undefined) {
+    return to.keyPrefix.startsWith(prefix) || prefix.startsWith(to.keyPrefix);
+  }
+  const base = dest.config.keyPrefix;
+  if (base.startsWith(prefix)) return true;
+  return (
+    prefix.startsWith(base) && /^[0-9a-z]*$/.test(prefix.slice(base.length))
+  );
+}
+
+/**
+ * Throws at the call when `dest` can't take `row` (one object, its size
+ * known): its limits, accepted types and stored headers, as `begin` checks
+ * again, and a size past what one write can carry into a store without
+ * multipart (a server-side copy aside, which may yet apply).
+ */
+function checkFits(dest: NamedStore, row: Doc<"objects">): void {
+  checkSize(dest, row.size);
+  checkType(dest, row.contentType ?? "application/octet-stream");
+  if (row.contentDisposition !== undefined && !dest.caps.storedHeaders) {
+    throw capabilityError(
+      "storedHeaders",
+      "copying an object's own Content-Disposition",
+    );
+  }
+  const { caps } = dest;
+  const ceiling = Math.max(
+    caps.maxSinglePut,
+    caps.serverSideCopy ? MAX_SERVER_COPY : 0,
+  );
+  if (caps.multipart === false && (row.size ?? 0) > ceiling) {
+    throw capabilityError(
+      "multipart",
+      `copying ${row.size} bytes into store "${dest.name}" (over its single-upload limit of ${caps.maxSinglePut})`,
+    );
+  }
 }
 
 /**
@@ -115,12 +169,7 @@ export const copy = mutation({
       storeOf(config, from.store);
       // Destination keys inside the source range would be read again by a
       // later page, and copied again.
-      const destPrefix = to.keyPrefix ?? dest.config.keyPrefix;
-      if (
-        from.store === to.store &&
-        (destPrefix.startsWith(from.prefix) ||
-          (to.keyPrefix === undefined && from.prefix.startsWith(destPrefix)))
-      ) {
+      if (from.store === to.store && rereads(from.prefix, to, dest)) {
         throw new Error(
           `the destination keys would fall under the source prefix "${from.prefix}"`,
         );
@@ -130,6 +179,7 @@ export const copy = mutation({
       return jobId;
     }
     const row = await readyRow(ctx, from);
+    checkFits(dest, row);
     const jobId = await createJob(ctx, kind, config.hash, params);
     const item = await insertItem(ctx, jobId, {
       key: row.key,

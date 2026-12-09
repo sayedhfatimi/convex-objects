@@ -1,7 +1,8 @@
 import type { Doc } from "../_generated/dataModel.js";
 import type { MutationCtx } from "../_generated/server.js";
 import { startDelete } from "../deletes.js";
-import { syncStrayKeys } from "../strays.js";
+import { scheduleStrays, syncStrayKeys } from "../strays.js";
+import { sourceUnchanged } from "./sides.js";
 
 /**
  * A move's last step: the object is repointed to its verified destination,
@@ -14,9 +15,12 @@ import { syncStrayKeys } from "../strays.js";
  * etag, keeping its id, metadata and expiry; the destination row takes the
  * object's old store, key, config, strays and last upload link, and is
  * deleted as any object is, so its bytes go and late links are still
- * cleaned. Quota moves with them: the destination's reservation is the
- * object's now, and the old row releases the source's on its tombstone.
- * The source must be unchanged since the item began; the reason otherwise.
+ * cleaned (its strays' cleanups scheduled again under its own id). It is
+ * marked `movedTo` the object: hidden from the app, no `onDeleted`, purged
+ * once its strays are cleaned. Quota moves with them: the destination's
+ * reservation is the object's now, and the old row releases the source's
+ * once cleaned. The source must be unchanged since the item began; the
+ * reason otherwise.
  */
 export async function repoint(
   ctx: MutationCtx,
@@ -28,14 +32,7 @@ export async function repoint(
   const object =
     item.objectId === undefined ? null : await ctx.db.get(item.objectId);
   const dest = item.destId === undefined ? null : await ctx.db.get(item.destId);
-  if (
-    object === null ||
-    object.status !== "ready" ||
-    object.replacing !== undefined ||
-    object.store !== item.srcStore ||
-    object.key !== item.key ||
-    object.etag !== item.srcEtag
-  ) {
+  if (object === null || !sourceUnchanged(object, item)) {
     return "the object changed while it was moved";
   }
   if (dest?.status !== "pending" || dest.key !== key) {
@@ -70,9 +67,12 @@ export async function repoint(
     uploadId: undefined,
     completedBy: undefined,
     pendingExpiresAt: undefined,
+    movedTo: object._id,
   });
   await syncStrayKeys(ctx, object._id);
   await syncStrayKeys(ctx, dest._id);
+  // The strays' cleanups were scheduled for the object's id: again for this one.
+  await scheduleStrays(ctx, dest._id, object.strays ?? [], Date.now());
   const left = await ctx.db.get(dest._id);
   if (left !== null) await startDelete(ctx, left);
   return null;

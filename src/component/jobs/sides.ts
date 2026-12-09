@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { adapterFor } from "../../providers/registry.js";
 import type { ObjectMeta } from "../../providers/types.js";
 import type {
+  CredentialPurpose,
   ObjectsError,
   RuntimeConfig,
   StoreConfig,
@@ -64,6 +65,7 @@ export async function side(
   ctx: ActionCtx,
   info: SideInfo | undefined,
   remember: (secrets: string[]) => void,
+  purpose: CredentialPurpose = "copy",
 ): Promise<Side> {
   if (info === undefined) {
     throw new Error("the config the transfer runs under is missing");
@@ -75,7 +77,7 @@ export async function side(
     adapter,
     caps: adapter.capabilities,
   };
-  const actx = await adapterContext(ctx, info, "copy", (c) =>
+  const actx = await adapterContext(ctx, info, purpose, (c) =>
     remember(secretsOf(c)),
   );
   return { ...named, actx };
@@ -100,4 +102,23 @@ export function mismatch(
   return contentType === undefined
     ? null
     : refusal(store, name, meta, contentType);
+}
+
+/**
+ * Whether a transfer's source is as it was when the item began (`begin`):
+ * still ready, no replacement open, at the same store and key with the same
+ * etag. A copy or move of anything else would record bytes that are
+ * neither version.
+ */
+export function sourceUnchanged(
+  object: Doc<"objects">,
+  item: Doc<"jobItems">,
+): boolean {
+  return (
+    object.status === "ready" &&
+    object.replacing === undefined &&
+    object.store === item.srcStore &&
+    object.key === item.key &&
+    object.etag === item.srcEtag
+  );
 }

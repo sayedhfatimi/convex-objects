@@ -84,6 +84,7 @@ export const convexAdapter: ObjectAdapter = {
     };
   },
 
+  // `ifMatch` needs no check: a Convex file never changes under its id.
   async get(ctx, key, o) {
     const res = await fetchOf(ctx)(await servingUrl(ctx, key), {
       method: "GET",

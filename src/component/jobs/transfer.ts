@@ -9,6 +9,7 @@ import { ObjectsError } from "../../shared/types.js";
 import type { NamedStore } from "../config.js";
 import { scrubError } from "../credentials.js";
 import { abortUpload, partPlan } from "../uploadChecks.js";
+import { guardedFetch, type UrlPolicy } from "./urlGuard.js";
 
 /**
  * The transfer engine: how one object's bytes get from a source store to a
@@ -89,8 +90,22 @@ export type CopyItem = {
   size: number;
   /** The destination's write headers (stream, multipart). */
   headers: WriteHeaders & { contentType: string };
-  /** A server-side copy's metadata `REPLACE` (absent: the source's metadata is kept). */
-  copyHeaders?: { contentType: string; cacheControl?: string };
+  /**
+   * A server-side copy's metadata `REPLACE`: the object's type and own
+   * disposition with the destination store's `cacheControl`, exactly what
+   * the register says the copy is.
+   */
+  copyHeaders: {
+    contentType: string;
+    cacheControl?: string;
+    contentDisposition?: string;
+  };
+  /**
+   * The source's etag as the item began (S3 sources): every read is
+   * conditional on it, so a source overwritten mid-copy fails the copy
+   * (412) instead of stitching two versions together.
+   */
+  ifMatch?: string;
 };
 
 /** What earlier steps of the item did, as saved on its job item. */
@@ -148,6 +163,24 @@ function bodyOf(res: Response, length: number): ReadableStream {
 }
 
 /**
+ * Runs a read of the source that is conditional on its etag: a 412 means
+ * the source is another version now, which no retry fixes.
+ */
+async function fromSource<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (e) {
+    if (scrubError(e, []).data.status !== 412) throw e;
+    throw new ObjectsError(
+      "PROVIDER",
+      "the source changed during the copy",
+      undefined,
+      { providerCode: "PreconditionFailed", status: 412 },
+    );
+  }
+}
+
+/**
  * Runs one step of an item's transfer from `src` to `dst` (`streamCopy`).
  * The first step chooses the method (`chooseMethod`); a single-step method
  * writes the whole object, a multipart one sends the next part (starting
@@ -177,6 +210,7 @@ export async function streamCopy(
     key,
     meta: await dst.adapter.head(dst.actx, key),
   });
+  const ifMatch = item.ifMatch === undefined ? {} : { ifMatch: item.ifMatch };
   const toKey = (): string => {
     if (item.toKey === undefined) {
       throw new Error(`store "${dst.name}": a ${method} copy needs a key`);
@@ -186,15 +220,22 @@ export async function streamCopy(
 
   if (method === "server") {
     const key = toKey();
-    await dst.adapter.copy(dst.actx, item.fromKey, key, {
-      ...(src.actx.target === undefined ? {} : { fromTarget: src.actx.target }),
-      ...item.copyHeaders,
-    });
+    await fromSource(() =>
+      dst.adapter.copy(dst.actx, item.fromKey, key, {
+        ...(src.actx.target === undefined
+          ? {}
+          : { fromTarget: src.actx.target }),
+        ...item.copyHeaders,
+        ...ifMatch,
+      }),
+    );
     return written(key);
   }
 
   if (method === "stream") {
-    const res = await src.adapter.get(src.actx, item.fromKey);
+    const res = await fromSource(() =>
+      src.adapter.get(src.actx, item.fromKey, ifMatch),
+    );
     const { etag } = await dst.adapter.put(
       dst.actx,
       item.toKey ?? "",
@@ -230,23 +271,33 @@ export async function streamCopy(
     const length = Math.max(0, to - from + 1);
     let etag: string;
     if (method === "partCopy") {
-      etag = await dst.adapter.uploadPartCopy(
-        dst.actx,
-        key,
-        uploadId,
-        n,
-        item.fromKey,
-        [from, to],
-        src.actx.target === undefined ? {} : { fromTarget: src.actx.target },
+      etag = await fromSource(() =>
+        dst.adapter.uploadPartCopy(
+          dst.actx,
+          key,
+          uploadId,
+          n,
+          item.fromKey,
+          [from, to],
+          {
+            ...(src.actx.target === undefined
+              ? {}
+              : { fromTarget: src.actx.target }),
+            ...ifMatch,
+          },
+        ),
       );
     } else {
       const body =
         length === 0
           ? emptyStream()
           : bodyOf(
-              await src.adapter.get(src.actx, item.fromKey, {
-                range: [from, to],
-              }),
+              await fromSource(() =>
+                src.adapter.get(src.actx, item.fromKey, {
+                  range: [from, to],
+                  ...ifMatch,
+                }),
+              ),
               length,
             );
       etag = await dst.adapter.uploadPart(
@@ -294,8 +345,9 @@ export function urlSecrets(
   return secrets;
 }
 
-/** A URL's failure, without the URL (it may be a signed capability). */
+/** A URL's failure, without the URL (it may be a signed capability); a guard refusal as it is. */
 function urlError(method: string, e: unknown, secrets: string[]): ObjectsError {
+  if (e instanceof ObjectsError && e.data.code === "URL_REFUSED") return e;
   const why = e instanceof Error ? e.message : String(e);
   return new ObjectsError(
     "PROVIDER",
@@ -313,25 +365,33 @@ function urlStatus(method: string, status: number): ObjectsError {
 }
 
 /**
- * Streams `size` bytes to a URL someone else signed, in one PUT with the
- * caller's headers plus `content-length` (`copyToUrl`). A single URL can't
- * resume, so the transfer is bounded by one action's run time.
+ * Streams `size` bytes to an app-passed URL (one someone else signed), in
+ * one PUT with the caller's headers plus `content-length` (`copyToUrl`),
+ * through the SSRF guard (`guardedFetch`). `open` opens the body; a
+ * redirect opens it again for the next hop. A single URL can't resume, so
+ * the transfer is bounded by one action's run time.
  */
 export async function putToUrl(
   url: string,
   headers: Record<string, string>,
-  body: ReadableStream,
+  open: () => Promise<ReadableStream>,
   size: number,
+  policy: UrlPolicy,
 ): Promise<void> {
   const secrets = urlSecrets(url, headers);
   let res: Response;
   try {
-    res = await fetch(url, {
-      method: "PUT",
-      headers: { ...headers, "content-length": String(size) },
-      body,
-      duplex: "half",
-    } as RequestInit);
+    res = await guardedFetch(
+      url,
+      async () =>
+        ({
+          method: "PUT",
+          headers: { ...headers, "content-length": String(size) },
+          body: await open(),
+          duplex: "half",
+        }) as RequestInit,
+      policy,
+    );
   } catch (e) {
     throw urlError("PUT", e, secrets);
   }
@@ -340,17 +400,19 @@ export async function putToUrl(
 }
 
 /**
- * A URL's body as a stream, with its length (`restoreFromUrl`,
- * `createFromUrl`). A reply without `content-length` can't be streamed into
- * a store (every write declares its length): `source has no length`.
+ * An app-passed URL's body as a stream, with its length (`restoreFromUrl`,
+ * `createFromUrl`), through the SSRF guard (`guardedFetch`). A reply
+ * without `content-length` can't be streamed into a store (every write
+ * declares its length): `source has no length`.
  */
 export async function getFromUrl(
   url: string,
+  policy: UrlPolicy,
 ): Promise<{ body: ReadableStream; size: number; contentType?: string }> {
   const secrets = urlSecrets(url);
   let res: Response;
   try {
-    res = await fetch(url, { method: "GET" });
+    res = await guardedFetch(url, () => ({ method: "GET" }), policy);
   } catch (e) {
     throw urlError("GET", e, secrets);
   }
@@ -362,7 +424,6 @@ export async function getFromUrl(
   const size = length === null ? Number.NaN : Number(length);
   if (!Number.isInteger(size) || size < 0) {
     await res.body?.cancel();
-    // 411 Length Required: permanent, so the item fails without retries.
     throw new ObjectsError("PROVIDER", "source has no length", undefined, {
       providerCode: "NoLength",
       status: 411,

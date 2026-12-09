@@ -95,9 +95,18 @@ export function createFakeAdapter(opts?: {
     objects.set(key, obj);
     return obj;
   };
-  const need = (key: string): FakeObject => {
+  const need = (key: string, ifMatch?: string): FakeObject => {
     const o = objects.get(key);
     if (!o) throw new ObjectsError("PROVIDER", `NoSuchKey: ${key}`);
+    // As S3's If-Match (and x-amz-copy-source-if-match): 412 for another version.
+    if (ifMatch !== undefined && o.etag !== ifMatch) {
+      throw new ObjectsError(
+        "PROVIDER",
+        "PreconditionFailed (HTTP 412)",
+        undefined,
+        { providerCode: "PreconditionFailed", status: 412 },
+      );
+    }
     return o;
   };
   const upload = (id: string): FakeUpload => {
@@ -194,7 +203,7 @@ export function createFakeAdapter(opts?: {
     },
     async get(_ctx, key, o) {
       guard("get");
-      const obj = need(key);
+      const obj = need(key, o?.ifMatch);
       const headers: Record<string, string> = { etag: obj.etag };
       if (obj.contentType) headers["content-type"] = obj.contentType;
       if (o?.range) {
@@ -252,10 +261,21 @@ export function createFakeAdapter(opts?: {
     async copy(_ctx, fromKey, toKey, o) {
       guard("copy");
       checkStoredHeaders(capabilities, o);
-      const src = need(fromKey);
-      const meta: Partial<FakeObject> = { ...src };
-      if (o?.contentType !== undefined) meta.contentType = o.contentType;
-      if (o?.cacheControl !== undefined) meta.cacheControl = o.cacheControl;
+      const src = need(fromKey, o?.ifMatch);
+      // As S3: a new content type is a metadata REPLACE, which keeps none
+      // of the source's headers; otherwise they are copied.
+      const meta: Partial<FakeObject> =
+        o?.contentType === undefined
+          ? { ...src }
+          : {
+              contentType: o.contentType,
+              ...(o.cacheControl === undefined
+                ? {}
+                : { cacheControl: o.cacheControl }),
+              ...(o.contentDisposition === undefined
+                ? {}
+                : { contentDisposition: o.contentDisposition }),
+            };
       return { etag: store(toKey, src.body, meta).etag };
     },
 
@@ -277,9 +297,12 @@ export function createFakeAdapter(opts?: {
       upload(uploadId).parts.set(partNumber, bytes);
       return etagOf(bytes);
     },
-    async uploadPartCopy(_ctx, _key, uploadId, partNumber, fromKey, range) {
+    async uploadPartCopy(_ctx, _key, uploadId, partNumber, fromKey, range, o) {
       guard("uploadPartCopy");
-      const bytes = need(fromKey).body.slice(range[0], range[1] + 1);
+      const bytes = need(fromKey, o?.ifMatch).body.slice(
+        range[0],
+        range[1] + 1,
+      );
       upload(uploadId).parts.set(partNumber, bytes);
       return etagOf(bytes);
     },

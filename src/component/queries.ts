@@ -84,7 +84,8 @@ export async function keyHeld(
  * The row a ref names: by id, or by `(store, key)` within the ref's tenant
  * (the live row, else the newest tombstone or failure). A key-form ref sees
  * only rows whose `tenant` equals its own, so no tenant sees only tenantless
- * rows. `null` for anything unregistered there.
+ * rows. `null` for anything unregistered there. A row a move left behind
+ * (`movedTo`) is the register's own, never the app's: no ref names it.
  */
 export async function resolveRef(
   ctx: Pick<QueryCtx, "db">,
@@ -92,10 +93,11 @@ export async function resolveRef(
 ): Promise<Doc<"objects"> | null> {
   if (typeof ref === "string") {
     const id = ctx.db.normalizeId("objects", ref);
-    return id === null ? null : await ctx.db.get(id);
+    const row = id === null ? null : await ctx.db.get(id);
+    return row?.movedTo === undefined ? row : null;
   }
   const rows = (await rowsAtKey(ctx, ref.store, ref.key)).filter(
-    (r) => r.tenant === ref.tenant,
+    (r) => r.tenant === ref.tenant && r.movedTo === undefined,
   );
   return rows.find((r) => LIVE.has(r.status)) ?? rows.at(-1) ?? null;
 }
@@ -140,7 +142,7 @@ export const get = query({
   },
 });
 
-/** An owner's objects, every status, oldest first; optionally in one store. */
+/** An owner's objects, every status, oldest first; optionally in one store. Never a row a move left behind. */
 export const list = query({
   args: {
     owner: v.string(),
@@ -156,6 +158,7 @@ export const list = query({
         const byOwner = q.eq("tenant", tenant).eq("owner", owner);
         return store === undefined ? byOwner : byOwner.eq("store", store);
       })
+      .filter((q) => q.eq(q.field("movedTo"), undefined))
       .paginate(paginationOpts);
     return { ...result, page: result.page.map(toInfo) };
   },

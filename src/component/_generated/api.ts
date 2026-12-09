@@ -20,6 +20,7 @@ import type * as jobs_move from "../jobs/move.js";
 import type * as jobs_sides from "../jobs/sides.js";
 import type * as jobs_steps from "../jobs/steps.js";
 import type * as jobs_transfer from "../jobs/transfer.js";
+import type * as jobs_urlGuard from "../jobs/urlGuard.js";
 import type * as jobs_urls from "../jobs/urls.js";
 import type * as objects from "../objects.js";
 import type * as queries from "../queries.js";
@@ -52,6 +53,7 @@ const fullApi: ApiFromModules<{
   "jobs/sides": typeof jobs_sides;
   "jobs/steps": typeof jobs_steps;
   "jobs/transfer": typeof jobs_transfer;
+  "jobs/urlGuard": typeof jobs_urlGuard;
   "jobs/urls": typeof jobs_urls;
   objects: typeof objects;
   queries: typeof queries;

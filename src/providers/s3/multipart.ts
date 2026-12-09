@@ -77,7 +77,7 @@ export async function uploadPartCopy(
   partNumber: number,
   fromKey: string,
   range: [number, number],
-  o?: { fromTarget?: S3Target },
+  o?: { fromTarget?: S3Target; ifMatch?: string },
 ): Promise<string> {
   const t = targetOf(ctx);
   if (o?.fromTarget && o.fromTarget.endpoint !== t.endpoint) {
@@ -96,6 +96,9 @@ export async function uploadPartCopy(
           fromKey,
         ),
         "x-amz-copy-source-range": `bytes=${range[0]}-${range[1]}`,
+        ...(o?.ifMatch === undefined
+          ? {}
+          : { "x-amz-copy-source-if-match": o.ifMatch }),
       },
     },
   );
