@@ -51,11 +51,6 @@ export default defineSchema({
     linkIssuedAt: v.optional(v.number()),
     expiresAt: v.optional(v.number()),
     deletedAt: v.optional(v.number()),
-    /**
-     * When a failed row's cleanup deleted its bytes. With `deletedAt`, it
-     * tells adoption a listing taken before then may show bytes since gone.
-     */
-    cleanedAt: v.optional(v.number()),
     failure: v.optional(v.string()),
     completedBy: v.optional(v.union(v.literal("app"), v.literal("sweep"))),
     /** The `verify` pool's job for this upload, while one is queued or ran. */
@@ -151,6 +146,24 @@ export default defineSchema({
   })
     .index("by_store_key", ["store", "key"])
     .index("by_object", ["object"]),
+
+  /**
+   * Keys whose bytes the component deleted lately, one entry per key (the
+   * latest clean). An adoption's listing taken before `cleanedAt` may still
+   * show those bytes, so it never adopts such a key, whether or not a row
+   * is left at it (a purged tombstone, a move's leftover, a cleaned stray,
+   * a discarded upload). Entries are swept an hour on (`cleaned.ts`).
+   */
+  cleanedKeys: defineTable({
+    store: v.string(),
+    key: v.string(),
+    cleanedAt: v.number(),
+  })
+    .index("by_store_key", ["store", "key"])
+    .index("by_cleanedAt", ["cleanedAt"]),
+
+  /** At most one row: the `cleanedKeys` sweep is scheduled, for `at`. */
+  cleanedKeysSweep: defineTable({ at: v.number() }),
 
   /** Quota totals, pending uploads included; only stores with a quota have rows. */
   usage: defineTable({

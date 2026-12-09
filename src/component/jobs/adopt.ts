@@ -16,6 +16,7 @@ import {
   mutation,
   type QueryCtx,
 } from "../_generated/server.js";
+import { cleanedSince } from "../cleaned.js";
 import { type NamedStore, recordConfig, storeOf } from "../config.js";
 import { scrubError, secretsOf } from "../credentials.js";
 import { keyHeld, LIVE, rowsAtKey } from "../queries.js";
@@ -284,10 +285,10 @@ export const recordMissing = internalMutation({
  * Whether `key` is registered (a live row holds it, in any tenant: keys are
  * shared across tenants), held, or free to adopt. Held: a delete still owes
  * its bytes a cleanup, an open replacement writes it, an immutable store
- * keeps it for good, or a row at it was deleted or cleaned up at or after
- * `listedAt`, so the listing may show bytes that are gone by now (a
- * `deletePrefix` running beside the adoption, a failed upload's cleanup, a
- * move's leftover).
+ * keeps it for good, or its bytes were deleted since the listing taken at
+ * `listedAt` (the cleaned-keys log), which may so show bytes that are gone
+ * (a `deletePrefix` beside the adoption, a move's leftover, a cleaned
+ * stray, a discarded upload), whether or not a row is left at the key.
  */
 async function keyState(
   ctx: Pick<QueryCtx, "db">,
@@ -298,12 +299,7 @@ async function keyState(
   const rows = await rowsAtKey(ctx, store.name, key);
   if (rows.some((r) => LIVE.has(r.status))) return "registered";
   if (store.config.immutable && rows.length > 0) return "held";
-  const goneSince = (r: Doc<"objects">) =>
-    (r.deletedAt !== undefined && r.deletedAt >= listedAt) ||
-    (r.status === "failed" &&
-      r.cleanedAt !== undefined &&
-      r.cleanedAt >= listedAt);
-  if (rows.some(goneSince)) return "held";
+  if (await cleanedSince(ctx, store.name, key, listedAt)) return "held";
   return (await keyHeld(ctx, store.name, key)) ? "held" : "free";
 }
 

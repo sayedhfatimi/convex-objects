@@ -26,6 +26,7 @@ import {
   internalQuery,
   type MutationCtx,
 } from "./_generated/server.js";
+import { logCleaned } from "./cleaned.js";
 import { configForRow } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { enqueueUploaded } from "./hooks.js";
@@ -263,6 +264,12 @@ export const run = internalAction({
       return null;
     }
     const adapter = adapterFor(storeConfig);
+    // A key this run deletes, for the mutation that settles the row to log
+    // (`cleaned.ts`); Convex stores can't be listed, so theirs aren't.
+    const cleaned = (key: string) =>
+      adapterKindOf(storeConfig) === "convex"
+        ? {}
+        : { cleaned: { store: name, key } };
     let secrets: string[] = [];
     try {
       const actx = await adapterContext(
@@ -285,10 +292,12 @@ export const run = internalAction({
         if (!joinEvidence(meta, job.startedAt, previous?.etag)) {
           // Not joined: bytes at an upload's own key (never an in-place
           // replacement's previous version) are strays.
-          if (meta !== null && previous === undefined) {
-            await adapter.delete(actx, key);
-          }
-          await ctx.runMutation(internal.verify.discard, { id });
+          const deleted = meta !== null && previous === undefined;
+          if (deleted) await adapter.delete(actx, key);
+          await ctx.runMutation(internal.verify.discard, {
+            id,
+            ...(deleted ? cleaned(key) : {}),
+          });
           return null;
         }
         await ctx.runMutation(internal.verify.joined, { id });
@@ -345,12 +354,14 @@ export const run = internalAction({
         if (reason === null) return null;
       }
       if (meta !== null) await adapter.delete(actx, key);
+      const log = meta === null ? {} : cleaned(key);
       if (sweep) {
-        await ctx.runMutation(internal.verify.discard, { id });
+        await ctx.runMutation(internal.verify.discard, { id, ...log });
       } else {
         await ctx.runMutation(internal.verify.reject, {
           id,
           reason: reason ?? "no object was uploaded",
+          ...log,
         });
       }
       return null;
@@ -660,6 +671,9 @@ async function fail(
   }
 }
 
+/** A key whose bytes a verify run deleted, for its settling mutation to log. */
+const vCleaned = v.optional(v.object({ store: v.string(), key: v.string() }));
+
 /**
  * The upload failed: a pending row is `failed` with the reason and its quota
  * is released; an open replacement fails (`failReplacement`). Its bytes are
@@ -681,9 +695,16 @@ export const reject = internalMutation({
     uploadId: v.optional(v.string()),
     /** When that multipart was started, at the latest. */
     startedAt: v.optional(v.number()),
+    /** The key whose bytes the run deleted, logged in this mutation (`cleaned.ts`). */
+    cleaned: vCleaned,
   },
   returns: v.null(),
-  handler: (ctx, args) => rejectUpload(ctx, args),
+  handler: async (ctx, { cleaned, ...args }) => {
+    if (cleaned !== undefined) {
+      await logCleaned(ctx, cleaned.store, cleaned.key);
+    }
+    return await rejectUpload(ctx, args);
+  },
 });
 
 /** `reject`, in the caller's transaction. */
@@ -769,9 +790,12 @@ export async function discardUpload(
 
 /** `discardUpload`, for a sweep run. */
 export const discard = internalMutation({
-  args: { id: v.id("objects") },
+  args: { id: v.id("objects"), cleaned: vCleaned },
   returns: v.null(),
-  handler: async (ctx, { id }) => {
+  handler: async (ctx, { id, cleaned }) => {
+    if (cleaned !== undefined) {
+      await logCleaned(ctx, cleaned.store, cleaned.key);
+    }
     const row = await ctx.db.get(id);
     if (row !== null) await discardUpload(ctx, row);
     return null;

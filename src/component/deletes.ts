@@ -22,6 +22,7 @@ import {
   mutation,
   type QueryCtx,
 } from "./_generated/server.js";
+import { logCleaned } from "./cleaned.js";
 import { configForRow, type NamedStore, recordConfig } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { enqueueDeleted } from "./hooks.js";
@@ -352,6 +353,14 @@ export async function finishClean(
     strays: strays.length > 0 ? strays : undefined,
   };
   const found = await configForRow(ctx, row);
+  // Every key the work deleted is logged in this same mutation, the one
+  // that drops its hold: an adoption's listing from before then may still
+  // show its bytes (`cleaned.ts`).
+  if (found === null || adapterKindOf(found.store.config) !== "convex") {
+    for (const key of new Set(work.map((w) => w.key))) {
+      await logCleaned(ctx, row.store, key);
+    }
+  }
   // A cleaned stray's reservation goes back to the quota (a failed or
   // deleted row's were released with the rest of what it held).
   if (freed > 0 && found !== null) {
@@ -405,7 +414,6 @@ export async function finishClean(
     await ctx.db.patch(id, {
       uploadId: undefined,
       purgeAt,
-      cleanedAt: now,
       strays: kept.length > 0 ? kept : undefined,
     });
     await syncStrayKeys(ctx, id);
