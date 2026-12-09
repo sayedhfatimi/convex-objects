@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { ProviderName, StoreConfig } from "../../shared/types.js";
 import { adapterFor } from "../registry.js";
 import type { AdapterContext } from "../types.js";
+import { createS3Adapter } from "./index.js";
 import { resolveTarget } from "./target.js";
 
 /** `S3_TEST_TARGETS`: `[{ name, preset, endpoint, accessKeyId, secretAccessKey, bucket }]` (scripts/s3-up.sh prints it). */
@@ -26,6 +27,7 @@ function setup(t: TestTarget) {
     bucket: t.bucket,
     keyPrefix: "",
     linkTtl: 3600,
+    uploadTtl: 900,
     pendingTtl: 86_400,
     immutable: false,
     tombstoneRetention: 0,
@@ -56,6 +58,24 @@ const stream = (b: Uint8Array) =>
       c.close();
     },
   });
+
+/**
+ * A presigned PUT as a browser sends it: the returned headers, except
+ * `content-length`, which the runtime sets from the body (a browser forbids
+ * setting it), so a body of another length goes out with its own length.
+ */
+async function sendPut(
+  put: { url: string; headers: Record<string, string> },
+  body: Uint8Array<ArrayBuffer> | string,
+): Promise<number> {
+  const { "content-length": _, ...headers } = put.headers;
+  const res = await fetch(put.url, { method: "PUT", headers, body });
+  await res.body?.cancel();
+  return res.status;
+}
+
+const signedHeaders = (url: string) =>
+  new URL(url).searchParams.get("X-Amz-SignedHeaders") ?? "";
 
 if (targets.length === 0) {
   test.skip("S3 integration (set S3_TEST_TARGETS to run)", () => {});
@@ -146,6 +166,85 @@ describe.each(targets)("S3 adapter on $name", (t) => {
     });
     expect(right.status).toBe(200);
     expect((await adapter.head(ctx, k))?.contentType).toBe("application/json");
+  });
+
+  test("a signed content-length refuses a body of another length where the capability says so", async () => {
+    const sign = (k: string) =>
+      adapter.presignPut(ctx, key(k), {
+        ttl: 600,
+        signedAt: Date.now(),
+        contentType: "application/octet-stream",
+        contentLength: 10,
+      });
+    const bigger = await sign("sized/bigger.bin");
+    const status = await sendPut(bigger, bytes(15));
+    if (caps.signedContentLength) {
+      expect(signedHeaders(bigger.url)).toContain("content-length");
+      expect(bigger.headers["content-length"]).toBe("10");
+      expect(status).toBe(403);
+    } else {
+      // Residual risk (documented): a bigger body is taken within uploadTtl.
+      expect(signedHeaders(bigger.url)).not.toContain("content-length");
+      expect(bigger.headers["content-length"]).toBeUndefined();
+      expect(status).toBe(200);
+    }
+    expect(await sendPut(await sign("sized/exact.bin"), bytes(10))).toBe(200);
+    expect((await adapter.head(ctx, key("sized/exact.bin")))?.size).toBe(10);
+  });
+
+  test("a signed If-None-Match refuses a second PUT where the capability says so", async () => {
+    const k = key("once.txt");
+    const put = await adapter.presignPut(ctx, k, {
+      ttl: 600,
+      signedAt: Date.now(),
+      contentType: "text/plain",
+      ifNoneMatch: true,
+    });
+    expect(await sendPut(put, "first")).toBe(200);
+    const again = await sendPut(put, "again");
+    const got = await (await adapter.get(ctx, k)).text();
+    if (caps.conditionalPut) {
+      expect(put.headers["if-none-match"]).toBe("*");
+      expect(again).toBe(412);
+      expect(got).toBe("first");
+    } else {
+      // Residual risk (documented): a same-size swap after verification.
+      expect(put.headers["if-none-match"]).toBeUndefined();
+      expect(again).toBe(200);
+      expect(got).toBe("again");
+    }
+  });
+
+  test("probe: signedContentLength and conditionalPut match what the server does when both are signed", async () => {
+    // Sign both regardless of the preset; the preset must agree with the
+    // statuses. MinIO: 200/403 and 200/412. MaxIO: 403 to any signed header
+    // but host, so both are off.
+    const forced = createS3Adapter({
+      ...caps,
+      signedContentLength: true,
+      conditionalPut: true,
+    });
+    const sign = (
+      k: string,
+      o: { contentLength?: number; ifNoneMatch?: boolean },
+    ) =>
+      forced.presignPut(ctx, key(k), { ttl: 600, signedAt: Date.now(), ...o });
+    const exact = await sendPut(
+      await sign("probe/exact.bin", { contentLength: 10 }),
+      bytes(10),
+    );
+    const bigger = await sendPut(
+      await sign("probe/bigger.bin", { contentLength: 10 }),
+      bytes(15),
+    );
+    const once = await sign("probe/once.txt", { ifNoneMatch: true });
+    const first = await sendPut(once, "first");
+    const second = await sendPut(once, "again");
+    const seen = JSON.stringify({ exact, bigger, first, second });
+    expect(caps.signedContentLength, seen).toBe(
+      exact === 200 && bigger === 403,
+    );
+    expect(caps.conditionalPut, seen).toBe(first === 200 && second === 412);
   });
 
   test("multipart through presigned part URLs completes with the right size", async () => {

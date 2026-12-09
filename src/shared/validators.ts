@@ -84,6 +84,8 @@ export const vCapabilities = v.object({
   responseOverrides: v.optional(v.boolean()),
   corsReadable: v.optional(v.boolean()),
   storedHeaders: v.optional(v.boolean()),
+  signedContentLength: v.optional(v.boolean()),
+  conditionalPut: v.optional(v.boolean()),
 });
 
 export const vStoreConfig = v.object({
@@ -98,6 +100,7 @@ export const vStoreConfig = v.object({
   maxSize: v.optional(v.number()),
   accept: v.optional(v.array(v.string())),
   linkTtl: v.number(),
+  uploadTtl: v.number(),
   pendingTtl: v.number(),
   expireAfter: v.optional(v.number()),
   publicBaseUrl: v.optional(v.string()),

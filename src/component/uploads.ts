@@ -110,12 +110,16 @@ function checkSinglePut(store: NamedStore, size: number | undefined): void {
   );
 }
 
-/** Throws unless `key` may be registered in `store` now. */
+/**
+ * Throws unless `key` may be registered in `store` now. Returns whether the
+ * key is fresh: no row of any status has ever held it, so no object should
+ * be there (a tombstone's bytes may still await a provider delete).
+ */
 async function checkAppKey(
   ctx: MutationCtx,
   store: NamedStore,
   key: string,
-): Promise<void> {
+): Promise<boolean> {
   if (!store.caps.appKeys)
     throw capabilityError("appKeys", "an app-chosen key");
   assertSafeKey(key);
@@ -142,6 +146,7 @@ async function checkAppKey(
       `key "${key}" is already registered in store "${store.name}"`,
     );
   }
+  return rows.length === 0;
 }
 
 export type PendingInput = {
@@ -160,14 +165,16 @@ export type PendingInput = {
  * inserts its `pending` row, with `pendingExpiresAt` and a scheduled
  * `housekeeping.due` then. The key is the app's, else `keyPrefix + id` on any
  * S3 store; a Convex store's row gets its key (the storage id) on completion. Quota is the
- * caller's: a batch reserves once for all its rows.
+ * caller's: a batch reserves once for all its rows. `fresh` says no object
+ * should exist at the key yet: always for a component key, and for an app
+ * key that no row has ever held.
  */
 export async function insertPending(
   ctx: MutationCtx,
   configHash: string,
   store: NamedStore,
   input: PendingInput,
-): Promise<{ id: Id<"objects">; key?: string }> {
+): Promise<{ id: Id<"objects">; key?: string; fresh: boolean }> {
   checkSize(store, input.size);
   checkType(store, input.contentType);
   if (input.contentDisposition !== undefined && !store.caps.storedHeaders) {
@@ -176,7 +183,8 @@ export async function insertPending(
       "an object's own Content-Disposition",
     );
   }
-  if (input.key !== undefined) await checkAppKey(ctx, store, input.key);
+  const fresh =
+    input.key === undefined || (await checkAppKey(ctx, store, input.key));
 
   const now = Date.now();
   const pendingExpiresAt = now + store.config.pendingTtl * 1000;
@@ -212,18 +220,33 @@ export async function insertPending(
   await ctx.scheduler.runAt(pendingExpiresAt, internal.housekeeping.due, {
     id,
   });
-  return key === undefined ? { id } : { id, key };
+  return key === undefined ? { id, fresh } : { id, key, fresh };
 }
 
 type Signer = (
   key: string | undefined,
   headers: { contentType: string; contentDisposition?: string },
+  guard: {
+    /** The declared size, signed as `content-length` where the store can. */
+    size?: number;
+    /**
+     * No object should be at the key, so the PUT may carry `If-None-Match: *`
+     * (where the store honours it) and the link can't overwrite once used.
+     * Only `insertPending`'s `fresh` may set it. Task 9's `replace`: with an
+     * app key it overwrites the same key and must pass `false`; with a
+     * component key it writes a fresh key and may pass `true`. Server-side
+     * writes (put, copy, restore) never sign the condition.
+     */
+    fresh: boolean;
+  },
 ) => Promise<UploadTarget>;
 
 /**
  * Signs uploads to one store: PUTs to each row's key (S3), or upload URLs
  * (Convex storage). Credentials are fetched and the target resolved once, so
- * a batch shares one signing client and its derived key.
+ * a batch shares one signing client and its derived key. A PUT link lives
+ * for the store's `uploadTtl`, not `linkTtl`: a used link stays valid until
+ * it expires, so its window is kept short.
  */
 async function signer(
   ctx: MutationCtx,
@@ -247,9 +270,9 @@ async function signer(
   );
   const target = resolveTarget(store.config, creds, store.name);
   const now = Date.now();
-  const ttl = Math.min(store.config.linkTtl, store.caps.maxLinkTtl);
+  const ttl = store.config.uploadTtl;
   const { cacheControl } = store.config;
-  return async (key, headers) => {
+  return async (key, headers, guard) => {
     if (key === undefined) {
       throw new Error(`store "${store.name}": an S3 upload needs a key`);
     }
@@ -261,6 +284,8 @@ async function signer(
       ...(headers.contentDisposition === undefined
         ? {}
         : { contentDisposition: headers.contentDisposition }),
+      ...(guard.size === undefined ? {} : { contentLength: guard.size }),
+      ...(guard.fresh ? { ifNoneMatch: true } : {}),
     });
     return { kind: "put", ...signed, expiresAt: now + ttl * 1000 };
   };
@@ -294,11 +319,19 @@ export const create = mutation({
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
     // Any throw below rolls the whole transaction back, row included.
-    const { id, key } = await insertPending(ctx, config.hash, store, input);
+    const { id, key, fresh } = await insertPending(
+      ctx,
+      config.hash,
+      store,
+      input,
+    );
     checkSinglePut(store, input.size);
     await reserve(ctx, store, input.tenant, input.owner, input.size);
     const sign = await signer(ctx, config, store, input.tenant);
-    return { id: id as unknown as ObjectId, target: await sign(key, input) };
+    return {
+      id: id as unknown as ObjectId,
+      target: await sign(key, input, { size: input.size, fresh }),
+    };
   },
 });
 
@@ -353,7 +386,7 @@ export const createBatch = mutation({
     const ids: ObjectId[] = [];
     const targets: UploadTarget[] = [];
     for (const item of items) {
-      const { id, key } = await insertPending(ctx, config.hash, store, {
+      const { id, key, fresh } = await insertPending(ctx, config.hash, store, {
         owner,
         contentType: item.contentType,
         key: item.key,
@@ -361,7 +394,12 @@ export const createBatch = mutation({
         ...(item.size === undefined ? {} : { size: item.size }),
       });
       ids.push(id as unknown as ObjectId);
-      targets.push(await sign(key, item));
+      targets.push(
+        await sign(key, item, {
+          ...(item.size === undefined ? {} : { size: item.size }),
+          fresh,
+        }),
+      );
     }
     return { ids, targets };
   },
@@ -437,7 +475,8 @@ export const startMultipart = action({
     const store = storeOf(config, name);
     const { partSize, count } = partPlan(store, size);
     const now = Date.now();
-    const ttl = Math.min(store.config.linkTtl, store.caps.maxLinkTtl);
+    // Part URLs are upload links too: they live for `uploadTtl`.
+    const ttl = store.config.uploadTtl;
     let secrets: string[] = [];
     let target: ReturnType<typeof resolveTarget> | undefined;
     let uploadId: string | undefined;

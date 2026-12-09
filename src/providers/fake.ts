@@ -48,7 +48,8 @@ const fakeUrl = (
  * An in-memory adapter for component tests. Its `capabilities` option drives
  * what it refuses, as a real adapter would: `responseOverrides`,
  * `expiringLinks` and `storedHeaders` (`Cache-Control`/`Content-Disposition`
- * on presigned PUTs, writes, copies and multipart starts).
+ * on presigned PUTs, writes, copies and multipart starts); and which upload
+ * conditions a presigned PUT returns (`signedContentLength`, `conditionalPut`).
  */
 export function createFakeAdapter(opts?: {
   capabilities?: Partial<Capabilities>;
@@ -131,6 +132,12 @@ export function createFakeAdapter(opts?: {
       checkStoredHeaders(capabilities, o);
       const headers: Record<string, string> = {};
       if (o.contentType) headers["content-type"] = o.contentType;
+      if (o.contentLength !== undefined && capabilities.signedContentLength) {
+        headers["content-length"] = String(o.contentLength);
+      }
+      if (o.ifNoneMatch && capabilities.conditionalPut) {
+        headers["if-none-match"] = "*";
+      }
       return {
         url: fakeUrl("put", key, { ttl: o.ttl, signedAt: o.signedAt }),
         headers,

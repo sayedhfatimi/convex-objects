@@ -78,12 +78,20 @@ describe("createUpload", () => {
     if (target.kind !== "put") throw new Error("unreachable");
     const url = new URL(target.url);
     expect(url.pathname).toBe(`/bkt/u/${id}`);
-    expect(url.searchParams.get("X-Amz-Expires")).toBe("3600");
-    expect(target.headers).toMatchObject({
+    // Upload links live for uploadTtl (default 15 min), not linkTtl (1 h).
+    expect(url.searchParams.get("X-Amz-Expires")).toBe("900");
+    // The declared size is signed, and a component key is fresh, so the
+    // PUT is conditional too (MinIO enforces both).
+    expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "cache-control;content-length;content-type;host;if-none-match",
+    );
+    expect(target.headers).toEqual({
       "content-type": "image/png",
       "cache-control": "private",
+      "content-length": "1234",
+      "if-none-match": "*",
     });
-    expect(target.expiresAt).toBe(NOW + 3600 * 1000);
+    expect(target.expiresAt).toBe(NOW + 900 * 1000);
 
     const r = await row(id);
     expect(r).toMatchObject({
@@ -191,6 +199,71 @@ describe("createUpload", () => {
     await expect(create("assets")).rejects.toMatchObject({
       data: { code: "KEY_TAKEN" },
     });
+  });
+
+  test("uploadTtl sets the link lifetime, whatever linkTtl is", async () => {
+    const { t, objects } = setup({
+      files: { ...minio, linkTtl: "2h", uploadTtl: "5m" },
+    });
+    const { target } = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "text/plain",
+        size: 1,
+      }),
+    );
+    if (target.kind !== "put") throw new Error("expected a put target");
+    expect(new URL(target.url).searchParams.get("X-Amz-Expires")).toBe("300");
+    expect(target.expiresAt).toBe(NOW + 300 * 1000);
+  });
+
+  test("an app key is signed If-None-Match only while it has never had a row", async () => {
+    const { t, objects, inComponent } = setup({ files: minio });
+    const create = () =>
+      t.run((ctx) =>
+        objects.createUpload(ctx, {
+          store: "files",
+          owner: "o",
+          contentType: "text/plain",
+          size: 1,
+          key: "voices/a.mp3",
+        }),
+      );
+    const signed = (target: { kind: string; url?: string }) =>
+      new URL(target.url as string).searchParams.get("X-Amz-SignedHeaders");
+    const fresh = await create();
+    if (fresh.target.kind !== "put") throw new Error("expected a put target");
+    expect(fresh.target.headers["if-none-match"]).toBe("*");
+    expect(signed(fresh.target)).toContain("if-none-match");
+    // A tombstone may still have bytes behind it (a provider delete
+    // pending), so a reused key gets no condition; the size is still signed.
+    await inComponent((ctx) =>
+      ctx.db.patch(fresh.id, { status: "deleted", deletedAt: NOW }),
+    );
+    const reused = await create();
+    if (reused.target.kind !== "put") throw new Error("expected a put target");
+    expect(reused.target.headers["if-none-match"]).toBeUndefined();
+    expect(signed(reused.target)).toBe("content-length;content-type;host");
+  });
+
+  test("a store without the capabilities signs neither size nor condition", async () => {
+    const { t, objects } = setup({
+      files: { ...minio, provider: "maxio" },
+    });
+    const { target } = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "text/plain",
+        size: 1,
+      }),
+    );
+    if (target.kind !== "put") throw new Error("expected a put target");
+    expect(new URL(target.url).searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "host",
+    );
+    expect(target.headers).toEqual({ "content-type": "text/plain" });
   });
 
   test("size above maxSize throws TOO_LARGE", async () => {
@@ -393,6 +466,49 @@ describe("createBatch", () => {
       });
     }
     expect(script.calls).toHaveLength(1);
+  });
+
+  test("each link signs its declared size and, on a fresh key, If-None-Match", async () => {
+    const { t, objects, inComponent } = setup({ parts: minio });
+    const { ids } = await t.run((ctx) =>
+      objects.uploadLinks(ctx, {
+        store: "parts",
+        owner: "worker",
+        items: [{ key: "old.bin", contentType: "text/plain", size: 1 }],
+      }),
+    );
+    await inComponent((ctx) =>
+      ctx.db.patch(ids[0] as string, { status: "deleted", deletedAt: NOW }),
+    );
+    const signedAt = Date.now();
+    const { targets } = await t.run((ctx) =>
+      objects.uploadLinks(ctx, {
+        store: "parts",
+        owner: "worker",
+        items: [
+          { key: "old.bin", contentType: "text/plain", size: 3 },
+          { key: "new.bin", contentType: "text/plain", size: 5 },
+          { key: "unsized.bin", contentType: "text/plain" },
+        ],
+      }),
+    );
+    const headers = targets.map((x) => (x.kind === "put" ? x.headers : {}));
+    expect(headers).toEqual([
+      { "content-type": "text/plain", "content-length": "3" },
+      {
+        "content-type": "text/plain",
+        "content-length": "5",
+        "if-none-match": "*",
+      },
+      { "content-type": "text/plain", "if-none-match": "*" },
+    ]);
+    for (const x of targets) {
+      if (x.kind !== "put") throw new Error("expected a put target");
+      expect(new URL(x.url).searchParams.get("X-Amz-Expires")).toBe("900");
+      // The mutation's clock may be a tick past the test's.
+      expect(x.expiresAt - signedAt - 900 * 1000).toBeGreaterThanOrEqual(0);
+      expect(x.expiresAt - signedAt - 900 * 1000).toBeLessThan(1000);
+    }
   });
 
   test("a repeated key within one batch throws KEY_TAKEN", async () => {

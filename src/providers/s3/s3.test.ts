@@ -18,6 +18,7 @@ const store = (provider: ProviderName): StoreConfig => ({
   bucket: "bkt",
   keyPrefix: "",
   linkTtl: 3600,
+  uploadTtl: 900,
   pendingTtl: 86_400,
   immutable: false,
   tombstoneRetention: 0,
@@ -117,6 +118,66 @@ describe("presignPut", () => {
     ).rejects.toMatchObject({
       data: { code: "CAPABILITY", capability: "maxLinkTtl" },
     });
+  });
+
+  test("MinIO signs contentLength as content-length and returns it", async () => {
+    const { adapter, ctx } = setup("minio");
+    const { url, headers } = await adapter.presignPut(ctx, "u/a.bin", {
+      ttl: 900,
+      signedAt,
+      contentLength: 1234,
+    });
+    expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "content-length;host",
+    );
+    expect(headers["content-length"]).toBe("1234");
+  });
+
+  test("S3 signs ifNoneMatch as if-none-match: * alongside content-type", async () => {
+    const s: StoreConfig = {
+      ...store("s3"),
+      region: "eu-west-1",
+      addressing: "path",
+    };
+    const adapter = adapterFor(s);
+    const ctx: AdapterContext = { target: resolveTarget(s, creds, "x") };
+    const { url, headers } = await adapter.presignPut(ctx, "u/a.json", {
+      ttl: 900,
+      signedAt,
+      contentType: "application/json",
+      contentLength: 2,
+      ifNoneMatch: true,
+    });
+    expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "content-length;content-type;host;if-none-match",
+    );
+    expect(headers).toEqual({
+      "content-type": "application/json",
+      "content-length": "2",
+      "if-none-match": "*",
+    });
+  });
+
+  test("a store without signedContentLength or conditionalPut neither signs nor returns them", async () => {
+    for (const provider of ["maxio", "custom"] as const) {
+      const { adapter, ctx } = setup(provider);
+      const { url, headers } = await adapter.presignPut(ctx, "u/a.json", {
+        ttl: 900,
+        signedAt,
+        contentType: "application/json",
+        contentLength: 2,
+        ifNoneMatch: true,
+      });
+      expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe("host");
+      expect(headers).toEqual({ "content-type": "application/json" });
+    }
+  });
+
+  test("a contentLength that is not a whole number of bytes throws", async () => {
+    const { adapter, ctx } = setup("minio");
+    await expect(
+      adapter.presignPut(ctx, "k", { ttl: 60, signedAt, contentLength: -1 }),
+    ).rejects.toThrow(/contentLength/);
   });
 });
 

@@ -59,6 +59,13 @@ export type Capabilities = {
   corsReadable: boolean;
   /** The store keeps `Cache-Control` and `Content-Disposition` set at write time (MaxIO drops both). */
   storedHeaders: boolean;
+  /**
+   * A presigned PUT may sign `content-length` and the store refuses a body of
+   * another length (MaxIO refuses any signed header but `host`).
+   */
+  signedContentLength: boolean;
+  /** The store honours a signed `If-None-Match: *` on PUT (412 once the key exists). */
+  conditionalPut: boolean;
 };
 
 export type Limits = { bytes?: number; count?: number };
@@ -76,6 +83,8 @@ export type StoreConfig = {
   maxSize?: number;
   accept?: string[];
   linkTtl: number;
+  /** How long an upload link (single PUT or multipart part) stays valid; at most `maxLinkTtl`. */
+  uploadTtl: number;
   pendingTtl: number;
   expireAfter?: number;
   publicBaseUrl?: string;

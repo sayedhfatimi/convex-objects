@@ -5,6 +5,7 @@ import type {
   ObjectAdapter,
   ObjectMeta,
   PutBody,
+  PutConditions,
   SignOptions,
   WriteHeaders,
 } from "../types.js";
@@ -34,22 +35,39 @@ export async function presignPut(
   caps: Capabilities,
   ctx: AdapterContext,
   key: string,
-  o: SignOptions & WriteHeaders,
+  o: SignOptions & WriteHeaders & PutConditions,
 ): Promise<{ url: string; headers: Record<string, string> }> {
   checkTtl(caps, o.ttl);
   checkStoredHeaders(caps, o);
+  const { contentLength } = o;
+  if (
+    contentLength !== undefined &&
+    (!Number.isInteger(contentLength) || contentLength < 0)
+  ) {
+    throw new Error(
+      `contentLength must be a whole number of bytes, got ${contentLength}`,
+    );
+  }
   const t = targetOf(ctx);
-  const headers = writeHeaders(o);
+  const written = writeHeaders(o);
   // Where the store enforces signed headers, the uploader can't send another
-  // type; elsewhere (MaxIO rejects them) only `host` is signed and the
-  // headers still go out, so the object gets them.
-  const signHeaders = caps.signedContentType && Object.keys(headers).length > 0;
+  // type; elsewhere (MaxIO rejects them) the write headers are left unsigned
+  // and still go out, so the object gets them.
+  const signed: Record<string, string> = caps.signedContentType
+    ? { ...written }
+    : {};
+  // The size and the condition are only worth sending signed: unsigned, the
+  // uploader could drop them. Without the capability they are left out.
+  if (contentLength !== undefined && caps.signedContentLength) {
+    signed["content-length"] = String(contentLength);
+  }
+  if (o.ifNoneMatch && caps.conditionalPut) signed["if-none-match"] = "*";
   const url = await presign(t, "PUT", objectUrl(t, key), {
     ttl: o.ttl,
     signedAt: o.signedAt,
-    ...(signHeaders ? { headers } : {}),
+    ...(Object.keys(signed).length > 0 ? { headers: signed } : {}),
   });
-  return { url, headers };
+  return { url, headers: { ...written, ...signed } };
 }
 
 /**

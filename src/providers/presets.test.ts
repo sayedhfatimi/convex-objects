@@ -14,6 +14,7 @@ import { objectUrl, resolveTarget } from "./s3/target.js";
 const base = {
   keyPrefix: "",
   linkTtl: 3600,
+  uploadTtl: 900,
   pendingTtl: 86_400,
   immutable: false,
   tombstoneRetention: 0,
@@ -118,6 +119,31 @@ describe("capabilitiesOf", () => {
     expect(capabilitiesOf(store({ provider: "convex" })).storedHeaders).toBe(
       false,
     );
+  });
+  test("signedContentLength and conditionalPut per preset", () => {
+    const of = (name: keyof typeof PRESETS) => {
+      const c = PRESETS[name].capabilities;
+      return [c.signedContentLength, c.conditionalPut];
+    };
+    expect(of("s3")).toEqual([true, true]);
+    expect(of("r2")).toEqual([true, true]);
+    // MinIO and MaxIO: what the integration probe measured.
+    expect(of("minio")).toEqual([true, true]);
+    expect(of("maxio")).toEqual([false, false]);
+    for (const name of ["gcs", "b2", "spaces", "wasabi"] as const) {
+      expect([name, ...of(name)]).toEqual([name, true, false]);
+    }
+    for (const name of ["railway", "custom"] as const) {
+      expect([name, ...of(name)]).toEqual([name, false, false]);
+    }
+    expect(FULL_CAPABILITIES).toMatchObject({
+      signedContentLength: true,
+      conditionalPut: true,
+    });
+    expect(capabilitiesOf(store({ provider: "convex" }))).toMatchObject({
+      signedContentLength: false,
+      conditionalPut: false,
+    });
   });
   test("r2 needs equal parts; gcs has no batch delete", () => {
     const m = capabilitiesOf(store({ provider: "r2" })).multipart;

@@ -29,6 +29,16 @@ describe("fake adapter", () => {
     expect(page2.items.map((i) => i.key)).toEqual(["u/b.txt"]);
     expect(page2.cursor).toBeUndefined();
   });
+  test("presignPut returns content-length and if-none-match only where capable", async () => {
+    const o = { ttl: 60, signedAt: 0, contentLength: 7, ifNoneMatch: true };
+    expect((await createFakeAdapter().presignPut(ctx, "k", o)).headers).toEqual(
+      { "content-length": "7", "if-none-match": "*" },
+    );
+    const without = createFakeAdapter({
+      capabilities: { signedContentLength: false, conditionalPut: false },
+    });
+    expect((await without.presignPut(ctx, "k", o)).headers).toEqual({});
+  });
   test("copies and deletes", async () => {
     const a = createFakeAdapter();
     await a.put(ctx, "a", "data", { contentLength: 4 });

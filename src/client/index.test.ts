@@ -65,6 +65,16 @@ describe("constructor", () => {
     expect(make({ a: { ...minio, keyPrefix: "" } })).not.toThrow();
   });
 
+  test("rejects an uploadTtl above the provider's maxLinkTtl", () => {
+    expect(make({ a: { ...minio, uploadTtl: "8d" } })).toThrow(
+      /store a: uploadTtl of 691200 s is over .*maxLinkTtl/,
+    );
+    expect(make({ a: { ...minio, uploadTtl: "7d" } })).not.toThrow();
+    expect(make({ a: { ...minio, uploadTtl: "soon" } })).toThrow(
+      /invalid duration/,
+    );
+  });
+
   test("rejects a keyPrefix on a Convex store", () => {
     expect(make({ a: { provider: "convex", keyPrefix: "u/" } })).toThrow(
       /keyPrefix/,
@@ -118,6 +128,7 @@ describe("config", () => {
       keyPrefix: "",
       maxSize: 2e9,
       linkTtl: 900,
+      uploadTtl: 900,
       pendingTtl: 86_400,
       tombstoneRetention: 30 * 86_400,
       multipartThreshold: 100 * 1024 ** 2,
