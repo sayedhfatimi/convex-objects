@@ -1,6 +1,9 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import {
+  vJobItemStatus,
+  vJobKind,
+  vJobProgress,
   vObjectOrigin,
   vObjectStatus,
   vRuntimeConfig,
@@ -147,6 +150,64 @@ export default defineSchema({
     bytes: v.number(),
     count: v.number(),
   }).index("by_scope", ["store", "scope", "tenant", "owner"]),
+
+  /**
+   * Background jobs (copies, moves, URL transfers; later adoption and
+   * prefix deletes). `params` are the job's own arguments, by kind; a URL
+   * and its headers (a write capability someone else signed) are dropped
+   * from them once the job finishes. Never a credential.
+   */
+  jobs: defineTable({
+    kind: vJobKind,
+    status: v.union(
+      v.literal("running"),
+      v.literal("done"),
+      v.literal("failed"),
+    ),
+    params: v.any(),
+    /** The config the job was started under: every step reads its stores from it. */
+    configHash: v.string(),
+    progress: vJobProgress,
+    /** The next page of a paged job's enumeration; absent once every page is read. */
+    cursor: v.optional(v.string()),
+    error: v.optional(v.string()),
+    createdAt: v.number(),
+    finishedAt: v.optional(v.number()),
+  }),
+
+  /** One object of a job, with what its transfer has done so far (so a failed step resumes). */
+  jobItems: defineTable({
+    jobId: v.id("jobs"),
+    /** The object the item is about: the source of a copy or move, the restored or created object. */
+    objectId: v.optional(v.id("objects")),
+    /** The source key (the created object's key for `createFromUrl`; empty until Convex chooses it). */
+    key: v.string(),
+    status: vJobItemStatus,
+    /** A multipart transfer's upload, the next part to send and every part's etag so far. */
+    uploadId: v.optional(v.string()),
+    nextPart: v.optional(v.number()),
+    etags: v.array(v.string()),
+    bytesDone: v.number(),
+    error: v.optional(v.string()),
+    /** The source's store and etag when the item began: a move repoints only an unchanged source. */
+    srcStore: v.optional(v.string()),
+    srcEtag: v.optional(v.string()),
+    /** The bytes to transfer. */
+    size: v.optional(v.number()),
+    /** The destination row (a copy's new object, or a move's until it is repointed) and key. */
+    destId: v.optional(v.id("objects")),
+    destKey: v.optional(v.string()),
+    /** How the bytes move, chosen on the first step (`transfer.ts`). */
+    method: v.optional(
+      v.union(
+        v.literal("server"),
+        v.literal("partCopy"),
+        v.literal("stream"),
+        v.literal("multipart"),
+      ),
+    ),
+    partSize: v.optional(v.number()),
+  }).index("by_job_status", ["jobId", "status"]),
 
   /** Every distinct config the app has passed; the newest is the current one. */
   config: defineTable({

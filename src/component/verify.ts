@@ -186,7 +186,7 @@ export const load = internalQuery({
 });
 
 /** A provider error that retrying won't fix: a 4xx other than a timeout or throttling. */
-function isPermanent(data: ObjectsErrorData): boolean {
+export function isPermanent(data: ObjectsErrorData): boolean {
   const s = data.status;
   return (
     data.code === "PROVIDER" &&
@@ -199,7 +199,7 @@ function isPermanent(data: ObjectsErrorData): boolean {
 }
 
 /** Why `meta` fails the store's checks for an upload declared as `declaredType`, or `null` if it passes. */
-function refusal(
+export function refusal(
   store: StoreConfig,
   name: string,
   meta: ObjectMeta | null,
@@ -511,115 +511,126 @@ export const accept = internalMutation({
     etag: v.string(),
   },
   returns: v.union(v.null(), v.string()),
-  handler: async (ctx, { id, key, size, etag }) => {
-    const row = await ctx.db.get(id);
-    if (row === null) return null;
-    const upload = awaited(row);
-    if (upload === null || upload.key !== key) {
-      const gone = row.status === "deleting" || row.status === "deleted";
-      return gone && !(await keyHeld(ctx, row.store, key, id))
-        ? "the object was deleted while its upload was verified"
-        : null;
-    }
-    // Two rows never claim one key (a Convex file reported for both): the
-    // bytes are the other row's, so they are left alone.
-    if (await keyHeld(ctx, row.store, key, id)) {
-      const reason = `key "${key}" is held by another object`;
-      if (upload.replacement) await failReplacement(ctx, row, reason, true);
-      else await fail(ctx, row, reason, true);
-      return null;
-    }
-    const found = await configForRow(ctx, row);
-    if (found === null) return "the upload can't be accepted";
-    const { config, store } = found;
-    // The quota's bytes are re-checked against the real size: a declared
-    // size is only the uploader's word. The count was settled at creation.
-    const declared = upload.declaredSize ?? 0;
-    const delta = size - versionBytes(row);
-    if (delta > 0) {
-      try {
-        await reserve(ctx, store, row.tenant, row.owner, delta, 0, "bytes");
-      } catch (e) {
-        if (!(e instanceof ObjectsError) || e.data.code !== "QUOTA") throw e;
-        return `${size} bytes stored, ${declared} declared: ${e.data.message}`;
-      }
-    } else if (delta < 0) {
-      await adjust(ctx, store, row.tenant, row.owner, { bytes: delta });
-    }
-    const now = Date.now();
-    const expireAfter = store.config.expireAfter;
-    const fromStore =
-      expireAfter === undefined ? undefined : now + expireAfter * 1000;
-    const replacing = row.replacing;
-    let expiresAt: number | undefined;
-    if (upload.replacement && replacing !== undefined) {
-      expiresAt = replacing.expiresAt ?? fromStore ?? row.expiresAt;
-      // The previous version's key, deleted now and once more when a link
-      // still live for it expires.
-      const added =
-        row.key !== undefined && row.key !== key
-          ? keyStrays(row.key, row.linkIssuedAt, store, now)
-          : [];
-      let strays = row.strays;
-      for (const s of added) strays = addStray(strays, s);
-      // The key's latest link: the replacement's (for an in-place key, the
-      // later of the two).
-      const linkIssuedAt =
-        row.key === key
-          ? Math.max(row.linkIssuedAt ?? 0, replacing.linkIssuedAt ?? 0) ||
-            undefined
-          : replacing.linkIssuedAt;
-      await ctx.db.patch(id, {
-        linkIssuedAt,
-        status: "ready",
-        key,
-        size,
-        etag,
-        readyAt: now,
-        replacing: undefined,
-        failure: undefined,
-        ...(replacing.contentType === undefined
-          ? {}
-          : { contentType: replacing.contentType }),
-        ...(replacing.declaredSize === undefined
-          ? {}
-          : { declaredSize: replacing.declaredSize }),
-        ...(expiresAt === undefined ? {} : { expiresAt }),
-        ...(added.length > 0 ? { strays } : {}),
-      });
-      await syncStrayKeys(ctx, id);
-      // Housekeeping deletes the previous version's bytes.
-      await scheduleStrays(ctx, id, added, now);
-    } else {
-      expiresAt = row.expiresAt ?? fromStore;
-      await ctx.db.patch(id, {
-        status: "ready",
-        size,
-        etag,
-        readyAt: now,
-        uploadId: undefined,
-        pendingExpiresAt: undefined,
-        ...(expiresAt === undefined ? {} : { expiresAt }),
-      });
-    }
-    if (expiresAt !== undefined) {
-      await ctx.scheduler.runAt(expiresAt, internal.housekeeping.due, { id });
-    }
-    await enqueueUploaded(ctx, config, {
-      id: id as unknown as ObjectId,
-      store: row.store,
-      key,
-      owner: row.owner,
-      ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
-      size,
-      contentType:
-        (upload.replacement ? replacing?.contentType : row.contentType) ?? "",
-      replaced: upload.replacement,
-      completedBy: upload.completedBy ?? "app",
-    });
-    return null;
-  },
+  handler: (ctx, args) => acceptUpload(ctx, args),
 });
+
+/** `accept`, in the caller's transaction (server writes and transfers settle their own uploads). */
+export async function acceptUpload(
+  ctx: MutationCtx,
+  {
+    id,
+    key,
+    size,
+    etag,
+  }: { id: Id<"objects">; key: string; size: number; etag: string },
+): Promise<string | null> {
+  const row = await ctx.db.get(id);
+  if (row === null) return null;
+  const upload = awaited(row);
+  if (upload === null || upload.key !== key) {
+    const gone = row.status === "deleting" || row.status === "deleted";
+    return gone && !(await keyHeld(ctx, row.store, key, id))
+      ? "the object was deleted while its upload was verified"
+      : null;
+  }
+  // Two rows never claim one key (a Convex file reported for both): the
+  // bytes are the other row's, so they are left alone.
+  if (await keyHeld(ctx, row.store, key, id)) {
+    const reason = `key "${key}" is held by another object`;
+    if (upload.replacement) await failReplacement(ctx, row, reason, true);
+    else await fail(ctx, row, reason, true);
+    return null;
+  }
+  const found = await configForRow(ctx, row);
+  if (found === null) return "the upload can't be accepted";
+  const { config, store } = found;
+  // The quota's bytes are re-checked against the real size: a declared
+  // size is only the uploader's word. The count was settled at creation.
+  const declared = upload.declaredSize ?? 0;
+  const delta = size - versionBytes(row);
+  if (delta > 0) {
+    try {
+      await reserve(ctx, store, row.tenant, row.owner, delta, 0, "bytes");
+    } catch (e) {
+      if (!(e instanceof ObjectsError) || e.data.code !== "QUOTA") throw e;
+      return `${size} bytes stored, ${declared} declared: ${e.data.message}`;
+    }
+  } else if (delta < 0) {
+    await adjust(ctx, store, row.tenant, row.owner, { bytes: delta });
+  }
+  const now = Date.now();
+  const expireAfter = store.config.expireAfter;
+  const fromStore =
+    expireAfter === undefined ? undefined : now + expireAfter * 1000;
+  const replacing = row.replacing;
+  let expiresAt: number | undefined;
+  if (upload.replacement && replacing !== undefined) {
+    expiresAt = replacing.expiresAt ?? fromStore ?? row.expiresAt;
+    // The previous version's key, deleted now and once more when a link
+    // still live for it expires.
+    const added =
+      row.key !== undefined && row.key !== key
+        ? keyStrays(row.key, row.linkIssuedAt, store, now)
+        : [];
+    let strays = row.strays;
+    for (const s of added) strays = addStray(strays, s);
+    // The key's latest link: the replacement's (for an in-place key, the
+    // later of the two).
+    const linkIssuedAt =
+      row.key === key
+        ? Math.max(row.linkIssuedAt ?? 0, replacing.linkIssuedAt ?? 0) ||
+          undefined
+        : replacing.linkIssuedAt;
+    await ctx.db.patch(id, {
+      linkIssuedAt,
+      status: "ready",
+      key,
+      size,
+      etag,
+      readyAt: now,
+      replacing: undefined,
+      failure: undefined,
+      ...(replacing.contentType === undefined
+        ? {}
+        : { contentType: replacing.contentType }),
+      ...(replacing.declaredSize === undefined
+        ? {}
+        : { declaredSize: replacing.declaredSize }),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+      ...(added.length > 0 ? { strays } : {}),
+    });
+    await syncStrayKeys(ctx, id);
+    // Housekeeping deletes the previous version's bytes.
+    await scheduleStrays(ctx, id, added, now);
+  } else {
+    expiresAt = row.expiresAt ?? fromStore;
+    await ctx.db.patch(id, {
+      status: "ready",
+      size,
+      etag,
+      readyAt: now,
+      uploadId: undefined,
+      pendingExpiresAt: undefined,
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    });
+  }
+  if (expiresAt !== undefined) {
+    await ctx.scheduler.runAt(expiresAt, internal.housekeeping.due, { id });
+  }
+  await enqueueUploaded(ctx, config, {
+    id: id as unknown as ObjectId,
+    store: row.store,
+    key,
+    owner: row.owner,
+    ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
+    size,
+    contentType:
+      (upload.replacement ? replacing?.contentType : row.contentType) ?? "",
+    replaced: upload.replacement,
+    completedBy: upload.completedBy ?? "app",
+  });
+  return null;
+}
 
 /**
  * Marks a pending row `failed` with `reason` and releases its reservation,
@@ -672,44 +683,63 @@ export const reject = internalMutation({
     startedAt: v.optional(v.number()),
   },
   returns: v.null(),
-  handler: async (
-    ctx,
-    { id, reason, uploadOpen, key, attempt, uploadId, startedAt },
-  ) => {
-    const row = await ctx.db.get(id);
-    if (row === null) return null;
-    const upload = awaited(row);
-    const current =
-      upload !== null &&
-      (key === undefined || upload.key === key) &&
-      (attempt === undefined || row.replacing?.attempt === attempt);
-    if (upload === null || !current) {
-      // The row moved on (superseded, deleted): an open multipart that
-      // couldn't be aborted is kept as a stray, so the abort is retried.
-      if (uploadOpen === true && key !== undefined && uploadId !== undefined) {
-        const stray = {
-          key,
-          uploadId,
-          ...(startedAt === undefined ? {} : { startedAt }),
-        };
-        await ctx.db.patch(id, { strays: addStray(row.strays, stray) });
-        await syncStrayKeys(ctx, id);
-        await scheduleStrays(ctx, id, [stray], Date.now());
-      }
-      return null;
-    }
-    if (upload.replacement) {
-      await failReplacement(ctx, row, reason, uploadOpen !== true);
-    } else {
-      await fail(ctx, row, reason, uploadOpen !== true);
-      // An upload left open is aborted by the failure's cleanup, now.
-      if (uploadOpen === true) {
-        await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id });
-      }
+  handler: (ctx, args) => rejectUpload(ctx, args),
+});
+
+/** `reject`, in the caller's transaction. */
+export async function rejectUpload(
+  ctx: MutationCtx,
+  {
+    id,
+    reason,
+    uploadOpen,
+    key,
+    attempt,
+    uploadId,
+    startedAt,
+  }: {
+    id: Id<"objects">;
+    reason: string;
+    uploadOpen?: boolean;
+    key?: string;
+    attempt?: string;
+    uploadId?: string;
+    startedAt?: number;
+  },
+): Promise<null> {
+  const row = await ctx.db.get(id);
+  if (row === null) return null;
+  const upload = awaited(row);
+  const current =
+    upload !== null &&
+    (key === undefined || upload.key === key) &&
+    (attempt === undefined || row.replacing?.attempt === attempt);
+  if (upload === null || !current) {
+    // The row moved on (superseded, deleted): an open multipart that
+    // couldn't be aborted is kept as a stray, so the abort is retried.
+    if (uploadOpen === true && key !== undefined && uploadId !== undefined) {
+      const stray = {
+        key,
+        uploadId,
+        ...(startedAt === undefined ? {} : { startedAt }),
+      };
+      await ctx.db.patch(id, { strays: addStray(row.strays, stray) });
+      await syncStrayKeys(ctx, id);
+      await scheduleStrays(ctx, id, [stray], Date.now());
     }
     return null;
-  },
-});
+  }
+  if (upload.replacement) {
+    await failReplacement(ctx, row, reason, uploadOpen !== true);
+  } else {
+    await fail(ctx, row, reason, uploadOpen !== true);
+    // An upload left open is aborted by the failure's cleanup, now.
+    if (uploadOpen === true) {
+      await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id });
+    }
+  }
+  return null;
+}
 
 /**
  * The sweep found no valid upload (its stray bytes are deleted, its

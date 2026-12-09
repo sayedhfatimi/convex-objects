@@ -65,9 +65,9 @@ export function createS3Adapter(capabilities: Capabilities): ObjectAdapter {
       return createMultipart(ctx, key, o);
     },
     uploadPart,
-    uploadPartCopy: async (ctx, key, uploadId, n, fromKey, range) => {
+    uploadPartCopy: async (ctx, key, uploadId, n, fromKey, range, o) => {
       need("uploadPartCopy", "copying a part server-side");
-      return uploadPartCopy(ctx, key, uploadId, n, fromKey, range);
+      return uploadPartCopy(ctx, key, uploadId, n, fromKey, range, o);
     },
     completeMultipart,
     abortMultipart,

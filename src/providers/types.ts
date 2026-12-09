@@ -139,6 +139,7 @@ export interface ObjectAdapter {
     body: ReadableStream,
     contentLength: number,
   ): Promise<string>;
+  /** As `copy`, the source may sit in `fromTarget`'s bucket on the same endpoint. */
   uploadPartCopy(
     ctx: AdapterContext,
     key: string,
@@ -146,6 +147,7 @@ export interface ObjectAdapter {
     partNumber: number,
     fromKey: string,
     range: [number, number],
+    o?: { fromTarget?: S3Target },
   ): Promise<string>;
   completeMultipart(
     ctx: AdapterContext,

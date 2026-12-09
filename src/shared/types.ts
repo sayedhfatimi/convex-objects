@@ -181,6 +181,46 @@ export type DeletedEvent = {
   tenant?: string;
 };
 
+export type JobKind =
+  | "copy"
+  | "move"
+  | "copyToUrl"
+  | "restore"
+  | "createFromUrl"
+  | "adopt"
+  | "reconcile"
+  | "deletePrefix";
+
+export type JobItemStatus =
+  | "queued"
+  | "running"
+  | "done"
+  | "failed"
+  | "missing";
+
+/** A background job as the app sees it: never its parameters (a URL may be a write capability). */
+export type JobStatus = {
+  id: string;
+  kind: JobKind;
+  status: "running" | "done" | "failed";
+  /** Objects done, bytes moved, items failed. */
+  progress: { objects: number; bytes: number; failed: number };
+  /** Why the job failed: every item failed, and this is the first one's reason. */
+  error?: string;
+  createdAt: number;
+  finishedAt?: number;
+};
+
+/** One item of a job, as `jobs.items` reports it. */
+export type JobItem = {
+  id: string;
+  objectId?: ObjectId;
+  key: string;
+  status: JobItemStatus;
+  bytesDone: number;
+  error?: string;
+};
+
 /**
  * The most rows one transactional batch writes and signs: the measured safe
  * share of a mutation's or query's 1 s limit (about 0.5 s for 1000 signatures).

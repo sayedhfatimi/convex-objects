@@ -108,7 +108,8 @@ export async function syncStrayKeys(
     .withIndex("by_object", (q) => q.eq("object", id))
     .collect();
   for (const entry of held) {
-    // A row's store never changes: an entry still owed stays as it is.
+    // A row's store changes only on a move, which hands its strays to the
+    // row left at the old store first: an entry still owed stays as it is.
     if (!owed.delete(entry.key)) await ctx.db.delete(entry._id);
   }
   if (row === null) return;
