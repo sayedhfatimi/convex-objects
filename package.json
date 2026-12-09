@@ -37,6 +37,7 @@
     "dist",
     "src",
     "!dist/**/*.test.*",
+    "!dist/**/*.test-d.*",
     "!src/**/*.test.ts",
     "!src/**/*.test-d.ts",
     "!dist/providers/fake.*",
