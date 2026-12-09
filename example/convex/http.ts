@@ -21,4 +21,20 @@ http.route({
   }),
 });
 
+/**
+ * A redirect for the runtime probes (`backendProbes.redirects`): GET and PUT
+ * answer 302 to a host that never resolves, so the probes see what
+ * `redirect: "manual"` hands back, and that a GET follows it and a PUT
+ * doesn't.
+ */
+const redirect = httpAction(
+  async () =>
+    new Response(null, {
+      status: 302,
+      headers: { location: "https://x.example/y" },
+    }),
+);
+http.route({ path: "/probes/redirect", method: "GET", handler: redirect });
+http.route({ path: "/probes/redirect", method: "PUT", handler: redirect });
+
 export default http;

@@ -24,14 +24,14 @@
     "build": "tsc --project ./tsconfig.build.json",
     "build:codegen": "bunx convex codegen --component-dir ./src/component && tsc -p tsconfig.build.json",
     "build:clean": "rm -rf dist *.tsbuildinfo && bun run build:codegen",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p example/convex && tsc --noEmit -p example/web",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p example/convex && tsc --noEmit -p example/web && tsc --noEmit -p example/scripts",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "vitest run --typecheck",
     "test:integration": "vitest run --typecheck -c vitest.integration.config.ts",
     "test:watch": "vitest --typecheck --clearScreen false",
     "dev:web": "vite example/web",
-    "check": "biome check . && tsc --noEmit && tsc --noEmit -p example/convex && tsc --noEmit -p example/web && vitest run --typecheck"
+    "check": "biome check . && tsc --noEmit && tsc --noEmit -p example/convex && tsc --noEmit -p example/web && tsc --noEmit -p example/scripts && vitest run --typecheck"
   },
   "files": [
     "dist",

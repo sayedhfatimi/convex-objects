@@ -6,6 +6,10 @@
 #   export S3_TEST_TARGETS="$(scripts/s3-up.sh | sed -n 's/^S3_TEST_TARGETS=//p')"
 #   bun run test:integration
 #
+# With CO_NETWORK set, both containers also join that docker network (created
+# if missing), where a self-hosted Convex backend reaches them as
+# http://co-minio:9000 and http://co-maxio:9000 (scripts/convex-up.sh).
+#
 # The credentials are throwaway test values for these local containers only.
 # The containers keep running; remove them with `docker rm -f co-minio co-maxio`.
 set -euo pipefail
@@ -52,6 +56,14 @@ wait_up() { # port
 
 start co-minio "$MINIO_IMAGE" "$MINIO_PORT" server /data
 start co-maxio "$MAXIO_IMAGE" "$MAXIO_PORT"
+if [ -n "${CO_NETWORK:-}" ]; then
+  docker network inspect "$CO_NETWORK" >/dev/null 2>&1 ||
+    docker network create "$CO_NETWORK" >/dev/null
+  for name in co-minio co-maxio; do
+    # Already joined is fine.
+    docker network connect "$CO_NETWORK" "$name" 2>/dev/null || true
+  done
+fi
 wait_up "$MINIO_PORT"
 wait_up "$MAXIO_PORT"
 

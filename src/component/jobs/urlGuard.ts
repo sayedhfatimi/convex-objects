@@ -12,9 +12,10 @@ import { ObjectsError } from "../../shared/types.js";
  * rules for one call (a self-hosted backup target on the LAN); the scheme
  * must still be http or https and redirects stay capped and checked.
  *
- * TODO(Task 15): probe in the Convex runtime that `redirect: "manual"`
- * hands back the real 3xx with its `Location` (not an opaque status 0);
- * unit tests can't show it.
+ * The Convex runtime's `redirect: "manual"` hands back the real 3xx with
+ * its `Location` (status 302, type `basic`; not a browser's opaque status
+ * 0): the self-hosted backend probe (`example/convex/backendProbes.ts`,
+ * run in CI) checks it, and that a GET follows and an upload refuses.
  *
  * URLs the component makes itself skip it: Convex storage upload and
  * serving URLs (which carry `CONVEX_CLOUD_ORIGIN`, often http or private on

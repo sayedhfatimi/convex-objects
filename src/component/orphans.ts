@@ -64,8 +64,9 @@ export async function sweepConvexWrites(
  * that instant instead, and the next run starts with the whole group.
  * Only a page that is a single instant from end to end is taken as it is,
  * so the sweep moves on: it needs more than `cap` files with one
- * `_creationTime`, which Convex doesn't assign (each file is stored in its
- * own transaction).
+ * `_creationTime`. Convex rarely gives two files one: of 50 stored at once
+ * from one action on a self-hosted backend, two shared one in one run of
+ * the backend probe (`example/convex/backendProbes.ts`) and none in others.
  */
 export function pageOf<T extends { _creationTime: number }>(
   read: T[],

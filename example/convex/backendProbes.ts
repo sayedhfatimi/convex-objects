@@ -1,0 +1,571 @@
+/**
+ * The self-hosted runtime check CI runs on every PR
+ * (`example/scripts/backend-probes.ts` drives these against a real
+ * self-hosted backend; see the `backend` job in `.github/workflows/ci.yml`).
+ * Every function is INTERNAL. Two mounts are used:
+ *
+ * - `objects` (the example app's own, `objects.ts`): links signed in a
+ *   mutation and a query and used with `fetch`, a Convex-storage upload and
+ *   ranged read, URL transfers against a redirect.
+ * - `backendProbes` (below): Convex stores with a 1 s `pendingTtl` and
+ *   `uploadTtl` (so the orphan sweep's horizon is as short as it gets), and
+ *   the MinIO store with room for 200 MiB in one PUT.
+ *
+ * The owner of every probe object is the app's own `probes` user: these
+ * functions have no caller identity, and nothing here takes an owner from
+ * its arguments, except the adopt probe's per-run owner name.
+ */
+import { v } from "convex/values";
+import {
+  type JobStatus,
+  type ObjectId,
+  Objects,
+  type StoreInput,
+  type UploadTarget,
+} from "../../src/client/index.js";
+import { components, internal } from "./_generated/api";
+import {
+  type ActionCtx,
+  internalAction,
+  internalMutation,
+  internalQuery,
+} from "./_generated/server";
+import { objects } from "./objects";
+
+const OWNER = "probes";
+const MiB = 1024 ** 2;
+const env = process.env;
+
+const quick = {
+  provider: "convex",
+  maxSize: "1 GiB",
+  pendingTtl: "1s",
+  uploadTtl: "1s",
+} as const;
+
+/** The `backendProbes` mount's stores; `local` is the MinIO container, as `objects.ts` declares it. */
+const stores: Record<string, StoreInput> = {
+  quick,
+  quick2: quick,
+  ...(env.LOCAL_S3_ENDPOINT && env.LOCAL_S3_BUCKET
+    ? {
+        local: {
+          provider: "minio",
+          endpoint: env.LOCAL_S3_ENDPOINT,
+          bucket: env.LOCAL_S3_BUCKET,
+          keyPrefix: "backend-probes/",
+          maxSize: "1 GiB",
+          multipartThreshold: "1 GiB",
+        },
+      }
+    : {}),
+};
+
+export const probeObjects = new Objects(components.backendProbes, {
+  credentials: internal.objects.credentials,
+  stores,
+});
+
+const instances = { objects, backendProbes: probeObjects };
+const vMount = v.union(v.literal("objects"), v.literal("backendProbes"));
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Polls until the object is no longer `pending` (or `replacing`). */
+async function settled(
+  ctx: ActionCtx,
+  o: Objects,
+  id: ObjectId,
+  timeoutMs = 120_000,
+): Promise<string> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const info = await o.get(ctx, id);
+    if (info === null) return "gone";
+    if (info.status !== "pending" && info.status !== "replacing") {
+      return info.status;
+    }
+    if (Date.now() > until) throw new Error(`${id} still ${info.status}`);
+    await sleep(250);
+  }
+}
+
+/** Polls a job until it is no longer `running`. */
+async function finished(
+  ctx: ActionCtx,
+  o: Objects,
+  jobId: string,
+  timeoutMs = 600_000,
+): Promise<JobStatus> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const job = await o.job(ctx, jobId);
+    if (job === null) throw new Error(`job ${jobId} not found`);
+    if (job.status !== "running") return job;
+    if (Date.now() > until) throw new Error(`job ${jobId} still running`);
+    await sleep(500);
+  }
+}
+
+/** Byte `i` of the probes' repeating pattern. */
+const patternByte = (i: number) => (i * 31 + 7) & 0xff;
+
+function pattern(from: number, length: number): Uint8Array<ArrayBuffer> {
+  const b = new Uint8Array(length);
+  for (let i = 0; i < length; i++) b[i] = patternByte(from + i);
+  return b;
+}
+
+/** `size` bytes of the pattern as a stream of 1 MiB chunks: never all in memory. */
+function patternStream(size: number): ReadableStream<Uint8Array> {
+  let sent = 0;
+  return new ReadableStream({
+    pull(c) {
+      if (sent >= size) return c.close();
+      const n = Math.min(MiB, size - sent);
+      c.enqueue(pattern(sent, n));
+      sent += n;
+    },
+  });
+}
+
+const equalBytes = (a: Uint8Array, b: Uint8Array) =>
+  a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** Reads `[start, end]` of a link with a `Range` request: the status and whether the bytes are the pattern's. */
+async function rangeMatches(
+  url: string,
+  start: number,
+  end: number,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; equal: boolean }> {
+  const res = await fetch(url, {
+    headers: { ...headers, range: `bytes=${start}-${end}` },
+  });
+  const got = new Uint8Array(await res.arrayBuffer());
+  return {
+    status: res.status,
+    equal: equalBytes(got, pattern(start, end - start + 1)),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Links signed in a mutation and a query (the `objects` mount, MinIO store).
+
+/** An upload link signed in a mutation. */
+type Signed = { id: ObjectId; target: UploadTarget };
+
+export const signUpload = internalMutation({
+  args: { size: v.number() },
+  handler: async (ctx, { size }): Promise<Signed> =>
+    await objects.createUpload(ctx, {
+      store: "local",
+      owner: OWNER,
+      contentType: "text/plain",
+      size,
+    }),
+});
+
+/** A download link signed in a query. */
+export const signDownload = internalQuery({
+  args: { id: v.string() },
+  handler: async (ctx, { id }): Promise<string | null> =>
+    await objects.downloadUrl(ctx, id as ObjectId),
+});
+
+export const signedLinks = internalAction({
+  args: {},
+  handler: async (
+    ctx,
+  ): Promise<{
+    putStatus: number;
+    status: string;
+    getStatus: number | null;
+    bytesEqual: boolean;
+  }> => {
+    const body = `signed in a mutation at ${new Date().toISOString()}`;
+    const { id, target } = await ctx.runMutation(
+      internal.backendProbes.signUpload,
+      { size: body.length },
+    );
+    if (target.kind !== "put") throw new Error(`a ${target.kind} target`);
+    const { "content-length": _, ...headers } = target.headers;
+    const put = await fetch(target.url, { method: "PUT", headers, body });
+    await put.body?.cancel();
+    await objects.completeUpload(ctx, { id });
+    const status = await settled(ctx, objects, id);
+    const url = await ctx.runQuery(internal.backendProbes.signDownload, { id });
+    const got = url === null ? null : await fetch(url);
+    const text = got === null ? null : await got.text();
+    await objects.delete(ctx, id);
+    return {
+      putStatus: put.status,
+      status,
+      getStatus: got?.status ?? null,
+      bytesEqual: text === body,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Convex storage: an upload through the component and a ranged read.
+
+export const signConvexUpload = internalMutation({
+  args: { size: v.number() },
+  handler: async (ctx, { size }): Promise<Signed> =>
+    await objects.createUpload(ctx, {
+      store: "convex",
+      owner: OWNER,
+      contentType: "application/octet-stream",
+      size,
+    }),
+});
+
+export const convexStorage = internalAction({
+  args: {},
+  handler: async (
+    ctx,
+  ): Promise<{
+    id: string;
+    postStatus: number;
+    status: string;
+    ranged: { status: number; equal: boolean };
+    wholeEqual: boolean;
+  }> => {
+    const size = 4096;
+    const { id, target } = await ctx.runMutation(
+      internal.backendProbes.signConvexUpload,
+      { size },
+    );
+    if (target.kind !== "convex") throw new Error(`a ${target.kind} target`);
+    const post = await fetch(target.url, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: pattern(0, size),
+    });
+    const { storageId } = (await post.json()) as { storageId: string };
+    await objects.completeUpload(ctx, { id, storageId });
+    const status = await settled(ctx, objects, id);
+    const link = await objects.read(ctx, id);
+    if (link === null) throw new Error(`${id} has no link`);
+    const ranged = await rangeMatches(link.url, 100, 199, link.headers);
+    const url = await ctx.runQuery(internal.backendProbes.signDownload, { id });
+    const whole =
+      url === null
+        ? null
+        : new Uint8Array(await (await fetch(url)).arrayBuffer());
+    // Kept: the export probe looks for this mount's files.
+    return {
+      id,
+      postStatus: post.status,
+      status,
+      ranged,
+      wholeEqual: whole !== null && equalBytes(whole, pattern(0, size)),
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 200 MiB streamed into MinIO, then moved into Convex storage.
+
+export const bigMove = internalAction({
+  args: { mib: v.optional(v.number()) },
+  handler: async (ctx, { mib = 200 }) => {
+    const size = mib * MiB;
+    const { id, target } = await probeObjects.createUpload(ctx, {
+      store: "local",
+      owner: OWNER,
+      contentType: "application/octet-stream",
+      size,
+    });
+    if (target.kind !== "put") throw new Error(`a ${target.kind} target`);
+    const started = Date.now();
+    const put = await fetch(target.url, {
+      method: "PUT",
+      headers: { ...target.headers, "content-length": String(size) },
+      body: patternStream(size),
+      duplex: "half",
+    } as RequestInit);
+    await put.body?.cancel();
+    await probeObjects.completeUpload(ctx, { id });
+    const uploaded = await settled(ctx, probeObjects, id);
+    const putMs = Date.now() - started;
+    const moveStarted = Date.now();
+    const job = await finished(
+      ctx,
+      probeObjects,
+      await probeObjects.move(ctx, { from: id, to: { store: "quick" } }),
+    );
+    const moveMs = Date.now() - moveStarted;
+    const after = await probeObjects.get(ctx, id);
+    const link = await probeObjects.read(ctx, id);
+    const checks =
+      link === null
+        ? []
+        : await Promise.all(
+            [
+              [0, MiB - 1],
+              [size / 2, size / 2 + MiB - 1],
+              [size - MiB, size - 1],
+            ].map(([s, e]) =>
+              rangeMatches(link.url, s as number, e as number, link.headers),
+            ),
+          );
+    await probeObjects.delete(ctx, id);
+    return {
+      id,
+      size,
+      putStatus: put.status,
+      uploaded,
+      putMs,
+      job,
+      moveMs,
+      after: after && {
+        id: after.id,
+        store: after.store,
+        status: after.status,
+        size: after.size,
+      },
+      ranges: checks,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// A move between two stores keeps the id.
+
+export const move = internalAction({
+  args: {
+    mount: vMount,
+    from: v.string(),
+    to: v.string(),
+    bytes: v.optional(v.number()),
+  },
+  handler: async (ctx, { mount, from, to, bytes = MiB }) => {
+    const o = instances[mount];
+    const body = pattern(0, bytes);
+    const id = await o.put(ctx, {
+      store: from,
+      owner: OWNER,
+      body: body.buffer,
+      contentType: "application/octet-stream",
+    });
+    const before = await o.get(ctx, id);
+    const job = await finished(
+      ctx,
+      o,
+      await o.move(ctx, { from: id, to: { store: to } }),
+    );
+    const after = await o.get(ctx, id);
+    const link = await o.read(ctx, id);
+    const got =
+      link === null
+        ? null
+        : new Uint8Array(
+            await (
+              await fetch(link.url, { headers: link.headers })
+            ).arrayBuffer(),
+          );
+    await o.delete(ctx, id);
+    return {
+      id,
+      before: before?.store ?? null,
+      after: after?.store ?? null,
+      sameId: after?.id === id,
+      status: after?.status ?? null,
+      job,
+      bytesEqual: got !== null && equalBytes(got, body),
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// `redirect: "manual"` in the runtime, and the URL transfers that rely on it.
+
+export const redirects = internalAction({
+  args: { url: v.string() },
+  handler: async (ctx, { url }) => {
+    const raw = await fetch(url, { redirect: "manual" });
+    await raw.body?.cancel();
+    const failure = async (f: () => Promise<unknown>) => {
+      try {
+        await f();
+        return null;
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+    };
+    // A GET follows the redirect by hand, to a host that never resolves.
+    const createFromUrl = await failure(() =>
+      objects.createFromUrl(ctx, {
+        store: "local",
+        owner: OWNER,
+        url,
+        allowPrivateNetwork: true,
+        contentType: "text/plain",
+      }),
+    );
+    // An upload never follows one.
+    const id = await objects.put(ctx, {
+      store: "local",
+      owner: OWNER,
+      body: new TextEncoder().encode("redirect probe").buffer as ArrayBuffer,
+      contentType: "text/plain",
+    });
+    const copyToUrl = await failure(() =>
+      objects.copyToUrl(ctx, id, { url, allowPrivateNetwork: true }),
+    );
+    await objects.delete(ctx, id);
+    return {
+      status: raw.status,
+      type: raw.type,
+      location: raw.headers.get("location"),
+      createFromUrl,
+      copyToUrl,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// The orphan sweep: an upload to Convex storage nobody reports.
+
+export const signQuickUpload = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<Signed> =>
+    await probeObjects.createUpload(ctx, {
+      store: "quick",
+      owner: OWNER,
+      contentType: "text/plain",
+      size: 9,
+    }),
+});
+
+/** Stores a file through an upload link and never reports it: the file is the sweep's to delete. */
+export const abandonUpload = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ id: string; storageId: string }> => {
+    const { id, target } = await ctx.runMutation(
+      internal.backendProbes.signQuickUpload,
+      {},
+    );
+    if (target.kind !== "convex") throw new Error(`a ${target.kind} target`);
+    const post = await fetch(target.url, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "abandoned",
+    });
+    const { storageId } = (await post.json()) as { storageId: string };
+    return { id, storageId };
+  },
+});
+
+/** Files stored at once, from one action: whether Convex gives any two one `_creationTime`. */
+export const concurrentPuts = internalAction({
+  args: { count: v.number() },
+  handler: async (ctx, { count }) => {
+    return await Promise.all(
+      Array.from({ length: count }, (_, i) =>
+        probeObjects.put(ctx, {
+          store: "quick",
+          owner: OWNER,
+          body: new TextEncoder().encode(`tie ${i}`).buffer as ArrayBuffer,
+          contentType: "text/plain",
+        }),
+      ),
+    );
+  },
+});
+
+export const deleteAll = internalMutation({
+  args: { mount: vMount, ids: v.array(v.string()) },
+  handler: async (ctx, { mount, ids }) => {
+    await instances[mount].deleteMany(ctx, ids as ObjectId[]);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Mutation and query budgets, and the register's key order.
+
+/**
+ * `uploadLinks` for `keys` under `prefix`, as one `createBatch` mutation
+ * (timed from this action); with `send`, each key's own UTF-8 bytes are
+ * PUT to it and reported, and each settles.
+ */
+export const uploadLinks = internalAction({
+  args: { prefix: v.string(), keys: v.array(v.string()), send: v.boolean() },
+  handler: async (ctx, { prefix, keys, send }) => {
+    const started = Date.now();
+    const { ids, targets } = await probeObjects.uploadLinks(ctx, {
+      store: "local",
+      owner: OWNER,
+      items: keys.map((k) => ({
+        key: `backend-probes/${prefix}${k}`,
+        contentType: "text/plain",
+        size: new TextEncoder().encode(k).length,
+      })),
+    });
+    const ms = Date.now() - started;
+    if (!send) return { ms, ids, putStatuses: [], statuses: [] };
+    const putStatuses: number[] = [];
+    for (const [i, target] of targets.entries()) {
+      if (target.kind !== "put") throw new Error(`a ${target.kind} target`);
+      const { "content-length": _, ...headers } = target.headers;
+      const res = await fetch(target.url, {
+        method: "PUT",
+        headers,
+        body: keys[i],
+      });
+      await res.body?.cancel();
+      putStatuses.push(res.status);
+    }
+    await probeObjects.completeUpload(ctx, { ids });
+    const statuses: string[] = [];
+    for (const id of ids) statuses.push(await settled(ctx, probeObjects, id));
+    return { ms, ids, putStatuses, statuses };
+  },
+});
+
+/** Adopts (or reconciles) what is under `prefix` in the MinIO store, for `owner`. */
+export const adopt = internalAction({
+  args: {
+    prefix: v.string(),
+    owner: v.string(),
+    report: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { prefix, owner, report }) => {
+    const input = { store: "local", prefix: `backend-probes/${prefix}` };
+    const jobId = report
+      ? await probeObjects.reconcile(ctx, input)
+      : await probeObjects.adopt(ctx, { ...input, owner });
+    const job = await finished(ctx, probeObjects, jobId);
+    const { page } = await probeObjects.jobItems(ctx, jobId, {
+      paginationOpts: { numItems: 100, cursor: null },
+    });
+    return { job, items: page };
+  },
+});
+
+/** `downloadUrls` for every object `owner` has in the MinIO store (at most 500), as one query; timed from this action. */
+export const downloadUrls = internalAction({
+  args: { owner: v.string() },
+  handler: async (ctx, { owner }) => {
+    const { page } = await probeObjects.list(ctx, {
+      owner,
+      store: "local",
+      paginationOpts: { numItems: 500, cursor: null },
+    });
+    const ids = page.map((o) => o.id);
+    const started = Date.now();
+    const links = await probeObjects.downloadUrls(ctx, ids);
+    const ms = Date.now() - started;
+    const first = links[0];
+    const res = first ? await fetch(first) : null;
+    await res?.body?.cancel();
+    return {
+      ms,
+      count: ids.length,
+      signed: links.filter((l) => l !== null).length,
+      firstStatus: res?.status ?? null,
+    };
+  },
+});
