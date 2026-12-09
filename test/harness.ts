@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import {
+  type FunctionReference,
   type GenericSchema,
   makeFunctionReference,
   type SchemaDefinition,
@@ -24,6 +25,16 @@ export const onUploaded = makeFunctionReference<"mutation">(
 export const onDeleted = makeFunctionReference<"mutation">(
   "hooks:deleted",
 ) as unknown as NonNullable<ObjectsOptions["onDeleted"]>;
+
+/** The test app's owner query for adoption (`owners.ts`). */
+export const owners = makeFunctionReference<"query">(
+  "owners:get",
+) as unknown as FunctionReference<
+  "query",
+  "internal",
+  { store: string; keys: string[] },
+  (string | null)[]
+>;
 
 export const NOW = Date.UTC(2026, 11, 9, 12, 0, 0);
 export const HOUR = 3_600_000;

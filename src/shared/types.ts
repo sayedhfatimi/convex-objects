@@ -203,8 +203,18 @@ export type JobStatus = {
   id: string;
   kind: JobKind;
   status: "running" | "done" | "failed";
-  /** Objects done, bytes moved, items failed. */
-  progress: { objects: number; bytes: number; failed: number };
+  /**
+   * Objects done, bytes moved, items failed. Adoption: objects registered
+   * and their bytes (reconciliation: unregistered objects found), and keys
+   * `skipped` (unsafe keys, keys the owner query mapped to `null`, keys a
+   * delete still holds).
+   */
+  progress: {
+    objects: number;
+    bytes: number;
+    failed: number;
+    skipped?: number;
+  };
   /** Why the job failed: every item failed, and this is the first one's reason. */
   error?: string;
   createdAt: number;

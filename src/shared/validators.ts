@@ -212,6 +212,7 @@ export const vJobProgress = v.object({
   objects: v.number(),
   bytes: v.number(),
   failed: v.number(),
+  skipped: v.optional(v.number()),
 });
 
 export const vJobStatus = v.object({

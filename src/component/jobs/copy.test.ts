@@ -134,7 +134,7 @@ describe("copy and move", () => {
     });
     // No onDeleted: the object still exists.
     expect(script.deleted).toEqual([]);
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       kind: "move",
       status: "done",
       progress: { objects: 1, bytes: 5, failed: 0 },
@@ -198,7 +198,7 @@ describe("copy and move", () => {
       }),
     );
     await settle();
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       status: "done",
       progress: { objects: 250, bytes: 250, failed: 0 },
     });
@@ -235,7 +235,7 @@ describe("copy and move", () => {
       }),
     );
     await settle();
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       status: "done",
       progress: { objects: 1, failed: 1 },
     });
