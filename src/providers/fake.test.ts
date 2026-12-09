@@ -1,0 +1,90 @@
+import { describe, expect, test } from "vitest";
+import { ObjectsError } from "../shared/types.js";
+import { createFakeAdapter } from "./fake.js";
+
+const ctx = {};
+const enc = (s: string) => new TextEncoder().encode(s);
+
+describe("fake adapter", () => {
+  test("stores, heads, gets and lists what it was given", async () => {
+    const a = createFakeAdapter();
+    await a.put(ctx, "u/a.txt", "hello", {
+      contentLength: 5,
+      contentType: "text/plain",
+    });
+    await a.put(ctx, "u/b.txt", enc("hi"), { contentLength: 2 });
+    await a.put(ctx, "z.txt", "x", { contentLength: 1 });
+    expect(await a.head(ctx, "u/a.txt")).toMatchObject({
+      size: 5,
+      contentType: "text/plain",
+    });
+    expect(await a.head(ctx, "nope")).toBeNull();
+    expect(await (await a.get(ctx, "u/a.txt")).text()).toBe("hello");
+    const ranged = await a.get(ctx, "u/a.txt", { range: [1, 3] });
+    expect(ranged.status).toBe(206);
+    expect(await ranged.text()).toBe("ell");
+    const page1 = await a.list(ctx, "u/", { limit: 1 });
+    expect(page1.items.map((i) => i.key)).toEqual(["u/a.txt"]);
+    const page2 = await a.list(ctx, "u/", { limit: 1, cursor: page1.cursor });
+    expect(page2.items.map((i) => i.key)).toEqual(["u/b.txt"]);
+    expect(page2.cursor).toBeUndefined();
+  });
+  test("copies and deletes", async () => {
+    const a = createFakeAdapter();
+    await a.put(ctx, "a", "data", { contentLength: 4 });
+    await a.copy(ctx, "a", "b", { contentType: "text/plain" });
+    expect(a.objects.get("b")?.contentType).toBe("text/plain");
+    await a.deleteMany(ctx, ["a", "b"]);
+    expect(a.objects.size).toBe(0);
+  });
+  test("assembles a multipart upload", async () => {
+    const a = createFakeAdapter();
+    const id = await a.createMultipart(ctx, "big", {});
+    const e2 = await a.uploadPart(
+      ctx,
+      "big",
+      id,
+      2,
+      new Response("world").body as ReadableStream,
+      5,
+    );
+    const e1 = await a.uploadPart(
+      ctx,
+      "big",
+      id,
+      1,
+      new Response("hello ").body as ReadableStream,
+      6,
+    );
+    await a.completeMultipart(ctx, "big", id, [
+      { partNumber: 1, etag: e1 },
+      { partNumber: 2, etag: e2 },
+    ]);
+    expect(await (await a.get(ctx, "big")).text()).toBe("hello world");
+  });
+  test("presign returns deterministic fake:// urls", async () => {
+    const a = createFakeAdapter();
+    const o = { ttl: 60, signedAt: 1000 };
+    expect(await a.presignGet(ctx, "a b", o)).toBe(
+      await a.presignGet(ctx, "a b", o),
+    );
+    expect(await a.presignGet(ctx, "a b", o)).toMatch(/^fake:\/\/get\/a%20b\?/);
+  });
+  test("asking for overrides without the capability throws CAPABILITY", async () => {
+    const a = createFakeAdapter({ capabilities: { responseOverrides: false } });
+    await expect(
+      a.presignGet(ctx, "k", { ttl: 1, signedAt: 1, filename: "x.pdf" }),
+    ).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "responseOverrides" },
+    });
+  });
+  test("replays scripted failures, then recovers", async () => {
+    const a = createFakeAdapter();
+    const err = new ObjectsError("PROVIDER", "boom");
+    a.fail("put", 2, err);
+    await expect(a.put(ctx, "k", "v", { contentLength: 1 })).rejects.toBe(err);
+    await expect(a.put(ctx, "k", "v", { contentLength: 1 })).rejects.toBe(err);
+    await a.put(ctx, "k", "v", { contentLength: 1 });
+    expect(a.objects.has("k")).toBe(true);
+  });
+});

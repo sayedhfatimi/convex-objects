@@ -1,0 +1,275 @@
+import { type Capabilities, ObjectsError } from "../shared/types.js";
+import { PRESETS } from "./presets.js";
+import type { ObjectAdapter, PutBody } from "./types.js";
+
+export type FakeObject = {
+  body: Uint8Array;
+  etag: string;
+  contentType?: string;
+  cacheControl?: string;
+  contentDisposition?: string;
+  lastModified: number;
+};
+
+type Upload = { key: string; parts: Map<number, Uint8Array> };
+
+async function bytesOf(body: PutBody): Promise<Uint8Array> {
+  if (typeof body === "string") return new TextEncoder().encode(body);
+  if (body instanceof Uint8Array) return body;
+  return new Uint8Array(await new Response(body).arrayBuffer());
+}
+
+/** FNV-1a: a deterministic stand-in for an ETag. */
+function etagOf(bytes: Uint8Array): string {
+  let h = 0x811c9dc5;
+  for (const b of bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  return `"${h.toString(16).padStart(8, "0")}-${bytes.length}"`;
+}
+
+const fakeUrl = (
+  kind: string,
+  key: string,
+  q: Record<string, string | number>,
+) =>
+  `fake://${kind}/${key.split("/").map(encodeURIComponent).join("/")}?${Object.entries(
+    q,
+  )
+    .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+    .join("&")}`;
+
+/** An in-memory adapter for component tests. */
+export function createFakeAdapter(opts?: {
+  capabilities?: Partial<Capabilities>;
+}): ObjectAdapter & {
+  objects: Map<string, FakeObject>;
+  fail(method: string, times: number, error: ObjectsError): void;
+} {
+  const capabilities: Capabilities = {
+    ...PRESETS.s3.capabilities,
+    ...opts?.capabilities,
+  };
+  const objects = new Map<string, FakeObject>();
+  const uploads = new Map<string, Upload>();
+  const failures = new Map<string, { times: number; error: ObjectsError }>();
+  let uploadSeq = 0;
+  let clock = 0;
+
+  const guard = (method: string) => {
+    const f = failures.get(method);
+    if (f && f.times > 0) {
+      f.times -= 1;
+      throw f.error;
+    }
+  };
+  const store = (
+    key: string,
+    body: Uint8Array,
+    h: Partial<FakeObject> = {},
+  ) => {
+    const obj: FakeObject = {
+      ...h,
+      body,
+      etag: etagOf(body),
+      lastModified: ++clock,
+    };
+    objects.set(key, obj);
+    return obj;
+  };
+  const need = (key: string): FakeObject => {
+    const o = objects.get(key);
+    if (!o) throw new ObjectsError("PROVIDER", `NoSuchKey: ${key}`);
+    return o;
+  };
+  const upload = (id: string): Upload => {
+    const u = uploads.get(id);
+    if (!u) throw new ObjectsError("PROVIDER", `NoSuchUpload: ${id}`);
+    return u;
+  };
+  const overrides = (o: {
+    filename?: string;
+    disposition?: string;
+    contentType?: string;
+  }) => {
+    if (
+      !capabilities.responseOverrides &&
+      (o.filename !== undefined ||
+        o.disposition !== undefined ||
+        o.contentType !== undefined)
+    ) {
+      throw new ObjectsError(
+        "CAPABILITY",
+        "response overrides are not supported by this store (responseOverrides)",
+        "responseOverrides",
+      );
+    }
+  };
+
+  return {
+    capabilities,
+    objects,
+    fail(method, times, error) {
+      failures.set(method, { times, error });
+    },
+
+    async presignPut(_ctx, key, o) {
+      guard("presignPut");
+      const headers: Record<string, string> = {};
+      if (o.contentType) headers["content-type"] = o.contentType;
+      return {
+        url: fakeUrl("put", key, { ttl: o.ttl, signedAt: o.signedAt }),
+        headers,
+      };
+    },
+    async presignGet(_ctx, key, o) {
+      guard("presignGet");
+      overrides(o);
+      if (o.requireExpiry && !capabilities.expiringLinks) {
+        throw new ObjectsError(
+          "CAPABILITY",
+          "links of this store do not expire (expiringLinks)",
+          "expiringLinks",
+        );
+      }
+      const q: Record<string, string | number> = {
+        ttl: o.ttl,
+        signedAt: o.signedAt,
+      };
+      if (o.filename !== undefined) q.filename = o.filename;
+      if (o.disposition !== undefined) q.disposition = o.disposition;
+      return fakeUrl("get", key, q);
+    },
+    async presignPart(_ctx, key, uploadId, partNumber, o) {
+      guard("presignPart");
+      return fakeUrl("part", key, {
+        uploadId,
+        partNumber,
+        ttl: o.ttl,
+        signedAt: o.signedAt,
+      });
+    },
+
+    async head(_ctx, key) {
+      guard("head");
+      const o = objects.get(key);
+      if (!o) return null;
+      return {
+        size: o.body.length,
+        etag: o.etag,
+        ...(o.contentType === undefined ? {} : { contentType: o.contentType }),
+        lastModified: o.lastModified,
+      };
+    },
+    async get(_ctx, key, o) {
+      guard("get");
+      const obj = need(key);
+      const headers: Record<string, string> = { etag: obj.etag };
+      if (obj.contentType) headers["content-type"] = obj.contentType;
+      if (o?.range) {
+        const [from, to] = o.range;
+        const slice = obj.body.slice(from, to + 1);
+        headers["content-range"] =
+          `bytes ${from}-${from + slice.length - 1}/${obj.body.length}`;
+        return new Response(slice, { status: 206, headers });
+      }
+      return new Response(obj.body.slice(), { status: 200, headers });
+    },
+    async put(_ctx, key, body, o) {
+      guard("put");
+      const bytes = await bytesOf(body);
+      const meta: Partial<FakeObject> = {};
+      if (o.contentType !== undefined) meta.contentType = o.contentType;
+      if (o.cacheControl !== undefined) meta.cacheControl = o.cacheControl;
+      if (o.contentDisposition !== undefined)
+        meta.contentDisposition = o.contentDisposition;
+      return { etag: store(key, bytes, meta).etag };
+    },
+    async list(_ctx, prefix, o) {
+      guard("list");
+      const keys = [...objects.keys()]
+        .filter(
+          (k) =>
+            k.startsWith(prefix) && (o.cursor === undefined || k > o.cursor),
+        )
+        .sort();
+      const page = keys.slice(0, o.limit);
+      const items = page.map((key) => {
+        const obj = need(key);
+        return {
+          key,
+          size: obj.body.length,
+          etag: obj.etag,
+          lastModified: obj.lastModified,
+        };
+      });
+      const last = page[page.length - 1];
+      return keys.length > o.limit && last !== undefined
+        ? { items, cursor: last }
+        : { items };
+    },
+    async delete(_ctx, key) {
+      guard("delete");
+      objects.delete(key);
+    },
+    async deleteMany(_ctx, keys) {
+      guard("deleteMany");
+      for (const k of keys) objects.delete(k);
+      return { failed: [] };
+    },
+    async copy(_ctx, fromKey, toKey, o) {
+      guard("copy");
+      const src = need(fromKey);
+      const meta: Partial<FakeObject> = { ...src };
+      if (o?.contentType !== undefined) meta.contentType = o.contentType;
+      if (o?.cacheControl !== undefined) meta.cacheControl = o.cacheControl;
+      return { etag: store(toKey, src.body, meta).etag };
+    },
+
+    async createMultipart(_ctx, key) {
+      guard("createMultipart");
+      const id = `upload-${++uploadSeq}`;
+      uploads.set(id, { key, parts: new Map() });
+      return id;
+    },
+    async uploadPart(_ctx, _key, uploadId, partNumber, body) {
+      guard("uploadPart");
+      const bytes = await bytesOf(body);
+      upload(uploadId).parts.set(partNumber, bytes);
+      return etagOf(bytes);
+    },
+    async uploadPartCopy(_ctx, _key, uploadId, partNumber, fromKey, range) {
+      guard("uploadPartCopy");
+      const bytes = need(fromKey).body.slice(range[0], range[1] + 1);
+      upload(uploadId).parts.set(partNumber, bytes);
+      return etagOf(bytes);
+    },
+    async completeMultipart(_ctx, key, uploadId, parts) {
+      guard("completeMultipart");
+      const u = upload(uploadId);
+      const chunks = [...parts]
+        .sort((a, b) => a.partNumber - b.partNumber)
+        .map((p) => {
+          const bytes = u.parts.get(p.partNumber);
+          if (!bytes || etagOf(bytes) !== p.etag) {
+            throw new ObjectsError("PROVIDER", `InvalidPart: ${p.partNumber}`);
+          }
+          return bytes;
+        });
+      const whole = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+      let at = 0;
+      for (const c of chunks) {
+        whole.set(c, at);
+        at += c.length;
+      }
+      uploads.delete(uploadId);
+      return { etag: store(key, whole).etag };
+    },
+    async abortMultipart(_ctx, _key, uploadId) {
+      guard("abortMultipart");
+      uploads.delete(uploadId);
+    },
+    async getCors() {
+      guard("getCors");
+      return null;
+    },
+  };
+}

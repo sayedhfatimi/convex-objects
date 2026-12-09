@@ -1,0 +1,131 @@
+import type { StorageReader, StorageWriter } from "convex/server";
+import type { Capabilities, S3Credentials } from "../shared/types.js";
+import type { S3Target } from "./s3/target.js";
+
+export type { Capabilities, S3Credentials, S3Target };
+
+/** A bucket CORS rule, as read back from the provider. */
+export type CorsRule = {
+  origins: string[];
+  methods: string[];
+  headers: string[];
+  expose: string[];
+};
+
+/** What every adapter method receives first. S3 adapters need `target`; the Convex adapter needs `storage`. */
+export type AdapterContext = {
+  target?: S3Target;
+  storage?: StorageReader | StorageWriter;
+  /** Defaults to the global `fetch`; tests inject their own. */
+  fetch?: typeof fetch;
+};
+
+export type SignOptions = { ttl: number; signedAt: number };
+
+export type PutBody = ReadableStream | Uint8Array | string;
+
+export type ObjectMeta = {
+  size: number;
+  etag: string;
+  contentType?: string;
+  lastModified: number;
+};
+
+export type WriteHeaders = {
+  contentType?: string;
+  cacheControl?: string;
+  contentDisposition?: string;
+};
+
+export interface ObjectAdapter {
+  capabilities: Capabilities;
+  presignPut(
+    ctx: AdapterContext,
+    key: string,
+    o: SignOptions & WriteHeaders,
+  ): Promise<{ url: string; headers: Record<string, string> }>;
+  presignGet(
+    ctx: AdapterContext,
+    key: string,
+    o: SignOptions & {
+      filename?: string;
+      disposition?: "inline" | "attachment";
+      contentType?: string;
+      /** Convex storage only: demand a link that expires. */
+      requireExpiry?: boolean;
+    },
+  ): Promise<string>;
+  presignPart(
+    ctx: AdapterContext,
+    key: string,
+    uploadId: string,
+    partNumber: number,
+    o: SignOptions,
+  ): Promise<string>;
+  head(ctx: AdapterContext, key: string): Promise<ObjectMeta | null>;
+  get(
+    ctx: AdapterContext,
+    key: string,
+    o?: { range?: [number, number] },
+  ): Promise<Response>;
+  put(
+    ctx: AdapterContext,
+    key: string,
+    body: PutBody,
+    o: WriteHeaders & { contentLength: number },
+  ): Promise<{ etag: string }>;
+  list(
+    ctx: AdapterContext,
+    prefix: string,
+    o: { cursor?: string; limit: number },
+  ): Promise<{
+    items: { key: string; size: number; etag: string; lastModified: number }[];
+    cursor?: string;
+  }>;
+  delete(ctx: AdapterContext, key: string): Promise<void>;
+  deleteMany(
+    ctx: AdapterContext,
+    keys: string[],
+  ): Promise<{ failed: { key: string; code: string }[] }>;
+  copy(
+    ctx: AdapterContext,
+    fromKey: string,
+    toKey: string,
+    o?: { contentType?: string; cacheControl?: string; fromTarget?: S3Target },
+  ): Promise<{ etag: string }>;
+  createMultipart(
+    ctx: AdapterContext,
+    key: string,
+    o: WriteHeaders,
+  ): Promise<string>;
+  uploadPart(
+    ctx: AdapterContext,
+    key: string,
+    uploadId: string,
+    partNumber: number,
+    body: ReadableStream,
+    contentLength: number,
+  ): Promise<string>;
+  uploadPartCopy(
+    ctx: AdapterContext,
+    key: string,
+    uploadId: string,
+    partNumber: number,
+    fromKey: string,
+    range: [number, number],
+  ): Promise<string>;
+  completeMultipart(
+    ctx: AdapterContext,
+    key: string,
+    uploadId: string,
+    parts: { partNumber: number; etag: string }[],
+  ): Promise<{ etag: string }>;
+  abortMultipart(
+    ctx: AdapterContext,
+    key: string,
+    uploadId: string,
+  ): Promise<void>;
+  getCors(ctx: AdapterContext): Promise<CorsRule[] | null>;
+  /** Convex storage only: a fresh upload URL, used in place of `presignPut`. */
+  uploadUrl?(ctx: AdapterContext): Promise<string>;
+}
