@@ -125,6 +125,29 @@ export type CredentialPurpose =
   | "copy"
   | "check";
 
+/** One step of the bucket check. `fix` says what to change in the provider's dashboard. */
+export type CheckName =
+  | "credentials"
+  | "bucket"
+  | "write"
+  | "read"
+  | "delete"
+  | "clock"
+  | "cors";
+
+export type CheckResult = {
+  name: CheckName;
+  ok: boolean;
+  detail: string;
+  fix?: string;
+};
+
+export type CheckReport = {
+  store: string;
+  ok: boolean;
+  checks: CheckResult[];
+};
+
 export type UploadTarget =
   | {
       kind: "put";

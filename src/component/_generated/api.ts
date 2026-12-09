@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as check from "../check.js";
 import type * as cleaned from "../cleaned.js";
 import type * as config from "../config.js";
 import type * as credentials from "../credentials.js";
@@ -44,6 +45,7 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  check: typeof check;
   cleaned: typeof cleaned;
   config: typeof config;
   credentials: typeof credentials;

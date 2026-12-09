@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { checkStore } from "../../component/check.js";
 import type { ProviderName, StoreConfig } from "../../shared/types.js";
 import { adapterFor } from "../registry.js";
 import type { AdapterContext } from "../types.js";
@@ -42,7 +43,7 @@ function setup(t: TestTarget) {
       t.name,
     ),
   };
-  return { adapter: adapterFor(store), ctx };
+  return { adapter: adapterFor(store), ctx, store };
 }
 
 const bytes = (n: number, seed = 1) => {
@@ -82,7 +83,7 @@ if (targets.length === 0) {
 }
 
 describe.each(targets)("S3 adapter on $name", (t) => {
-  const { adapter, ctx } = setup(t);
+  const { adapter, ctx, store } = setup(t);
   const caps = adapter.capabilities;
   const key = (k: string) => `${run}/${t.name}/${k}`;
 
@@ -465,5 +466,74 @@ describe.each(targets)("S3 adapter on $name", (t) => {
     const message = (err as { data: { message: string } }).data.message;
     expect(message).toMatch(/\(HTTP 403\)/);
     expect(message).not.toContain("not-the-secret-0123456789");
+  });
+
+  describe("bucket check", () => {
+    const named = (
+      store: ReturnType<typeof setup>["store"],
+      open: Parameters<typeof checkStore>[3],
+      origins = ["https://app.example.com"],
+    ) =>
+      checkStore(
+        { name: "it", config: store, adapter, caps: adapter.capabilities },
+        "it",
+        origins,
+        open,
+      );
+    const openWith = (secret = t.secretAccessKey, bucket = t.bucket) =>
+      (async (onCredentials) => {
+        const credentials = {
+          accessKeyId: t.accessKeyId,
+          secretAccessKey: secret,
+        };
+        onCredentials(credentials);
+        return {
+          target: resolveTarget({ ...store, bucket }, credentials, t.name),
+        };
+      }) satisfies Parameters<typeof checkStore>[3];
+    const by = (r: Awaited<ReturnType<typeof named>>, n: string) =>
+      r.checks.find((c) => c.name === n);
+
+    test("a bucket without CORS: everything works, cors reports no rules, the probe is gone", async () => {
+      const report = await named(store, openWith());
+      for (const n of ["credentials", "bucket", "write", "read", "delete"]) {
+        expect(by(report, n), JSON.stringify(report)).toMatchObject({
+          ok: true,
+        });
+      }
+      expect(by(report, "clock")?.ok, JSON.stringify(report)).toBe(true);
+      const cors = by(report, "cors");
+      if (caps.corsReadable) {
+        expect(cors).toMatchObject({ ok: false });
+        expect(cors?.detail).toMatch(/no CORS rules/);
+      } else {
+        expect(cors).toMatchObject({ ok: true });
+        expect(cors?.detail).toMatch(
+          /not readable through this provider's API/,
+        );
+      }
+      const left = await adapter.list(ctx, ".convex-objects-check/", {
+        limit: 10,
+      });
+      expect(left.items).toEqual([]);
+    });
+
+    test("a wrong secret fails credentials, scrubbed", async () => {
+      const report = await named(store, openWith("not-the-secret-0123456789"));
+      expect(by(report, "credentials")).toMatchObject({ ok: false });
+      expect(JSON.stringify(report)).not.toContain("not-the-secret-0123456789");
+      expect(by(report, "write")?.detail).toMatch(/^not run/);
+    });
+
+    test("a missing bucket says to create it", async () => {
+      const report = await named(
+        store,
+        openWith(t.secretAccessKey, `${run}-nope`),
+      );
+      expect(by(report, "bucket"), JSON.stringify(report)).toMatchObject({
+        ok: false,
+      });
+      expect(by(report, "bucket")?.fix).toMatch(/Create the bucket/);
+    });
   });
 });

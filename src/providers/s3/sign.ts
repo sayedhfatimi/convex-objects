@@ -115,5 +115,7 @@ export async function send(
     request.body = init.body as BodyInit;
     if (init.body instanceof ReadableStream) request.duplex = "half";
   }
-  return (ctx.fetch ?? fetch)(signed.url, request);
+  const res = await (ctx.fetch ?? fetch)(signed.url, request);
+  ctx.onReply?.(res.headers);
+  return res;
 }

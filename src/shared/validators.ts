@@ -233,3 +233,24 @@ export const vJobItem = v.object({
   bytesDone: v.number(),
   error: v.optional(v.string()),
 });
+
+export const vCheckReport = v.object({
+  store: v.string(),
+  ok: v.boolean(),
+  checks: v.array(
+    v.object({
+      name: v.union(
+        v.literal("credentials"),
+        v.literal("bucket"),
+        v.literal("write"),
+        v.literal("read"),
+        v.literal("delete"),
+        v.literal("clock"),
+        v.literal("cors"),
+      ),
+      ok: v.boolean(),
+      detail: v.string(),
+      fix: v.optional(v.string()),
+    }),
+  ),
+});
