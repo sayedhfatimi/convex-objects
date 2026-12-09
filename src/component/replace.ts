@@ -275,15 +275,16 @@ export async function openReplacement(
  * object"), and returns where the new version goes: a single PUT (S3, for
  * the store's `uploadTtl`) or an upload URL (Convex). Report it sent with
  * `complete` and the row's id (the sweep settles it otherwise, after the
- * store's `pendingTtl`). Until the new version is verified the row serves
- * the old one.
+ * store's `pendingTtl`).
  *
  * A component-chosen key (and every Convex object) gets the new version at
- * a fresh key, signed `If-None-Match: *` where the store honours it; on
+ * a fresh key, signed `If-None-Match: *` where the store honours it; until
+ * it is verified the row stays `ready`, serving the old version; on
  * verification the row moves to it and the old key is deleted, so a failed
- * replace leaves the old version intact. An app-chosen key is overwritten in
- * place (never conditional): the row is `replacing`, and if verification
- * fails it is `failed`, its previous version overwritten.
+ * replace leaves the old version intact. An app-chosen key is overwritten in place
+ * (never conditional): the row is `replacing`, and links serve whatever the
+ * key holds (the new bytes, unverified, once the PUT lands); if
+ * verification fails it is `failed`, its previous version overwritten.
  *
  * Refused on an `immutable` store (`IMMUTABLE`), and while a replacement is
  * being verified (`NOT_READY`); one not yet reported is superseded (to a

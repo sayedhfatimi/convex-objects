@@ -357,8 +357,9 @@ export const put = action({
 });
 
 /**
- * Where a registered object's bytes are: a `ready` (or `replacing`: its old
- * version) row with a key, in a store the caller's config declares; `null`
+ * Where a registered object's bytes are: a `ready` or `replacing` row (at
+ * an app-chosen key, overwritten in place: the new bytes, unverified, once
+ * they land) with a key, in a store the caller's config declares; `null`
  * otherwise. Reads by key resolve through the register first.
  */
 export const located = internalQuery({
