@@ -179,3 +179,12 @@ export const vUploadedEvent = v.object({
   replaced: v.boolean(),
   completedBy: v.union(v.literal("app"), v.literal("sweep")),
 });
+
+/** The app's `onDeleted` hook takes these args: `internalMutation({ args: vDeletedEvent, … })`. */
+export const vDeletedEvent = v.object({
+  id: vObjectId,
+  store: v.string(),
+  key: v.string(),
+  owner: v.string(),
+  tenant: v.optional(v.string()),
+});

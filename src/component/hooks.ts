@@ -1,6 +1,10 @@
 import { Workpool } from "@convex-dev/workpool";
 import type { FunctionReference } from "convex/server";
-import type { RuntimeConfig, UploadedEvent } from "../shared/types.js";
+import type {
+  DeletedEvent,
+  RuntimeConfig,
+  UploadedEvent,
+} from "../shared/types.js";
 import { components } from "./_generated/api.js";
 import type { MutationCtx } from "./_generated/server.js";
 
@@ -24,6 +28,22 @@ export async function enqueueUploaded(
     "mutation",
     "internal",
     UploadedEvent,
+    unknown
+  >;
+  await callbacks.enqueueMutation(ctx, handler, event);
+}
+
+/** Queues the app's `onDeleted` hook, if it declared one. */
+export async function enqueueDeleted(
+  ctx: MutationCtx,
+  config: Pick<RuntimeConfig, "onDeletedHandle">,
+  event: DeletedEvent,
+): Promise<void> {
+  if (config.onDeletedHandle === undefined) return;
+  const handler = config.onDeletedHandle as unknown as FunctionReference<
+    "mutation",
+    "internal",
+    DeletedEvent,
     unknown
   >;
   await callbacks.enqueueMutation(ctx, handler, event);

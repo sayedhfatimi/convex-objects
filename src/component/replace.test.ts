@@ -1,0 +1,466 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { resetScript, script } from "../../test/app/script.js";
+import { HOUR, minio, NOW, type Row, setup } from "../../test/harness.js";
+import { resetAdapters } from "../providers/registry.js";
+import { ObjectsError } from "../shared/types.js";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  resetScript();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  resetAdapters();
+});
+
+const text = (bytes: Uint8Array | undefined) =>
+  bytes === undefined ? undefined : new TextDecoder().decode(bytes);
+const replacing = (r: Row | null) =>
+  r?.replacing as { key?: string; declaredSize?: number } | undefined;
+
+describe("replace with a component key", () => {
+  test("writes a new key, keeps serving the old one until verified, then deletes the old key", async () => {
+    const { t, fake, objects, row, rows, settle, ready, upload } = setup({
+      files: { ...minio, keyPrefix: "u/", quota: { perOwner: { bytes: 20 } } },
+    });
+    const { id, key } = await ready({}, "old");
+    const { id: same, target } = await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/webp", size: 9 }),
+    );
+    expect(same).toBe(id);
+    const r = await row(id);
+    const next = replacing(r)?.key as string;
+    expect(next).toMatch(new RegExp(`^u/${id}\\.`));
+    expect(next).not.toBe(key);
+    expect(r).toMatchObject({ status: "ready", key, size: 3 });
+    // A fresh key: the link can only create it, never overwrite.
+    expect(target).toMatchObject({
+      kind: "put",
+      headers: { "if-none-match": "*", "content-length": "9" },
+    });
+    expect((target as { url: string }).url).toContain(`fake://put/u/${id}.`);
+    // An upload link: the store's uploadTtl (15 min), not its linkTtl.
+    expect((target as { url: string }).url).toContain("ttl=900&");
+    // The larger of the two sizes is held meanwhile.
+    expect(await rows("usage")).toMatchObject([{ bytes: 9, count: 1 }]);
+    // Still serving the old version.
+    const link = await t.run((ctx) => objects.downloadUrl(ctx, id));
+    expect(link).toContain(`fake://get/u/${id}?`);
+
+    await upload(next, "new bytes", "image/webp");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+
+    const done = await row(id);
+    expect(done).toMatchObject({
+      status: "ready",
+      key: next,
+      size: 9,
+      contentType: "image/webp",
+      etag: fake.objects.get(next)?.etag,
+    });
+    expect(done?.replacing).toBeUndefined();
+    expect(done?.strays).toBeUndefined();
+    expect(fake.objects.has(key)).toBe(false);
+    expect(text(fake.objects.get(next)?.body)).toBe("new bytes");
+    expect(await rows("usage")).toMatchObject([{ bytes: 9, count: 1 }]);
+    expect(script.uploaded).toMatchObject([
+      { id, key, replaced: false },
+      {
+        id,
+        key: next,
+        size: 9,
+        contentType: "image/webp",
+        replaced: true,
+        completedBy: "app",
+      },
+    ]);
+  });
+
+  test("a failed replace leaves the old version intact", async () => {
+    const { t, fake, objects, row, rows, settle, ready, upload } = setup({
+      files: { ...minio, quota: { perOwner: { bytes: 20 } } },
+    });
+    const { id, key } = await ready({}, "old");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 4 }),
+    );
+    const next = replacing(await row(id))?.key as string;
+    await upload(next, "<x/>", "text/html");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "ready", key, size: 3 });
+    expect(r?.replacing).toBeUndefined();
+    expect(r?.failure).toMatch(/the replace failed: stored as text\/html/);
+    expect(text(fake.objects.get(key)?.body)).toBe("old");
+    expect(fake.objects.has(next)).toBe(false);
+    expect(await rows("usage")).toMatchObject([{ bytes: 3, count: 1 }]);
+    expect(script.uploaded).toHaveLength(1);
+    // The object can be replaced again.
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 4 }),
+    );
+  });
+
+  test("a replace nobody reported is swept: the new bytes are accepted", async () => {
+    const { t, objects, row, until, ready, upload } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const { id } = await ready({}, "old");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const next = replacing(await row(id))?.key as string;
+    await upload(next, "new", "image/png");
+    await until(Date.now() + HOUR);
+    expect(await row(id)).toMatchObject({ status: "ready", key: next });
+    expect(script.uploaded.at(-1)).toMatchObject({
+      replaced: true,
+      completedBy: "sweep",
+    });
+  });
+
+  test("a replace with nothing uploaded is dropped by the sweep, the old version untouched", async () => {
+    const { t, fake, objects, row, until, ready } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const { id, key } = await ready({}, "old");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    await until(Date.now() + HOUR);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "ready", key, size: 3 });
+    expect(r?.replacing).toBeUndefined();
+    expect(text(fake.objects.get(key)?.body)).toBe("old");
+  });
+
+  test("an unreported replace is superseded by the next, to the same key", async () => {
+    const { t, objects, row, ready } = setup({ files: minio });
+    const { id } = await ready({}, "old");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const first = replacing(await row(id))?.key;
+    const { target } = await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 5 }),
+    );
+    expect(replacing(await row(id))).toMatchObject({
+      key: first,
+      declaredSize: 5,
+    });
+    // The first link may have landed: the second can't be conditional.
+    expect(
+      (target as { headers: Record<string, string> }).headers,
+    ).not.toHaveProperty("if-none-match");
+  });
+
+  test("a replace being verified refuses another (NOT_READY)", async () => {
+    const { t, objects, ready } = setup({ files: minio });
+    const { id } = await ready({}, "old");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await expect(
+      t.run((ctx) =>
+        objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "NOT_READY" } });
+  });
+
+  test("a previous version whose delete keeps failing is retried, and goes with the object's delete", async () => {
+    const { t, fake, objects, row, settle, ready, upload, dues } = setup({
+      files: minio,
+    });
+    const { id, key } = await ready({}, "old");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const next = replacing(await row(id))?.key as string;
+    await upload(next, "new", "image/png");
+    fake.fail(
+      "delete",
+      5,
+      new ObjectsError("PROVIDER", "InternalError", undefined, { status: 500 }),
+    );
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      key: next,
+      strays: [key],
+    });
+    expect(fake.objects.has(key)).toBe(true);
+    expect((await dues(id)).some((at) => at > Date.now())).toBe(true);
+
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "deleted", key: next });
+    expect(r?.strays).toBeUndefined();
+    expect(fake.objects.size).toBe(0);
+  });
+
+  test("deleting an object mid-replace deletes both keys", async () => {
+    const { t, fake, objects, row, settle, ready, upload } = setup({
+      files: minio,
+    });
+    const { id, key } = await ready({}, "old");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const next = replacing(await row(id))?.key as string;
+    await upload(next, "new", "image/png");
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted", key });
+    expect(fake.objects.size).toBe(0);
+    expect(script.deleted).toHaveLength(1);
+  });
+});
+
+describe("replace with an app key", () => {
+  test("overwrites in place: replacing, then ready with the new version", async () => {
+    const { t, fake, objects, row, settle, ready, upload } = setup({
+      files: minio,
+    });
+    const { id } = await ready(
+      { key: "doc.json", contentType: "application/json" },
+      "{}",
+    );
+    const { target } = await t.run((ctx) =>
+      objects.replace(
+        ctx,
+        { store: "files", key: "doc.json" },
+        {
+          contentType: "application/json",
+          size: 9,
+        },
+      ),
+    );
+    expect(await row(id)).toMatchObject({
+      status: "replacing",
+      key: "doc.json",
+    });
+    // The same key is overwritten, so the link is never conditional.
+    expect(target).toMatchObject({ kind: "put" });
+    expect((target as { url: string }).url).toContain(
+      "fake://put/doc.json?ttl=900&",
+    );
+    expect(
+      (target as { headers: Record<string, string> }).headers,
+    ).not.toHaveProperty("if-none-match");
+
+    await upload("doc.json", '{"a":"b"}', "application/json");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({
+      status: "ready",
+      key: "doc.json",
+      size: 9,
+      etag: fake.objects.get("doc.json")?.etag,
+    });
+    expect(r?.replacing).toBeUndefined();
+    expect(fake.objects.has("doc.json")).toBe(true);
+    expect(script.uploaded.at(-1)).toMatchObject({
+      id,
+      key: "doc.json",
+      size: 9,
+      replaced: true,
+    });
+  });
+
+  test("a failed replace marks the row failed: its previous version was overwritten", async () => {
+    const { t, fake, objects, row, rows, settle, ready, upload } = setup({
+      files: { ...minio, quota: { perOwner: { bytes: 100, count: 5 } } },
+    });
+    const { id } = await ready(
+      { key: "doc.json", contentType: "application/json" },
+      "{}",
+    );
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "application/json", size: 6 }),
+    );
+    expect(await row(id)).toMatchObject({ status: "replacing" });
+    await upload("doc.json", "<html>", "text/html");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/previous version was overwritten/);
+    expect(fake.objects.has("doc.json")).toBe(false);
+    expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+    expect(script.uploaded).toHaveLength(1);
+    // The key is free again.
+    await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "user_1",
+        contentType: "application/json",
+        size: 2,
+        key: "doc.json",
+      }),
+    );
+  });
+
+  test("a replace nobody uploaded is swept back to ready, the old version kept", async () => {
+    const { t, fake, objects, row, rows, until, ready } = setup({
+      files: { ...minio, pendingTtl: "1h", quota: { perOwner: { bytes: 99 } } },
+    });
+    const { id } = await ready(
+      { key: "doc.json", contentType: "application/json" },
+      "{}",
+    );
+    const etag = fake.objects.get("doc.json")?.etag;
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "application/json", size: 50 }),
+    );
+    expect(await rows("usage")).toMatchObject([{ bytes: 50 }]);
+    await until(Date.now() + HOUR);
+    const r = await row(id);
+    expect(r).toMatchObject({
+      status: "ready",
+      key: "doc.json",
+      size: 2,
+      etag,
+    });
+    expect(r?.replacing).toBeUndefined();
+    expect(text(fake.objects.get("doc.json")?.body)).toBe("{}");
+    expect(await rows("usage")).toMatchObject([{ bytes: 2, count: 1 }]);
+    expect(script.uploaded).toHaveLength(1);
+  });
+});
+
+describe("replace refusals", () => {
+  test("an immutable store refuses with IMMUTABLE", async () => {
+    const { t, objects, ready } = setup({
+      files: { ...minio, immutable: true },
+    });
+    const { id } = await ready();
+    await expect(
+      t.run((ctx) =>
+        objects.replace(ctx, id, { contentType: "image/png", size: 5 }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "IMMUTABLE" } });
+  });
+
+  test("a pending or unregistered object can't be replaced", async () => {
+    const { t, objects, create } = setup({ files: minio });
+    const { id } = await create();
+    await expect(
+      t.run((ctx) =>
+        objects.replace(ctx, id, { contentType: "image/png", size: 5 }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "NOT_READY" } });
+    await expect(
+      t.run((ctx) =>
+        objects.replace(
+          ctx,
+          { store: "files", key: "none" },
+          {
+            contentType: "image/png",
+            size: 5,
+          },
+        ),
+      ),
+    ).rejects.toMatchObject({ data: { code: "NOT_FOUND" } });
+  });
+
+  test("the new size counts against the quota, and the store's limits apply", async () => {
+    const { t, objects, ready } = setup({
+      files: {
+        ...minio,
+        maxSize: 100,
+        accept: ["image/*"],
+        quota: { perOwner: { bytes: 50 } },
+      },
+    });
+    const { id } = await ready();
+    const replace = (contentType: string, size: number) =>
+      t.run((ctx) => objects.replace(ctx, id, { contentType, size }));
+    await expect(replace("image/png", 60)).rejects.toMatchObject({
+      data: { code: "QUOTA" },
+    });
+    await expect(replace("image/png", 101)).rejects.toMatchObject({
+      data: { code: "TOO_LARGE" },
+    });
+    await expect(replace("text/html", 5)).rejects.toMatchObject({
+      data: { code: "TYPE_REFUSED" },
+    });
+  });
+});
+
+describe("replace on Convex storage", () => {
+  test("the new file becomes the key and the old file is deleted", async () => {
+    const { t, objects, row, settle, inComponent } = setup({
+      media: { provider: "convex" },
+    });
+    const store = (body: string) =>
+      inComponent<string>((ctx) =>
+        ctx.storage.store(new Blob([body], { type: "image/png" })),
+      );
+    const { id } = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "media",
+        owner: "o",
+        contentType: "image/png",
+        size: 3,
+      }),
+    );
+    const old = await store("old");
+    await t.run((ctx) => objects.completeUpload(ctx, { id, storageId: old }));
+    await settle();
+
+    const { target } = await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 4 }),
+    );
+    expect(target.kind).toBe("convex");
+    const next = await store("new!");
+    await t.run((ctx) => objects.completeUpload(ctx, { id, storageId: next }));
+    await settle();
+
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      key: next,
+      size: 4,
+    });
+    const files = await inComponent<Row[]>((ctx) =>
+      ctx.db.system.query("_storage").collect(),
+    );
+    expect(files.map((f) => f._id)).toEqual([next]);
+    expect(script.uploaded.at(-1)).toMatchObject({ key: next, replaced: true });
+  });
+});
+
+describe("a provider failure while verifying a replacement", () => {
+  test("runs out of retries: the old version stays and the new key is cleaned up", async () => {
+    const { t, fake, objects, row, settle, ready, upload } = setup({
+      files: minio,
+    });
+    const { id, key } = await ready({}, "old");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const next = replacing(await row(id))?.key as string;
+    await upload(next, "new", "image/png");
+    fake.fail(
+      "head",
+      5,
+      new ObjectsError("PROVIDER", "SlowDown", undefined, { status: 503 }),
+    );
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "ready", key });
+    expect(r?.failure).toMatch(/the replace failed: verification failed/);
+    expect(r?.strays).toBeUndefined();
+    expect(fake.objects.has(next)).toBe(false);
+    expect(fake.objects.has(key)).toBe(true);
+  });
+});

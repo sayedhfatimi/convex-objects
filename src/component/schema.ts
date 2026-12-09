@@ -46,15 +46,37 @@ export default defineSchema({
     completedBy: v.optional(v.union(v.literal("app"), v.literal("sweep"))),
     /** The `verify` pool's job for this upload, while one is queued or ran. */
     verifyWorkId: v.optional(v.string()),
-    /** A replace in progress: the new version's details until it is verified. */
+    /**
+     * The component chose the key (`keyPrefix + id`, or a Convex storage id):
+     * a replace writes the new version to a fresh key. Absent, the app chose
+     * it, and a replace overwrites in place.
+     */
+    componentKey: v.optional(v.boolean()),
+    /**
+     * A replace in progress: the new version's details until it is verified.
+     * `key` is the key it is written to (the row's own for an app key, a
+     * fresh one for a component key; a Convex one is known on completion).
+     */
     replacing: v.optional(
       v.object({
-        key: v.string(),
+        key: v.optional(v.string()),
         declaredSize: v.optional(v.number()),
         contentType: v.optional(v.string()),
         uploadId: v.optional(v.string()),
+        /** The `expiresAt` the new version takes, if the replace set one. */
+        expiresAt: v.optional(v.number()),
+        startedAt: v.number(),
+        pendingExpiresAt: v.number(),
+        completedBy: v.optional(v.union(v.literal("app"), v.literal("sweep"))),
       }),
     ),
+    /**
+     * Keys this row no longer points at whose bytes still await a provider
+     * delete (a component key's previous version after a replace).
+     */
+    strays: v.optional(v.array(v.string())),
+    /** When a tombstone or a cleaned-up failure is purged from the register. */
+    purgeAt: v.optional(v.number()),
   })
     // Point lookups and prefix ranges; the few rows per key (a live one plus
     // tombstones and failures) are filtered by status after the read.

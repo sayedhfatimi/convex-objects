@@ -1,0 +1,262 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { resetScript, script } from "../../test/app/script.js";
+import { HOUR, minio, NOW, setup } from "../../test/harness.js";
+import { resetAdapters } from "../providers/registry.js";
+import { ObjectsError } from "../shared/types.js";
+
+const DAY = 24 * HOUR;
+const MiB = 1024 * 1024;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  resetScript();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  resetAdapters();
+});
+
+const transient = () =>
+  new ObjectsError("PROVIDER", "SlowDown: reduce your rate", undefined, {
+    providerCode: "SlowDown",
+    status: 503,
+  });
+
+describe("the sweep", () => {
+  test("an upload never reported, with its bytes present at pendingExpiresAt, becomes ready by the sweep", async () => {
+    const { fake, row, rows, until, create, upload } = setup({
+      files: { ...minio, pendingTtl: "1h", quota: { perOwner: { bytes: 99 } } },
+    });
+    const { id, key } = await create({ size: 5 });
+    await upload(key, "hello!", "image/png");
+    await until(NOW + HOUR - 60_000);
+    expect(await row(id)).toMatchObject({ status: "pending" });
+
+    await until(NOW + HOUR);
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      size: 6,
+      etag: fake.objects.get(key)?.etag,
+      completedBy: "sweep",
+    });
+    expect(script.uploaded).toMatchObject([
+      { id, key, size: 6, replaced: false, completedBy: "sweep" },
+    ]);
+    expect(await rows("usage")).toMatchObject([{ bytes: 6, count: 1 }]);
+  });
+
+  test("with nothing uploaded, the row is removed and its reservation released", async () => {
+    const { row, rows, advance, create } = setup({
+      files: { ...minio, pendingTtl: "1h", quota: { perOwner: { bytes: 99 } } },
+    });
+    const { id } = await create();
+    expect(await rows("usage")).toMatchObject([{ bytes: 5, count: 1 }]);
+    await advance(HOUR);
+    expect(await row(id)).toBeNull();
+    expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+    expect(script.uploaded).toEqual([]);
+  });
+
+  test("bytes of the wrong type are deleted and the row removed", async () => {
+    const { fake, row, advance, create, upload } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const { id, key } = await create({ contentType: "image/png" });
+    await upload(key, "<html>", "text/html");
+    await advance(HOUR);
+    expect(await row(id)).toBeNull();
+    expect(fake.objects.has(key)).toBe(false);
+  });
+
+  test("an open multipart upload is aborted and the row removed", async () => {
+    const { t, fake, objects, row, rows, advance } = setup({
+      files: {
+        ...minio,
+        pendingTtl: "1h",
+        multipartThreshold: "32 MiB",
+        quota: { perOwner: { count: 3 } },
+      },
+    });
+    const { id } = await t.action((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "user_1",
+        contentType: "video/mp4",
+        size: 40 * MiB,
+      }),
+    );
+    const abort = vi.spyOn(fake, "abortMultipart");
+    await advance(HOUR);
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(fake.uploads.size).toBe(0);
+    expect(await row(id)).toBeNull();
+    expect(await rows("usage")).toMatchObject([{ count: 0 }]);
+  });
+
+  test("an upload still being verified at pendingExpiresAt is left to its verification", async () => {
+    const { t, fake, objects, row, settle, advance, create, upload, dues } =
+      setup({ files: { ...minio, pendingTtl: "1h" } });
+    const { id, key } = await create();
+    await upload(key, "hello", "image/png");
+    vi.advanceTimersByTime(HOUR - 2000);
+    // Reported 2 s before its expiry, verification retries past it.
+    fake.fail("head", 3, transient());
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      completedBy: "app",
+    });
+    expect(script.uploaded).toMatchObject([{ id, completedBy: "app" }]);
+    // The sweep found it being verified and only looks again in an hour.
+    const [again] = await dues(id);
+    expect(again).toBeGreaterThan(NOW + HOUR + 59 * 60_000);
+    await advance(2 * HOUR);
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      completedBy: "app",
+    });
+    expect(script.uploaded).toHaveLength(1);
+  });
+
+  test("a Convex upload nobody reported is removed", async () => {
+    const { t, objects, row, advance } = setup({
+      media: { provider: "convex", pendingTtl: "1h" },
+    });
+    const { id } = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "media",
+        owner: "o",
+        contentType: "image/png",
+        size: 4,
+      }),
+    );
+    await advance(HOUR);
+    expect(await row(id)).toBeNull();
+  });
+});
+
+describe("expiry", () => {
+  test("an object expiring in an hour is deleted after an hour", async () => {
+    const { fake, row, until, ready } = setup({ files: minio });
+    const { id, key } = await ready({ expiresAt: NOW + HOUR });
+    expect(await row(id)).toMatchObject({ status: "ready" });
+    await until(NOW + HOUR - 60_000);
+    expect(await row(id)).toMatchObject({ status: "ready" });
+    await until(NOW + HOUR);
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(fake.objects.has(key)).toBe(false);
+    expect(script.deleted).toMatchObject([{ id, key }]);
+  });
+
+  test("a store's expireAfter deletes from when the object became ready", async () => {
+    const { row, advance, ready } = setup({
+      scratch: { ...minio, keyPrefix: "tmp/", expireAfter: "2h" },
+    });
+    const { id } = await ready({ store: "scratch" });
+    await advance(2 * HOUR);
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+  });
+});
+
+describe("tombstones and failures", () => {
+  test("a tombstone is purged after retention and its key is free", async () => {
+    const { t, objects, row, settle, advance, ready, create } = setup({
+      files: { ...minio, immutable: true, tombstoneRetention: "1d" },
+    });
+    const { id } = await ready({ key: "a.png" });
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    // An immutable store never reuses a key while its tombstone is kept.
+    await expect(create({ key: "a.png" })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+
+    await advance(DAY);
+    expect(await row(id)).toBeNull();
+    const again = await create({ key: "a.png" });
+    expect(await row(again.id)).toMatchObject({ status: "pending" });
+  });
+
+  test("a failed upload's stray bytes are deleted at its expiry and the row purged after retention", async () => {
+    const { t, fake, objects, row, settle, advance, create, upload } = setup({
+      files: { ...minio, pendingTtl: "1h", tombstoneRetention: "1d" },
+    });
+    const { id, key } = await create();
+    await upload(key, "hello", "image/png");
+    fake.fail("head", 100, transient());
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "failed" });
+    expect(fake.objects.has(key)).toBe(true);
+
+    await advance(HOUR);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.purgeAt).toEqual(expect.any(Number));
+    expect(fake.objects.has(key)).toBe(false);
+
+    await advance(DAY);
+    expect(await row(id)).toBeNull();
+  });
+
+  test("a failed multipart upload left open is aborted", async () => {
+    const { t, fake, objects, row, settle, advance } = setup({
+      files: { ...minio, pendingTtl: "1h", multipartThreshold: "32 MiB" },
+    });
+    const { id } = await t.action((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "video/mp4",
+        size: 40 * MiB,
+      }),
+    );
+    fake.fail("completeMultipart", 100, transient());
+    await t.run((ctx) =>
+      objects.completeUpload(ctx, {
+        id,
+        parts: [{ partNumber: 1, etag: '"x"' }],
+      }),
+    );
+    await settle();
+    expect(await row(id)).toMatchObject({
+      status: "failed",
+      uploadId: "upload-1",
+    });
+    expect(fake.uploads.size).toBe(1);
+
+    await advance(HOUR);
+    expect(fake.uploads.size).toBe(0);
+    const r = await row(id);
+    expect(r?.uploadId).toBeUndefined();
+    expect(r?.purgeAt).toEqual(expect.any(Number));
+  });
+
+  test("a failed upload's key, taken again by a live upload, keeps the new bytes", async () => {
+    const { t, fake, objects, row, settle, advance, create, upload } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const first = await create({ key: "k.png" });
+    await upload("k.png", "first", "image/png");
+    fake.fail("head", 5, transient());
+    await t.run((ctx) => objects.completeUpload(ctx, { id: first.id }));
+    await settle();
+    expect(await row(first.id)).toMatchObject({ status: "failed" });
+
+    const second = await create({ key: "k.png" });
+    await upload("k.png", "again", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id: second.id }));
+    await settle();
+    expect(await row(second.id)).toMatchObject({ status: "ready" });
+
+    await advance(HOUR);
+    expect(await row(first.id)).toMatchObject({ status: "failed" });
+    expect(new TextDecoder().decode(fake.objects.get("k.png")?.body)).toBe(
+      "again",
+    );
+  });
+});

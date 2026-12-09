@@ -1,14 +1,102 @@
 import { v } from "convex/values";
+import { internal } from "./_generated/api.js";
 import { internalMutation } from "./_generated/server.js";
+import { configForRow } from "./config.js";
+import { enqueueClean, RETRY_LATER_MS, startDelete } from "./deletes.js";
+import { discardUpload, enqueueVerify } from "./verify.js";
 
 /**
- * A row's scheduled check, run at its `pendingExpiresAt` (and, later, its
- * expiry and tombstone retention). Scheduled per row, so nothing scans the
- * register. The dispatch on status (sweep, expiry, purge, delete retry)
- * arrives with deletes and housekeeping (Task 9); until then it does nothing.
+ * A row's scheduled check. Each row schedules its own (no cron, no scan of
+ * the register): at `pendingExpiresAt` when created, at a replacement's
+ * `pendingExpiresAt`, at `expiresAt` once ready, at `purgeAt` once a
+ * tombstone or a cleaned-up failure, and an hour after provider work that
+ * ran out of retries. A check that fires early, or for a state the row has
+ * left, does nothing; one for a row that is gone does nothing. A row whose
+ * config is gone is skipped: nothing about it can be done.
+ *
+ * - `pending` past `pendingExpiresAt`: the sweep. An upload already reported
+ *   is being verified, so it is looked at again in an hour; otherwise it is
+ *   marked `completedBy: "sweep"` and verified as a sweep (`verify.run`),
+ *   which accepts valid bytes or discards the upload. A Convex upload
+ *   nobody reported has no storage id to look at, and is discarded.
+ * - An open replacement past its `pendingExpiresAt`: swept the same way.
+ * - `ready` or `replacing` past `expiresAt`: deleted, as `delete` does.
+ * - `deleting`, `failed` or anything with `strays`: its owed provider work
+ *   runs (`deletes.clean`), retried hourly until it succeeds; a failed row
+ *   is then kept for `tombstoneRetention`.
+ * - `deleted` or `failed` past `purgeAt`: purged from the register.
  */
 export const due = internalMutation({
   args: { id: v.id("objects") },
   returns: v.null(),
-  handler: async () => null,
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) return null;
+    if ((await configForRow(ctx, row)) === null) return null;
+    const now = Date.now();
+    const later = () =>
+      ctx.scheduler.runAfter(RETRY_LATER_MS, internal.housekeeping.due, {
+        id,
+      });
+
+    if (row.purgeAt !== undefined && row.purgeAt <= now) {
+      await ctx.db.delete(id);
+      return null;
+    }
+    switch (row.status) {
+      case "pending": {
+        if (row.pendingExpiresAt === undefined || row.pendingExpiresAt > now) {
+          return null;
+        }
+        // Being verified: never swept underneath its verification.
+        if (row.completedBy !== undefined) {
+          await later();
+          return null;
+        }
+        if (row.key === undefined) {
+          await discardUpload(ctx, row);
+          return null;
+        }
+        await ctx.db.patch(id, { completedBy: "sweep" });
+        await enqueueVerify(ctx, [{ id, sweep: true }]);
+        await later();
+        return null;
+      }
+      case "ready":
+      case "replacing": {
+        if (row.expiresAt !== undefined && row.expiresAt <= now) {
+          await startDelete(ctx, row);
+          return null;
+        }
+        const r = row.replacing;
+        if (r !== undefined && r.pendingExpiresAt <= now) {
+          if (r.completedBy !== undefined) {
+            await later();
+            return null;
+          }
+          if (r.key === undefined) {
+            await discardUpload(ctx, row);
+            return null;
+          }
+          await ctx.db.patch(id, { replacing: { ...r, completedBy: "sweep" } });
+          await enqueueVerify(ctx, [{ id, sweep: true }]);
+          await later();
+          return null;
+        }
+        if (row.strays !== undefined) await enqueueClean(ctx, id);
+        return null;
+      }
+      case "deleting":
+        // Only after provider work ran out of retries (it records why).
+        if (row.failure !== undefined) await enqueueClean(ctx, id);
+        return null;
+      case "failed":
+        if (row.purgeAt === undefined || row.strays !== undefined) {
+          await enqueueClean(ctx, id);
+        }
+        return null;
+      case "deleted":
+        return null;
+    }
+  },
 });

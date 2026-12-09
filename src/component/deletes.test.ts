@@ -1,0 +1,206 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  resetScript,
+  script,
+  TEST_CREDENTIALS,
+} from "../../test/app/script.js";
+import { HOUR, minio, NOW, setup } from "../../test/harness.js";
+import { resetAdapters } from "../providers/registry.js";
+import { type ObjectRef, ObjectsError } from "../shared/types.js";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  resetScript();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  resetAdapters();
+});
+
+describe("delete", () => {
+  test("delete → deleting → deleted, with onDeleted once and the object gone", async () => {
+    const { t, fake, objects, row, rows, settle, ready, dues } = setup({
+      files: {
+        ...minio,
+        tombstoneRetention: "7d",
+        quota: { perOwner: { bytes: 100 } },
+      },
+    });
+    const { id, key } = await ready();
+    expect(await rows("usage")).toMatchObject([{ bytes: 5, count: 1 }]);
+
+    await t.run((ctx) => objects.delete(ctx, id));
+    expect(await row(id)).toMatchObject({ status: "deleting" });
+    expect(fake.objects.has(key)).toBe(true);
+
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "deleted", key });
+    expect(r?.deletedAt).toEqual(expect.any(Number));
+    expect(r?.purgeAt).toBe((r?.deletedAt as number) + 7 * 24 * HOUR);
+    expect(await dues(id)).toContain(r?.purgeAt);
+    expect(fake.objects.has(key)).toBe(false);
+    expect(script.deleted).toEqual([
+      { id, store: "files", key, owner: "user_1" },
+    ]);
+    expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+
+    // A second delete of the tombstone does nothing.
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect(script.deleted).toHaveLength(1);
+    expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+  });
+
+  test("deleteMany takes ids and tenant-scoped keys; unregistered refs are left alone", async () => {
+    const { t, fake, objects, row, settle, ready } = setup({
+      files: { ...minio, keyPrefix: "p/" },
+    });
+    const a = await ready({ key: "p/a.png" });
+    const b = await ready({ key: "p/b.png", tenant: "org_1" });
+    const refs: ObjectRef[] = [
+      a.id,
+      { store: "files", key: "p/b.png", tenant: "org_1" },
+      { store: "files", key: "p/none.png" },
+      // Not org_1's tenant: resolves to nothing.
+      { store: "files", key: "p/b.png" },
+    ];
+    await t.run((ctx) => objects.deleteMany(ctx, refs));
+    await settle();
+    expect(await row(a.id)).toMatchObject({ status: "deleted" });
+    expect(await row(b.id)).toMatchObject({ status: "deleted" });
+    expect(fake.objects.size).toBe(0);
+    expect(script.deleted).toMatchObject([
+      { id: a.id },
+      { id: b.id, tenant: "org_1" },
+    ]);
+  });
+
+  test("more than 500 refs in one mutation throw; from an action they are split", async () => {
+    const { t, objects } = setup({ files: minio });
+    const refs = Array.from({ length: 501 }, (_, i) => ({
+      store: "files",
+      key: `k${i}`,
+    }));
+    await expect(t.run((ctx) => objects.deleteMany(ctx, refs))).rejects.toThrow(
+      /at most 500/,
+    );
+    await t.action((ctx) => objects.deleteMany(ctx, refs));
+  });
+
+  test("a provider delete failing 5 times leaves deleting with the reason, and the 1 h retry then succeeds", async () => {
+    const { t, fake, objects, row, settle, advance, ready, dues } = setup({
+      files: minio,
+    });
+    const { id, key } = await ready();
+    fake.fail(
+      "delete",
+      5,
+      new ObjectsError(
+        "PROVIDER",
+        `InternalError: try again (${TEST_CREDENTIALS.secretAccessKey})`,
+        undefined,
+        { providerCode: "InternalError", status: 500 },
+      ),
+    );
+    const del = vi.spyOn(fake, "delete");
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+
+    expect(del).toHaveBeenCalledTimes(5);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "deleting" });
+    expect(r?.failure).toMatch(/InternalError/);
+    expect(r?.failure).not.toContain(TEST_CREDENTIALS.secretAccessKey);
+    expect(fake.objects.has(key)).toBe(true);
+    const retry = (await dues(id)).find((at) => at > Date.now());
+    expect(retry).toBeGreaterThanOrEqual(Date.now() + HOUR - 60_000);
+    expect(script.deleted).toEqual([]);
+
+    await advance(HOUR);
+    expect(del).toHaveBeenCalledTimes(6);
+    const done = await row(id);
+    expect(done).toMatchObject({ status: "deleted" });
+    expect(done?.failure).toBeUndefined();
+    expect(fake.objects.has(key)).toBe(false);
+    expect(script.deleted).toHaveLength(1);
+  });
+
+  test("deleting a pending upload releases its reservation and runs no hook", async () => {
+    const { t, objects, row, rows, settle, create } = setup({
+      files: { ...minio, quota: { perOwner: { count: 3 } } },
+    });
+    const { id } = await create();
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+    expect(script.deleted).toEqual([]);
+  });
+
+  test("an upload reported before its delete is not made ready afterwards", async () => {
+    const { t, fake, objects, row, settle, create, upload } = setup({
+      files: minio,
+    });
+    const { id, key } = await create();
+    await upload(key, "hello", "image/png");
+    await t.run(async (ctx) => {
+      await objects.completeUpload(ctx, { id });
+      await objects.delete(ctx, id);
+    });
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(fake.objects.has(key)).toBe(false);
+    expect(script.uploaded).toEqual([]);
+  });
+
+  test("deleting an open multipart upload aborts it", async () => {
+    const { t, fake, objects, row, settle } = setup({
+      files: { ...minio, multipartThreshold: "32 MiB" },
+    });
+    const { id } = await t.action((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "video/mp4",
+        size: 40 * 1024 * 1024,
+      }),
+    );
+    expect(fake.uploads.size).toBe(1);
+    const abort = vi.spyOn(fake, "abortMultipart");
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(fake.uploads.size).toBe(0);
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+  });
+
+  test("a Convex object's file is deleted", async () => {
+    const { t, objects, row, settle, inComponent } = setup({
+      media: { provider: "convex" },
+    });
+    const { id } = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "media",
+        owner: "o",
+        contentType: "image/png",
+        size: 4,
+      }),
+    );
+    const storageId = await inComponent<string>((ctx) =>
+      ctx.storage.store(new Blob(["png!"], { type: "image/png" })),
+    );
+    await t.run((ctx) => objects.completeUpload(ctx, { id, storageId }));
+    await settle();
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted", key: storageId });
+    const files = await inComponent((ctx) =>
+      ctx.db.system.query("_storage").collect(),
+    );
+    expect(files).toEqual([]);
+    expect(script.deleted).toMatchObject([{ id, key: storageId }]);
+  });
+});

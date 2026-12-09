@@ -214,7 +214,8 @@ describe("config", () => {
     expect(rows).toHaveLength(2);
     const newest = rows.reduce((a, b) => (a.updatedAt > b.updatedAt ? a : b));
     expect(newest.hash).toBe(hashOne);
-    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    // Each row's sweep stays scheduled a day ahead; nothing else is running.
+    await t.finishInProgressScheduledFunctions();
   });
 });
 
