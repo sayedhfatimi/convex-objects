@@ -2,7 +2,7 @@
 
 This page lists what has been checked against real providers and a real Convex backend, what has not yet, and how the live probes that settle it are run.
 
-Every preset is **experimental** until everything it claims has been checked on the real provider, browser uploads included; [Capabilities](providers/README.md) marks each one, and only a preset whose every check passed is marked supported. Amazon S3, R2, B2 and Convex storage are supported: the live probes below passed on each ([Results](#results-2026-12-09)). MinIO is supported: its suites below run in CI on every PR, and browser uploads to it were checked on the example app. MaxIO is experimental: its server-side operations pass the same CI suites, but browser uploads to it fail its CORS preflight (403, see below).
+Every preset is **experimental** until everything it claims has been checked on the real provider, browser uploads included; [Capabilities](providers/README.md) marks each one, and only a preset whose every check passed is marked supported. Amazon S3, B2 and Convex storage are supported: the live probes below passed on each ([Results](#results-2026-12-09)); Convex storage's upload size limit is the one claim not checked. R2 passed every probe but the bucket check, whose misreading of R2's token is fixed; R2 is marked supported once the check's live re-run passes. MinIO is supported: its suites below run in CI on every PR, and browser uploads to it were checked on the example app. MaxIO is experimental: its server-side operations pass the same CI suites, but browser uploads to it fail its CORS preflight (403, see below).
 
 ## Results (2026-12-09)
 
@@ -55,7 +55,8 @@ On the example app with a local deployment: single and multipart browser uploads
 ## Not yet verified live
 
 - **DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage** and `custom` stores: not probed, and not planned before 0.1.0.
-- **Convex storage's upload size limit**: `maxSinglePut` is a 2 GiB placeholder, not a verified limit. The component refuses a larger single upload; one Convex itself refuses fails at the upload and is never stored half-way.
+- **Convex storage's upload size limit**: `maxSinglePut` is a 2 GiB placeholder, not a verified limit. The component refuses a larger single upload; an upload Convex itself refuses stores nothing (a new object stays `pending` until the sweep discards it, a replace keeps its previous version, a move's item fails).
+- **The R2 bucket check with a bucket-scoped token**, since its fix: re-run live before R2 is marked supported.
 - **MaxIO CORS**: MaxIO answered the example page's CORS preflight with 403, so browser uploads to it are unverified, and MaxIO stays experimental.
 
 ## Running the live probes
@@ -106,7 +107,7 @@ export S3_TEST_TARGETS='[
 bun run test:integration
 ```
 
-Only the provider suite uses real buckets this way; the component's end-to-end suite in the same run expects MinIO and MaxIO. The suite writes under a key prefix of its own run (`it-…/`) and deletes what it wrote; a run cut short can leave objects there, so empty the bucket afterwards, as the cleanup below does. Keep the keys out of your shell history and any committed file.
+Only the provider suite uses real buckets this way; the component's end-to-end suite in the same run needs a `minio` and a `maxio` target, and skips itself without them. The suite writes under a key prefix of its own run (`it-…/`) and deletes what it wrote; a run cut short can leave objects there, so empty the bucket afterwards, as the cleanup below does. Keep the keys out of your shell history and any committed file.
 
 ### Cleaning up the AWS probe
 
