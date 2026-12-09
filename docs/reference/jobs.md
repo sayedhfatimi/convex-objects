@@ -16,7 +16,7 @@ Start copying one object, or every registered object under a prefix, to a store,
 
 - `ctx` (`MutationCtx | ActionCtx`), required.
 - `input` ([`CopyInput`](types.md#copyinput)), required. Its fields:
-  - `from` (`ObjectRef | { store: string; prefix: string }`), required. One object, by id or `{ store, key, tenant? }`, or every registered object under `prefix` in `store`.
+  - `from` (`ObjectRef | { store: string; prefix: string; tenant?: string }`), required. One object, by id or `{ store, key, tenant? }`, or every registered object under `prefix` in `store` whose tenant is `tenant`. Without `tenant`, a prefix copy takes only objects without a tenant, as lookups by key see them; another tenant's objects under the prefix are left alone.
   - `to` (`{ store: string; keyPrefix?: string }`), required. Where the copies go:
     - `store` (`string`), required. The destination store, which may be the source's.
     - `keyPrefix` (`string`), optional. Put in front of each source key to make the copy's key (a prefix copy swaps `prefix` for it). It must be under the destination's `keyPrefix`, and needs `appKeys`. Without it the destination chooses each key.
@@ -38,7 +38,7 @@ Start copying one object, or every registered object under a prefix, to a store,
 **Behaviour:**
 
 - Each copy is a new object (`origin: "copy"`) in the source's tenant, with the source's type and metadata, owned by `owner` or the source's owner. It is checked against the destination's limits, types and quota as an upload is, and becomes `ready`, with [`onUploaded`](hooks.md#onuploaded), once its bytes there are verified. The source is untouched.
-- A prefix copy reads the register under the prefix, 100 objects a page, and copies each `ready` one. An item that fails (over a limit, a refused type, a source replaced mid-copy) is recorded in [`jobItems`](#jobitems) and the job carries on.
+- A prefix copy reads the register under the prefix, 100 objects a page, and copies each `ready` one of its tenant. An item that fails (over a limit, a refused type, a source replaced mid-copy) is recorded in [`jobItems`](#jobitems) and the job carries on.
 - Same provider and same access key: the provider copies server-side, with no bytes through Convex. Otherwise the bytes stream through an action, never held in memory: in one `PUT` up to the destination store's [`streamCopyMax`](stores.md#storesstreamcopymax), past it as a multipart upload, one part per step, resuming after a failure without re-sending finished parts.
 - Every copy pins its source with `If-Match` on the ETag it started from, so a source replaced while it is copied fails that item rather than mixing two versions.
 - Convex storage works as a source and as a destination. On a self-hosted backend this needs `CONVEX_CLOUD_ORIGIN` reachable from inside the backend.
@@ -75,7 +75,7 @@ Start moving one object, or every registered object under a prefix, to a store, 
 
 - `ctx` (`MutationCtx | ActionCtx`), required.
 - `input` ([`CopyInput`](types.md#copyinput) without `owner`), required. Its fields:
-  - `from` (`ObjectRef | { store: string; prefix: string }`), required. As for [`copy`](#copy).
+  - `from` (`ObjectRef | { store: string; prefix: string; tenant?: string }`), required. As for [`copy`](#copy): a prefix move takes only that tenant's objects.
   - `to` (`{ store: string; keyPrefix?: string }`), required. As for `copy`.
 
 **Returns:** `Promise<string>`: the job's id.
