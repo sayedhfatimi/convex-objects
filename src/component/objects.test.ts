@@ -52,6 +52,31 @@ describe("updateMetadata", () => {
     });
   });
 
+  test("a self-copy that finds the row's version changed meanwhile records nothing", async () => {
+    const { t, fake, objects, row, settle, ready, inComponent } = setup({
+      files: minio,
+    });
+    const { id, key } = await ready({ contentType: "image/png" });
+    const copy = fake.copy.bind(fake);
+    // While the copy runs, the row moves on to another version of the key
+    // (a replace verified in between).
+    vi.spyOn(fake, "copy").mockImplementationOnce(async (...args) => {
+      const result = await copy(...args);
+      await inComponent((ctx) => ctx.db.patch(id, { etag: '"another"' }));
+      return result;
+    });
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+    );
+    await settle();
+    expect(fake.objects.get(key)?.contentType).toBe("image/webp");
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      contentType: "image/png",
+      etag: '"another"',
+    });
+  });
+
   test("a self-copy that runs out of retries records why and keeps the type", async () => {
     const { t, fake, objects, row, settle, ready } = setup({ files: minio });
     const { id } = await ready({ contentType: "image/png" });
