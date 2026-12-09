@@ -1,4 +1,5 @@
-import { v } from "convex/values";
+import { type VString, v } from "convex/values";
+import type { ObjectId } from "./types.js";
 
 export const vProviderName = v.union(
   v.literal("s3"),
@@ -167,9 +168,16 @@ export const vCompletedParts = v.array(
   v.object({ partNumber: v.number(), etag: v.string() }),
 );
 
+/**
+ * An object's id in a hook event: a plain string on the wire, typed as the
+ * branded `ObjectId`, so a hook declared with these validators fits the
+ * hook options as it is.
+ */
+const vEventObjectId = v.string() as VString<ObjectId>;
+
 /** The app's `onUploaded` hook takes these args: `internalMutation({ args: vUploadedEvent, … })`. */
 export const vUploadedEvent = v.object({
-  id: vObjectId,
+  id: vEventObjectId,
   store: v.string(),
   key: v.string(),
   owner: v.string(),
@@ -182,7 +190,7 @@ export const vUploadedEvent = v.object({
 
 /** The app's `onDeleted` hook takes these args: `internalMutation({ args: vDeletedEvent, … })`. */
 export const vDeletedEvent = v.object({
-  id: vObjectId,
+  id: vEventObjectId,
   store: v.string(),
   key: v.string(),
   owner: v.string(),

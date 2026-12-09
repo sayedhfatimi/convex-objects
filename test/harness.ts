@@ -1,5 +1,8 @@
 /// <reference types="vite/client" />
 import {
+  type ApiFromModules,
+  anyApi,
+  type FilterApi,
   type FunctionReference,
   type GenericSchema,
   makeFunctionReference,
@@ -12,6 +15,7 @@ import { createFakeAdapter } from "../src/providers/fake.js";
 import { registerAdapter } from "../src/providers/registry.js";
 import type { Capabilities } from "../src/shared/types.js";
 import { register } from "../src/test.js";
+import type * as hooks from "./app/hooks.js";
 import appSchema from "./app/schema.js";
 
 const appModules = import.meta.glob("./app/**/*.*s");
@@ -19,12 +23,20 @@ const appModules = import.meta.glob("./app/**/*.*s");
 export const credentials = makeFunctionReference<"query">(
   "credentials:get",
 ) as unknown as ObjectsOptions["credentials"];
-export const onUploaded = makeFunctionReference<"mutation">(
-  "hooks:uploaded",
-) as unknown as NonNullable<ObjectsOptions["onUploaded"]>;
-export const onDeleted = makeFunctionReference<"mutation">(
-  "hooks:deleted",
-) as unknown as NonNullable<ObjectsOptions["onDeleted"]>;
+/**
+ * The test app's internal mutations, typed as `convex codegen` types an
+ * app's `internal`: its `api.js` exports `anyApi`, which its `api.d.ts`
+ * types from the modules. The test app has no generated types of its own,
+ * so this one conversion stands in for that declaration.
+ */
+const internal = anyApi as unknown as FilterApi<
+  ApiFromModules<{ hooks: typeof hooks }>,
+  FunctionReference<"mutation", "internal">
+>;
+
+/** The app's hooks, declared with `vUploadedEvent` and `vDeletedEvent`: they fit the options as they are. */
+export const onUploaded = internal.hooks.uploaded;
+export const onDeleted = internal.hooks.deleted;
 
 /** The test app's owner query for adoption (`owners.ts`). */
 export const owners = makeFunctionReference<"query">(
