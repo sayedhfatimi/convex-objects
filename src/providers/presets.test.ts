@@ -1,7 +1,12 @@
 import { describe, expect, test } from "vitest";
 import type { StoreConfig } from "../shared/types.js";
 import { createFakeAdapter } from "./fake.js";
-import { capabilitiesOf, PRESETS } from "./presets.js";
+import {
+  adapterKindOf,
+  capabilitiesOf,
+  FULL_CAPABILITIES,
+  PRESETS,
+} from "./presets.js";
 import { adapterFor, registerAdapter } from "./registry.js";
 import { objectUrl, resolveTarget } from "./s3/target.js";
 
@@ -124,6 +129,20 @@ describe("capabilitiesOf", () => {
         store({ provider: "minio", capabilities: { list: false } }),
       ),
     ).toThrow(/only allowed for provider custom/);
+  });
+  test("a convex store may not override capabilities either", () => {
+    expect(() =>
+      capabilitiesOf(
+        store({ provider: "convex", capabilities: { list: true } }),
+      ),
+    ).toThrow(/only allowed for provider custom/);
+  });
+  test("adapterKindOf maps convex to convex and the rest to s3", () => {
+    expect(adapterKindOf(store({ provider: "convex" }))).toBe("convex");
+    expect(adapterKindOf(store({ provider: "r2" }))).toBe("s3");
+  });
+  test("FULL_CAPABILITIES enables everything", () => {
+    expect(FULL_CAPABILITIES.list && FULL_CAPABILITIES.batchDelete).toBe(true);
   });
   test("every preset has maxLinkTtl 604800", () => {
     for (const p of Object.values(PRESETS))
