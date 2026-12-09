@@ -237,6 +237,10 @@ describe("bucket check", () => {
       const cors = named(await check(s), "cors");
       expect(cors.ok).toBe(false);
       expect(cors.fix).toContain("add if-none-match to AllowedHeaders");
+      // Where uploads may set their own Content-Disposition, the fix says so.
+      expect(cors.fix).toContain(
+        "if uploads to this store set contentDisposition, allow content-disposition too",
+      );
     });
 
     test("if-none-match is not required without conditionalPut", async () => {

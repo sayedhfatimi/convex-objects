@@ -41,7 +41,7 @@ The report has `ok` for the store and one result per step, each with a `detail` 
 | `clock`       | the provider's clock is within 5 minutes of your deployment's                        | sync the provider's clock (NTP); signed requests fail past 15 minutes                           |
 | `cors`        | each origin may `PUT` and `GET` with the headers uploads need, and `ETag` is exposed | add the origin, the method, the missing header or `ExposeHeaders: ETag`                         |
 
-The `cors` step requires the headers browser uploads to that store send: `content-type`; `if-none-match` where the provider has `conditionalPut`; `cache-control` where the store sets [`cacheControl`](reference/stores.md#storescachecontrol). It also requires `ExposeHeaders: ETag`, which multipart uploads read from each part's reply ([Uploads](uploads.md#multipart-uploads)).
+The `cors` step requires the headers browser uploads to that store send: `content-type`; `if-none-match` where the provider has `conditionalPut`; `cache-control` where the store sets [`cacheControl`](reference/stores.md#storescachecontrol). It also requires `ExposeHeaders: ETag`, which multipart uploads read from each part's reply ([Uploads](uploads.md#multipart-uploads)). It doesn't require `content-disposition`, which only uploads that pass their own `contentDisposition` send; on a provider that stores that header, its fix text reminds you to allow it if yours do.
 
 ## Where it can't see
 
