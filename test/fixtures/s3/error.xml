@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Error>
+  <Code>SignatureDoesNotMatch</Code>
+  <Message>The request signature we calculated does not match the signature you provided. Check your key &amp; signing method.</Message>
+  <Key>u/a b+c/é=1.json</Key>
+  <BucketName>example-bucket</BucketName>
+  <Resource>/example-bucket/u/a b+c/é=1.json</Resource>
+  <RequestId>4442587FB7D0A2F9</RequestId>
+  <HostId>zGvIX2pGAXcYxbyLWi1u3v/0R5ZqFhkQWhbLXY1xNr0=</HostId>
+</Error>
