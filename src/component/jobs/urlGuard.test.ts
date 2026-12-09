@@ -5,18 +5,23 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const refused = (url: string, rule: string) => {
-  let error: unknown;
+const refusal = (url: string): Error | undefined => {
   try {
     checkUrl(url, {});
   } catch (e) {
-    error = e;
+    return e as Error;
   }
-  expect(error).toMatchObject({ data: { code: "URL_REFUSED" } });
+  return undefined;
+};
+
+const refused = (url: string, rule: string) => {
+  const error = refusal(url);
+  expect(error, url).toMatchObject({ data: { code: "URL_REFUSED" } });
   const message = (error as Error).message;
-  expect(message).toContain(rule);
-  // Never the query string (it may carry a signature).
+  expect(message, url).toContain(rule);
+  // Never the path or query (they may carry a signature).
   expect(message).not.toContain("sig=");
+  expect(message).not.toContain("/secret");
 };
 
 describe("checkUrl", () => {
@@ -25,44 +30,84 @@ describe("checkUrl", () => {
       "backup.example",
     );
     expect(checkUrl("https://8.8.8.8/a", {}).host).toBe("8.8.8.8");
-    expect(checkUrl("https://[2001:db8::1]/a", {}).host).toBe("[2001:db8::1]");
+    expect(checkUrl("https://[2606:4700::1111]/a", {}).host).toBe(
+      "[2606:4700::1111]",
+    );
   });
 
-  test("each refusal names its rule", () => {
-    refused("http://backup.example/a?sig=x", "https only");
-    refused("ftp://backup.example/a", "https only");
-    refused("not a url?sig=x", "not a URL");
-    refused("https://localhost/a?sig=x", "localhost");
-    refused("https://api.localhost./a", "localhost");
-    refused("https://127.0.0.1/a?sig=x", "loopback");
-    refused("https://127.8.9.10/a", "loopback");
-    refused("https://2130706433/a", "loopback");
-    refused("https://[::1]/a", "loopback");
-    refused("https://10.1.2.3/a?sig=x", "private");
-    refused("https://172.16.0.1/a", "private");
-    refused("https://172.31.255.255/a", "private");
-    refused("https://192.168.1.1/a", "private");
-    refused("https://169.254.169.254/latest/meta-data", "link-local");
-    refused("https://[fe80::1]/a", "link-local");
-    refused("https://[fc00::1]/a", "unique local");
-    refused("https://[fd12:3456::1]/a", "unique local");
-    refused("https://0.0.0.0/a", "unspecified");
-    refused("https://[::]/a", "unspecified");
-    refused("https://[::ffff:127.0.0.1]/a", "loopback");
-    refused("https://[::ffff:10.0.0.1]/a", "private");
-    refused("https://[::ffff:a9fe:a9fe]/a", "link-local");
+  test.each([
+    ["http://backup.example/secret?sig=x", "https only"],
+    ["ftp://backup.example/a", "https only"],
+    ["not a url?sig=x", "not a URL"],
+    ["https://localhost/secret?sig=x", "localhost"],
+    ["https://api.localhost./a", "localhost"],
+    // IPv4
+    ["https://0.0.0.0/a", "unspecified"],
+    ["https://0.1.2.3/a", "unspecified"],
+    ["https://10.1.2.3/secret?sig=x", "private"],
+    ["https://100.64.0.1/a", "shared address"],
+    ["https://100.127.255.255/a", "shared address"],
+    ["https://127.0.0.1/a?sig=x", "loopback"],
+    ["https://127.8.9.10/a", "loopback"],
+    ["https://2130706433/a", "loopback"],
+    ["https://169.254.169.254/latest/meta-data", "link-local"],
+    ["https://172.16.0.1/a", "private"],
+    ["https://172.31.255.255/a", "private"],
+    ["https://192.0.0.8/a", "special-purpose"],
+    ["https://192.0.2.1/a", "documentation"],
+    ["https://192.168.1.1/a", "private"],
+    ["https://198.18.0.1/a", "benchmarking"],
+    ["https://198.19.255.255/a", "benchmarking"],
+    ["https://198.51.100.7/a", "documentation"],
+    ["https://203.0.113.9/a", "documentation"],
+    ["https://224.0.0.1/a", "multicast"],
+    ["https://239.255.255.250/a", "multicast"],
+    ["https://240.0.0.1/a", "reserved"],
+    ["https://255.255.255.255/a", "broadcast"],
+    // IPv6
+    ["https://[::]/a", "unspecified"],
+    ["https://[::1]/a", "loopback"],
+    ["https://[fe80::1]/a", "link-local"],
+    ["https://[fc00::1]/a", "unique local"],
+    ["https://[fd12:3456::1]/a", "unique local"],
+    ["https://[ff02::1]/a", "multicast"],
+    ["https://[2001:db8::1]/a", "documentation"],
+    // IPv4 inside IPv6, unwrapped and checked as IPv4
+    ["https://[::ffff:127.0.0.1]/a", "loopback"],
+    ["https://[::ffff:10.0.0.1]/a", "private"],
+    ["https://[::ffff:a9fe:a9fe]/a", "link-local"],
+    ["https://[64:ff9b::10.0.0.1]/a", "private"],
+    ["https://[64:ff9b:1::a9fe:a9fe]/a", "link-local"],
+    ["https://[2002:c0a8:0101::1]/a", "private"],
+    ["https://[2002:7f00:0001::]/a", "loopback"],
+    // Teredo: the client address is the last 32 bits inverted.
+    ["https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/a", "documentation"],
+    ["https://[2001:0:1:2:3:4:f5ff:fefe]/a", "private"],
+  ])("%s is refused (%s)", (url, rule) => {
+    refused(url, rule);
   });
 
-  test("addresses next to the private ranges pass", () => {
-    for (const url of [
-      "https://172.15.0.1/a",
-      "https://172.32.0.1/a",
-      "https://192.169.0.1/a",
-      "https://11.0.0.1/a",
-      "https://[fec0::1]/a",
-    ]) {
-      expect(() => checkUrl(url, {})).not.toThrow();
-    }
+  test.each([
+    "https://172.15.0.1/a",
+    "https://172.32.0.1/a",
+    "https://192.169.0.1/a",
+    "https://11.0.0.1/a",
+    "https://100.63.255.255/a",
+    "https://100.128.0.1/a",
+    "https://198.17.0.1/a",
+    "https://198.20.0.1/a",
+    "https://192.0.1.1/a",
+    "https://203.0.114.1/a",
+    "https://223.255.255.255/a",
+    "https://1.1.1.1/a",
+    "https://[fec0::1]/a",
+    "https://[2001:db9::1]/a",
+    "https://[2606:4700::1111]/a",
+    "https://[64:ff9b::8.8.8.8]/a",
+    "https://[2002:0808:0808::1]/a",
+    "https://[2001:0:4136:e378:8000:63bf:f7f7:f7f7]/a",
+  ])("%s is allowed", (url) => {
+    expect(refusal(url)).toBeUndefined();
   });
 
   test("allowPrivateNetwork lifts the https and address rules, not the scheme", () => {
@@ -75,10 +120,11 @@ describe("checkUrl", () => {
 });
 
 describe("guardedFetch", () => {
-  const redirect = (to: string) =>
-    new Response(null, { status: 302, headers: { location: to } });
+  const redirect = (to: string, status = 302) =>
+    new Response(null, { status, headers: { location: to } });
+  const GET = { method: "GET", follow: true } as const;
 
-  test("follows redirects by hand, re-checking each hop", async () => {
+  test("follows GET redirects by hand, re-checking each hop", async () => {
     const fetchFn = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(redirect("https://cdn.example/b"))
@@ -87,6 +133,7 @@ describe("guardedFetch", () => {
       "https://a.example/a",
       () => ({ method: "GET" }),
       {},
+      GET,
     );
     expect(await res.text()).toBe("ok");
     expect(fetchFn.mock.calls.map((c) => String(c[0]))).toEqual([
@@ -96,12 +143,31 @@ describe("guardedFetch", () => {
     expect(fetchFn.mock.calls[0]?.[1]).toMatchObject({ redirect: "manual" });
   });
 
+  test("the previous response's body is cancelled on every redirect", async () => {
+    const cancelled: number[] = [];
+    const hop = (n: number) =>
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled.push(n);
+          },
+        }),
+        { status: 302, headers: { location: `https://a.example/${n + 1}` } },
+      );
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(hop(0))
+      .mockResolvedValueOnce(hop(1))
+      .mockResolvedValueOnce(new Response("ok"));
+    await guardedFetch("https://a.example/0", () => ({}), {}, GET);
+    expect(cancelled).toEqual([0, 1]);
+  });
+
   test("a redirect to a private address is refused", async () => {
     const fetchFn = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(redirect("https://192.168.1.1/x?sig=s"));
     await expect(
-      guardedFetch("https://a.example/a", () => ({ method: "GET" }), {}),
+      guardedFetch("https://a.example/a", () => ({ method: "GET" }), {}, GET),
     ).rejects.toMatchObject({
       data: { code: "URL_REFUSED", message: expect.stringMatching(/private/) },
     });
@@ -119,14 +185,19 @@ describe("guardedFetch", () => {
     };
     hops(MAX_REDIRECTS);
     expect(
-      await (await guardedFetch("https://a.example/0", () => ({}), {})).text(),
+      await (
+        await guardedFetch("https://a.example/0", () => ({}), {}, GET)
+      ).text(),
     ).toBe("ok");
     vi.restoreAllMocks();
     hops(MAX_REDIRECTS + 1);
     await expect(
-      guardedFetch("https://a.example/0", () => ({}), {
-        allowPrivateNetwork: true,
-      }),
+      guardedFetch(
+        "https://a.example/0",
+        () => ({}),
+        { allowPrivateNetwork: true },
+        GET,
+      ),
     ).rejects.toMatchObject({
       data: {
         code: "URL_REFUSED",
@@ -140,30 +211,48 @@ describe("guardedFetch", () => {
       redirect("file:///etc/passwd"),
     );
     await expect(
-      guardedFetch("http://10.0.0.5/a", () => ({}), {
-        allowPrivateNetwork: true,
-      }),
+      guardedFetch(
+        "http://10.0.0.5/a",
+        () => ({}),
+        { allowPrivateNetwork: true },
+        GET,
+      ),
     ).rejects.toMatchObject({ data: { code: "URL_REFUSED" } });
   });
 
-  test("each hop gets a fresh request (a streamed body is opened again)", async () => {
-    vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(
-        new Response(null, {
-          status: 307,
-          headers: { location: "https://b.example/x" },
-        }),
-      )
-      .mockResolvedValueOnce(new Response(null, { status: 200 }));
-    const opened: string[] = [];
-    await guardedFetch(
-      "https://a.example/x",
-      (url) => {
-        opened.push(url.href);
-        return { method: "PUT", body: "x" };
-      },
-      {},
+  test("an upload never follows a redirect", async () => {
+    const fetchFn = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(redirect("https://b.example/x", 307));
+    await expect(
+      guardedFetch(
+        "https://a.example/x",
+        () => ({ method: "PUT", body: "x" }),
+        {},
+        { method: "PUT", follow: false },
+      ),
+    ).rejects.toThrow(
+      "the destination redirected; upload links must not redirect",
     );
-    expect(opened).toEqual(["https://a.example/x", "https://b.example/x"]);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  test("a failing hop's error names only its scheme and host", async () => {
+    const hop = "https://cdn.example/secret/path?token=tok123&x=1";
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(redirect(hop))
+      .mockRejectedValueOnce(new TypeError(`fetch failed: ${hop}`));
+    const error = await guardedFetch(
+      "https://a.example/a?sig=first",
+      () => ({}),
+      {},
+      GET,
+    ).catch((e: Error) => e);
+    expect(error).toMatchObject({ data: { code: "PROVIDER" } });
+    const message = (error as Error).message;
+    expect(message).toContain("https://cdn.example");
+    for (const leak of ["tok123", "/secret/path", "first", "x=1"]) {
+      expect(message).not.toContain(leak);
+    }
   });
 });
