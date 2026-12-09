@@ -449,6 +449,23 @@ async function join(
   };
 }
 
+/**
+ * Whether an in-place write left `key` holding the version tagged
+ * `previousEtag`: S3 writes are atomic, so a write that failed and whose
+ * HEAD still finds that etag landed nothing. A HEAD that fails counts as
+ * "no" (the previous version may be gone).
+ */
+export async function stillHolds(
+  adapter: ObjectAdapter,
+  actx: AdapterContext,
+  key: string,
+  previousEtag: string | undefined,
+): Promise<boolean> {
+  if (previousEtag === undefined) return false;
+  const meta = await adapter.head(actx, key).catch(() => null);
+  return meta?.etag === previousEtag;
+}
+
 /** The adapter context for a row's provider work: credentials and target (S3), or storage access (Convex). */
 export async function adapterContext(
   ctx: ActionCtx,
@@ -726,6 +743,7 @@ export async function rejectUpload(
     attempt,
     uploadId,
     startedAt,
+    intact,
   }: {
     id: Id<"objects">;
     reason: string;
@@ -734,6 +752,8 @@ export async function rejectUpload(
     attempt?: string;
     uploadId?: string;
     startedAt?: number;
+    /** An in-place replacement's key still holds the previous version (`failReplacement`). */
+    intact?: boolean;
   },
 ): Promise<null> {
   const row = await ctx.db.get(id);
@@ -759,7 +779,13 @@ export async function rejectUpload(
     return null;
   }
   if (upload.replacement) {
-    await failReplacement(ctx, row, reason, uploadOpen !== true);
+    await failReplacement(
+      ctx,
+      row,
+      reason,
+      uploadOpen !== true,
+      intact === undefined ? {} : { intact },
+    );
   } else {
     await fail(ctx, row, reason, uploadOpen !== true);
     // An upload left open is aborted by the failure's cleanup, now.

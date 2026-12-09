@@ -1,6 +1,10 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { resetScript, script } from "../../test/app/script.js";
+import {
+  resetScript,
+  script,
+  TEST_CREDENTIALS,
+} from "../../test/app/script.js";
 import { minio, NOW, setup } from "../../test/harness.js";
 import { resetAdapters } from "../providers/registry.js";
 
@@ -172,6 +176,73 @@ describe("server.put", () => {
       { status: "failed", failure: expect.stringMatching(/the put failed/) },
     ]);
     expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+  });
+
+  test("a failed overwriting put leaves the previous version ready, and housekeeping keeps it", async () => {
+    const { t, fake, objects, row, rows, advance } = setup({
+      files: { ...minio, quota: { perOwner: { bytes: 100 } } },
+    });
+    const { ObjectsError } = await import("../shared/types.js");
+    const put = (body: string) =>
+      t.action((ctx) =>
+        objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          key: "state.json",
+          body,
+          contentType: "application/json",
+        }),
+      );
+    const id = await put("{}");
+    const etag = fake.objects.get("state.json")?.etag;
+    fake.fail(
+      "put",
+      1,
+      new ObjectsError("PROVIDER", "InternalError (HTTP 500)", undefined, {
+        status: 500,
+      }),
+    );
+    await expect(put('{"v":2}')).rejects.toMatchObject({
+      data: { code: "PROVIDER" },
+    });
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      key: "state.json",
+      size: 2,
+      etag,
+      failure: expect.stringMatching(/the replace failed/),
+    });
+    expect((await row(id))?.replacing).toBeUndefined();
+    expect(await rows("usage")).toMatchObject([{ bytes: 2, count: 1 }]);
+    // Past the replacement's pendingTtl: nothing deletes the intact key.
+    await advance(48 * 3_600_000);
+    expect(await row(id)).toMatchObject({ status: "ready", etag });
+    expect(text(fake.objects.get("state.json")?.body)).toBe("{}");
+  });
+
+  test("an overwriting put whose credentials fail never touched the key: the previous version stays ready", async () => {
+    const { t, fake, objects, row } = setup({ files: minio });
+    const put = (body: string) =>
+      t.action((ctx) =>
+        objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          key: "state.json",
+          body,
+          contentType: "application/json",
+        }),
+      );
+    const id = await put("{}");
+    const etag = fake.objects.get("state.json")?.etag;
+    const head = vi.spyOn(fake, "head");
+    script.respond = (call) => {
+      if (call.purpose === "write") throw new Error("no credentials today");
+      return TEST_CREDENTIALS;
+    };
+    await expect(put('{"v":2}')).rejects.toThrow("credentials callback failed");
+    // Nothing was sent, so nothing needed checking.
+    expect(head).not.toHaveBeenCalled();
+    expect(await row(id)).toMatchObject({ status: "ready", size: 2, etag });
   });
 });
 

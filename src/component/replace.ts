@@ -407,8 +407,8 @@ export async function failReplacement(
   bytesGone: boolean,
   /**
    * The caller knows an in-place replacement never reached the key (a
-   * restore that failed before its PUT, or whose HEAD still shows the old
-   * etag): the previous version is intact.
+   * restore or `put` that failed before its PUT, or whose HEAD still shows
+   * the old etag: `stillHolds`): the previous version is intact.
    */
   opts: { intact?: boolean } = {},
 ): Promise<void> {

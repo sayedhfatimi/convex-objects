@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { adapterFor } from "../providers/registry.js";
-import type { ObjectMeta } from "../providers/types.js";
+import type { AdapterContext, ObjectMeta } from "../providers/types.js";
 import { keyUnderPrefix } from "../shared/keys.js";
 import { type ObjectId, ObjectsError } from "../shared/types.js";
 import {
@@ -25,6 +25,7 @@ import {
   adapterContext,
   refusal,
   rejectUpload,
+  stillHolds,
 } from "./verify.js";
 
 /**
@@ -58,6 +59,11 @@ const vWriteTarget = v.object({
   key: v.optional(v.string()),
   /** The replacement attempt, when the put overwrites a registered key. */
   attempt: v.optional(v.string()),
+  /**
+   * The etag of the version an in-place replacement overwrites: a failed
+   * put whose HEAD still finds it wrote nothing (S3 writes are atomic).
+   */
+  previousEtag: v.optional(v.string()),
   store: v.string(),
   tenant: v.optional(v.string()),
   storeConfig: vStoreConfig,
@@ -111,6 +117,9 @@ export const openPut = internalMutation({
         storeConfig: store.config,
         credentialsHandle: opened.found.config.credentialsHandle,
         ...(opened.key === undefined ? {} : { key: opened.key }),
+        ...(opened.fresh || existing.etag === undefined
+          ? {}
+          : { previousEtag: existing.etag }),
         ...(existing.tenant === undefined ? {} : { tenant: existing.tenant }),
         ...opened.headers,
         ...(store.config.cacheControl === undefined
@@ -206,20 +215,27 @@ export const settlePut = internalMutation({
   },
 });
 
-/** A put whose write failed: the row (or its replacement) fails, its bytes cleaned up. */
+/**
+ * A put whose write failed: the row (or its replacement) fails, its bytes
+ * cleaned up. `intact`: an in-place replacement's key still holds the
+ * previous version (the write never started, or a HEAD still finds its
+ * etag), so the row stays `ready` on it.
+ */
 export const failPut = internalMutation({
   args: {
     id: v.id("objects"),
     reason: v.string(),
     attempt: v.optional(v.string()),
+    intact: v.optional(v.boolean()),
   },
   returns: v.null(),
-  handler: async (ctx, { id, reason, attempt }) => {
+  handler: async (ctx, { id, reason, attempt, intact }) => {
     await rejectUpload(ctx, {
       id,
       reason,
       uploadOpen: true,
       ...(attempt === undefined ? {} : { attempt }),
+      ...(intact === undefined ? {} : { intact }),
     });
     return null;
   },
@@ -268,10 +284,14 @@ export const put = action({
     let secrets: string[] = [];
     let key = w.key;
     let meta: ObjectMeta | null;
+    // Set once the write may have reached the key: until then the previous
+    // version (if any) is untouched.
+    let sent: AdapterContext | undefined;
     try {
       const actx = await adapterContext(ctx, w, "write", (c) => {
         secrets = secretsOf(c);
       });
+      sent = actx;
       const { etag } = await adapter.put(actx, key ?? "", bytes, {
         contentLength: bytes.length,
         contentType: w.contentType,
@@ -301,10 +321,18 @@ export const put = action({
       meta = await adapter.head(actx, key);
     } catch (e) {
       const error = scrubError(e, secrets);
+      let intact: boolean | undefined;
+      if (w.attempt !== undefined) {
+        intact =
+          sent === undefined ||
+          (key !== undefined &&
+            (await stillHolds(adapter, sent, key, w.previousEtag)));
+      }
       await ctx.runMutation(internal.server.failPut, {
         id: w.id,
         reason: `the put failed: ${error.data.message}`,
         ...attempt,
+        ...(intact === undefined ? {} : { intact }),
       });
       throw error;
     }
