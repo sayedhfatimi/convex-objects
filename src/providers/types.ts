@@ -18,6 +18,21 @@ export type AdapterContext = {
   storage?: StorageReader | StorageWriter;
   /** Defaults to the global `fetch`; tests inject their own. */
   fetch?: typeof fetch;
+  /**
+   * Convex storage only: reads a file's system-table metadata. Actions can't
+   * read `_storage`, so the component binds this to its `storageMeta` query.
+   * `etag` of a stored file is its `sha256`.
+   */
+  storageMeta?: (id: string) => Promise<StorageMeta | null>;
+};
+
+/** A Convex file's `_storage` system-table row, as the adapter needs it. */
+export type StorageMeta = {
+  size: number;
+  contentType?: string;
+  sha256: string;
+  /** `_creationTime`, milliseconds. */
+  creationTime: number;
 };
 
 export type SignOptions = { ttl: number; signedAt: number };
@@ -68,6 +83,11 @@ export interface ObjectAdapter {
     key: string,
     o?: { range?: [number, number] },
   ): Promise<Response>;
+  /**
+   * Writes a body. On S3 the etag is the object's ETag; on Convex storage a
+   * write allocates a new file, so the returned `etag` is the new storage id
+   * (the key the caller must record), not a checksum.
+   */
   put(
     ctx: AdapterContext,
     key: string,

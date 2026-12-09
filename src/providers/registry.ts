@@ -1,4 +1,5 @@
 import type { StoreConfig } from "../shared/types.js";
+import { convexAdapter } from "./convex.js";
 import { adapterKindOf, capabilitiesOf } from "./presets.js";
 import { createS3Adapter } from "./s3/index.js";
 import type { ObjectAdapter } from "./types.js";
@@ -12,11 +13,12 @@ const builtIn: Partial<
   Record<AdapterKind, (store: StoreConfig) => ObjectAdapter>
 > = {
   s3: (store) => createS3Adapter(capabilitiesOf(store)),
+  convex: () => convexAdapter,
 };
 
 const registered = new Map<AdapterKind, ObjectAdapter>();
 
-/** Replaces the adapter of a kind for every store (tests plug the fake in here; Task 5 the Convex adapter). */
+/** Replaces the adapter of a kind for every store (tests plug the fake in here). */
 export function registerAdapter(
   kind: AdapterKind,
   adapter: ObjectAdapter,

@@ -9,6 +9,7 @@
  */
 
 import type * as queries from "../queries.js";
+import type * as storage from "../storage.js";
 
 import type {
   ApiFromModules,
@@ -19,6 +20,7 @@ import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
   queries: typeof queries;
+  storage: typeof storage;
 }> = anyApi as any;
 
 /**
