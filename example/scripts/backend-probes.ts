@@ -384,15 +384,15 @@ await probe("orphan sweep over _storage by_creation_time", async () => {
   const state = await inline<{
     guard: { checkedThrough: number; at?: number } | null;
     first: { _id: string; _creationTime: number } | null;
-    abandoned: boolean;
+    abandoned: number | null;
   }>(
     "backendProbes",
     `const guard = await ctx.db.query("storageSweep").first();
      const first = await ctx.db.system.query("_storage")
        .withIndex("by_creation_time", (q) => q.gt("_creationTime", guard?.checkedThrough ?? 0))
        .first();
-     const abandoned = (await ctx.db.system.get(${JSON.stringify(storageId)})) !== null;
-     return { guard, first, abandoned };`,
+     const file = await ctx.db.system.get(${JSON.stringify(storageId)});
+     return { guard, first, abandoned: file?._creationTime ?? null };`,
   );
   const expected =
     state.first === null
@@ -400,17 +400,24 @@ await probe("orphan sweep over _storage by_creation_time", async () => {
       : Math.ceil(state.first._creationTime + HORIZON_MS);
   check(
     "the sweep's indexed range runs and schedules at the horizon",
-    state.guard !== null && state.guard.at === expected && state.abandoned,
-    { at: state.guard?.at, expected, abandonedFileKept: state.abandoned },
+    state.guard !== null &&
+      state.guard.at === expected &&
+      state.abandoned !== null,
+    {
+      at: state.guard?.at,
+      expected,
+      abandonedFileKept: state.abandoned !== null,
+    },
   );
-  if (!waitHorizon) return;
-  const at = state.guard?.at as number;
+  if (!waitHorizon || state.abandoned === null) return;
+  // The sweep reaches the abandoned file once it is past the horizon.
+  const due = Math.ceil(state.abandoned + HORIZON_MS);
   console.log(
-    `waiting ${Math.round((at - Date.now()) / 60_000)} min for the horizon`,
+    `waiting ${Math.round((due - Date.now()) / 60_000)} min for the horizon`,
   );
-  await sleep(Math.max(0, at - Date.now()) + 5_000);
+  await sleep(Math.max(0, due - Date.now()) + 5_000);
   let after = { abandoned: true, held: true };
-  for (let i = 0; i < 120 && after.abandoned; i++) {
+  for (let i = 0; i < 180 && after.abandoned; i++) {
     after = await inline<{ abandoned: boolean; held: boolean }>(
       "backendProbes",
       `const row = await ctx.db.get(${JSON.stringify(held)});
