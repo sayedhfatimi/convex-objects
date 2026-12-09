@@ -507,9 +507,10 @@ export const joined = internalMutation({
  * version (`key`, size, etag and type), and a component key's previous
  * version is queued for deletion (`strays`). Usage moves from what the row
  * held to the real size, expiry is scheduled (the upload's own `expiresAt`,
- * else the store's `expireAfter` from now; a replacement without either
- * keeps the row's), and the app's `onUploaded` is queued (`replaced` for a
- * replacement), all per the config the row was created under.
+ * else the store's `expireAfter` from now; a replacement without its own
+ * `expiresAt` keeps the row's, or none), and the app's `onUploaded` is
+ * queued (`replaced` for a replacement), all per the config the row was
+ * created under.
  *
  * Returns why it can't be accepted instead, for the run to delete the bytes
  * and reject it: a real size past the quota, or a row deleted while its
@@ -573,13 +574,14 @@ export async function acceptUpload(
     await adjust(ctx, store, row.tenant, row.owner, { bytes: delta });
   }
   const now = Date.now();
-  const expireAfter = store.config.expireAfter;
-  const fromStore =
-    expireAfter === undefined ? undefined : now + expireAfter * 1000;
   const replacing = row.replacing;
+  /** An expiry to schedule: a new one, or a first upload's. */
   let expiresAt: number | undefined;
   if (upload.replacement && replacing !== undefined) {
-    expiresAt = replacing.expiresAt ?? fromStore ?? row.expiresAt;
+    // A replace keeps the object's expiry (and the expiry scheduled for
+    // it), or none, unless it set its own: `expireAfter` applies at the
+    // first upload only.
+    expiresAt = replacing.expiresAt;
     // The previous version's key, deleted now and once more when a link
     // still live for it expires.
     const added =
@@ -617,7 +619,10 @@ export async function acceptUpload(
     // Housekeeping deletes the previous version's bytes.
     await scheduleStrays(ctx, id, added, now);
   } else {
-    expiresAt = row.expiresAt ?? fromStore;
+    const expireAfter = store.config.expireAfter;
+    expiresAt =
+      row.expiresAt ??
+      (expireAfter === undefined ? undefined : now + expireAfter * 1000);
     await ctx.db.patch(id, {
       status: "ready",
       size,
