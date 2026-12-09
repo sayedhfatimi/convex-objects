@@ -405,6 +405,7 @@ export async function finishClean(
     await ctx.db.patch(id, {
       uploadId: undefined,
       purgeAt,
+      cleanedAt: now,
       strays: kept.length > 0 ? kept : undefined,
     });
     await syncStrayKeys(ctx, id);

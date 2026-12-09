@@ -51,6 +51,11 @@ export default defineSchema({
     linkIssuedAt: v.optional(v.number()),
     expiresAt: v.optional(v.number()),
     deletedAt: v.optional(v.number()),
+    /**
+     * When a failed row's cleanup deleted its bytes. With `deletedAt`, it
+     * tells adoption a listing taken before then may show bytes since gone.
+     */
+    cleanedAt: v.optional(v.number()),
     failure: v.optional(v.string()),
     completedBy: v.optional(v.union(v.literal("app"), v.literal("sweep"))),
     /** The `verify` pool's job for this upload, while one is queued or ran. */

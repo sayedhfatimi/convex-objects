@@ -3,8 +3,8 @@ import type { FunctionHandle } from "convex/server";
 import { v } from "convex/values";
 import { adapterFor } from "../../providers/registry.js";
 import { capabilityError } from "../../providers/s3/errors.js";
-import { assertSafeKey, prefixRange } from "../../shared/keys.js";
-import type { ObjectsErrorData } from "../../shared/types.js";
+import { assertSafeKey, compareUtf8, prefixRange } from "../../shared/keys.js";
+import { ObjectsError, type ObjectsErrorData } from "../../shared/types.js";
 import { vRuntimeConfig, vStoreConfig } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
 import type { Doc, Id } from "../_generated/dataModel.js";
@@ -110,7 +110,8 @@ export const adopt = mutation({
     }
     assertPrefix(store, prefix);
     if (mode === "adopt" && owner === undefined) {
-      throw new Error(
+      throw new ObjectsError(
+        "NOT_FOUND",
         "adopting needs an owner: a fixed string or the app's owner query",
       );
     }
@@ -281,18 +282,28 @@ export const recordMissing = internalMutation({
 
 /**
  * Whether `key` is registered (a live row holds it, in any tenant: keys are
- * shared across tenants), held (a delete still owes its bytes a cleanup,
- * an open replacement writes it, or an immutable store keeps it for good),
- * or free to adopt.
+ * shared across tenants), held, or free to adopt. Held: a delete still owes
+ * its bytes a cleanup, an open replacement writes it, an immutable store
+ * keeps it for good, or a row at it was deleted or cleaned up at or after
+ * `listedAt`, so the listing may show bytes that are gone by now (a
+ * `deletePrefix` running beside the adoption, a failed upload's cleanup, a
+ * move's leftover).
  */
 async function keyState(
   ctx: Pick<QueryCtx, "db">,
   store: NamedStore,
   key: string,
+  listedAt: number,
 ): Promise<"registered" | "held" | "free"> {
   const rows = await rowsAtKey(ctx, store.name, key);
   if (rows.some((r) => LIVE.has(r.status))) return "registered";
   if (store.config.immutable && rows.length > 0) return "held";
+  const goneSince = (r: Doc<"objects">) =>
+    (r.deletedAt !== undefined && r.deletedAt >= listedAt) ||
+    (r.status === "failed" &&
+      r.cleanedAt !== undefined &&
+      r.cleanedAt >= listedAt);
+  if (rows.some(goneSince)) return "held";
   return (await keyHeld(ctx, store.name, key)) ? "held" : "free";
 }
 
@@ -312,16 +323,20 @@ async function storeOfJob(
 
 /** Reconciliation: how many of `keys` adoption would register (`free`), and how many it would skip (`held`). */
 export const unregistered = internalQuery({
-  args: { jobId: v.id("jobs"), keys: v.array(v.string()) },
+  args: {
+    jobId: v.id("jobs"),
+    keys: v.array(v.string()),
+    listedAt: v.number(),
+  },
   returns: v.object({ free: v.number(), held: v.number() }),
-  handler: async (ctx, { jobId, keys }) => {
+  handler: async (ctx, { jobId, keys, listedAt }) => {
     const job = await runningJob(ctx, jobId);
     if (job === null) return { free: 0, held: 0 };
     const store = await storeOfJob(ctx, job);
     let free = 0;
     let held = 0;
     for (const key of keys) {
-      const state = await keyState(ctx, store, key);
+      const state = await keyState(ctx, store, key, listedAt);
       if (state === "free") free++;
       else if (state === "held") held++;
     }
@@ -368,9 +383,10 @@ export const register = internalMutation({
     jobId: v.id("jobs"),
     cursor: v.optional(v.string()),
     items: v.array(vListed),
+    listedAt: v.number(),
   },
   returns: v.union(v.null(), v.number()),
-  handler: async (ctx, { jobId, cursor, items }) => {
+  handler: async (ctx, { jobId, cursor, items, listedAt }) => {
     const job = await runningJob(ctx, jobId);
     if (job === null || job.cursor !== cursor) return null;
     const store = await storeOfJob(ctx, job);
@@ -378,7 +394,7 @@ export const register = internalMutation({
     let skipped = 0;
     const free: typeof items = [];
     for (const item of items) {
-      const state = await keyState(ctx, store, item.key);
+      const state = await keyState(ctx, store, item.key, listedAt);
       if (state === "held") skipped++;
       else if (state === "free") free.push(item);
     }
@@ -465,7 +481,8 @@ export const pageDone = internalMutation({
     }
     // The merge never moves back (a listing that changed under a retry).
     const after =
-      hi === undefined || (job.after !== undefined && job.after > hi)
+      hi === undefined ||
+      (job.after !== undefined && compareUtf8(job.after, hi) > 0)
         ? job.after
         : hi;
     await ctx.db.patch(jobId, { cursor: next, after, progress });
@@ -511,7 +528,8 @@ export const step = internalAction({
       const scan =
         listing.cursor === undefined
           ? true
-          : hi !== undefined && (after === undefined || after < hi);
+          : hi !== undefined &&
+            (after === undefined || compareUtf8(after, hi) < 0);
       while (scan) {
         const page = await ctx.runQuery(internal.jobs.adopt.registerPage, {
           jobId,
@@ -536,14 +554,14 @@ export const step = internalAction({
         }
         if (page.done) break;
       }
-      let skipped = 0;
+      let totalSkipped = 0;
       let found = 0;
       const safe = listing.items.filter((i) => {
         try {
           assertSafeKey(i.key);
           return true;
         } catch {
-          skipped++;
+          totalSkipped++;
           return false;
         }
       });
@@ -554,22 +572,24 @@ export const step = internalAction({
           const counted = await ctx.runQuery(internal.jobs.adopt.unregistered, {
             jobId,
             keys: items.map((x) => x.key),
+            listedAt,
           });
           found += counted.free;
-          skipped += counted.held;
+          totalSkipped += counted.held;
           continue;
         }
-        const held = await ctx.runMutation(internal.jobs.adopt.register, {
+        const skipped = await ctx.runMutation(internal.jobs.adopt.register, {
           jobId,
           items,
+          listedAt,
           ...cursor,
         });
-        if (held === null) return null;
-        skipped += held;
+        if (skipped === null) return null;
+        totalSkipped += skipped;
       }
       await ctx.runMutation(internal.jobs.adopt.pageDone, {
         jobId,
-        skipped,
+        skipped: totalSkipped,
         found,
         ...cursor,
         ...(listing.cursor === undefined ? {} : { next: listing.cursor }),

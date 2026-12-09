@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vitest";
-import { assertSafeKey, keyUnderPrefix, prefixRange } from "./keys.js";
+import {
+  assertSafeKey,
+  compareUtf8,
+  keyUnderPrefix,
+  prefixRange,
+} from "./keys.js";
 import { ObjectsError } from "./types.js";
 
 describe("assertSafeKey", () => {
@@ -59,5 +64,21 @@ describe("prefixes", () => {
     for (const key of ["u", "v/a", "t/z"]) {
       expect(key >= gte && key < lt).toBe(false);
     }
+  });
+});
+
+describe("compareUtf8", () => {
+  test("orders as UTF-8 bytes (S3's listing order), not UTF-16 code units", () => {
+    // U+FF21 (EF BC A1) sorts before U+1F600 (F0 9F 98 80) as bytes, while
+    // JS's < sees the emoji's high surrogate (D83D) first.
+    const fullwidth = "u/\uFF21.bin";
+    const emoji = "u/\u{1F600}.bin";
+    expect(emoji < fullwidth).toBe(true);
+    expect(compareUtf8(fullwidth, emoji)).toBeLessThan(0);
+    expect(compareUtf8(emoji, fullwidth)).toBeGreaterThan(0);
+    expect(compareUtf8(emoji, emoji)).toBe(0);
+    expect(compareUtf8("a", "ab")).toBeLessThan(0);
+    expect(compareUtf8("b", "ab")).toBeGreaterThan(0);
+    expect(compareUtf8("", "")).toBe(0);
   });
 });

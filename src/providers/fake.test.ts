@@ -116,4 +116,14 @@ describe("fake adapter", () => {
     await a.put(ctx, "k", "v", { contentLength: 1 });
     expect(a.objects.has("k")).toBe(true);
   });
+  test("lists in UTF-8 byte order, as S3 does", async () => {
+    const a = createFakeAdapter();
+    for (const key of ["u/\u{1F600}", "u/\uFF21", "u/z"]) {
+      await a.put({}, key, "x", { contentLength: 1 });
+    }
+    const first = await a.list({}, "u/", { limit: 2 });
+    expect(first.items.map((i) => i.key)).toEqual(["u/z", "u/\uFF21"]);
+    const rest = await a.list({}, "u/", { limit: 2, cursor: first.cursor });
+    expect(rest.items.map((i) => i.key)).toEqual(["u/\u{1F600}"]);
+  });
 });

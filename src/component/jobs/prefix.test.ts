@@ -1,8 +1,9 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../../test/app/script.js";
-import { minio, NOW, type Row, setup } from "../../../test/harness.js";
+import { HOUR, minio, NOW, type Row, setup } from "../../../test/harness.js";
 import { resetAdapters } from "../../providers/registry.js";
+import { ObjectsError } from "../../shared/types.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -176,6 +177,44 @@ describe("deletePrefix", () => {
       (await rows("objects")).filter((r) => r.status === "deleted"),
     ).toHaveLength(3);
     expect([...fake.objects.keys()]).toEqual(["keep/x.png"]);
+  });
+
+  test("the job is done only once every object it handed over is a tombstone", async () => {
+    const h = setup({ files: minio });
+    const { t, fake, objects, rows, settle, advance, ready } = h;
+    await ready({ key: "keep/x.png" });
+    await many(h, "p/", 3);
+    vi.spyOn(fake, "deleteMany").mockImplementationOnce(async (_ctx, keys) => {
+      for (const k of keys) if (k !== "p/0001.bin") fake.objects.delete(k);
+      return { failed: [{ key: "p/0001.bin", code: "AccessDenied" }] };
+    });
+    // The per-object delete fails too, through all its retries.
+    fake.fail("delete", 5, new ObjectsError("PROVIDER", "SlowDown"));
+    const jobId = await t.run((ctx) =>
+      objects.deletePrefix(ctx, { store: "files", prefix: "p/" }),
+    );
+    await settle();
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "running",
+      progress: { objects: 2 },
+    });
+    const waiting = await t.run((ctx) =>
+      objects.jobItems(ctx, jobId, {
+        status: "queued",
+        paginationOpts: { numItems: 10, cursor: null },
+      }),
+    );
+    expect(waiting.page.map((i) => i.key)).toEqual(["p/0001.bin"]);
+    // Housekeeping retries the delete an hour later; then the job is done.
+    await advance(2 * HOUR);
+    expect(fake.objects.has("p/0001.bin")).toBe(false);
+    expect(
+      (await rows("objects")).filter((r) => r.status === "deleted"),
+    ).toHaveLength(3);
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 3, failed: 0 },
+    });
   });
 
   test("an upload link still live keeps the key held as a stray after the prefix delete", async () => {

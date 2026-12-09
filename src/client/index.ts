@@ -1013,10 +1013,11 @@ export class Objects {
 
   /**
    * `adopt` without writing a row: reports the drift between a prefix and
-   * the register, as a job. Registered objects of `tenant` the provider no
-   * longer has become `missing` items; keys adoption would register are
-   * counted (`progress.objects`), and keys it would skip too
-   * (`progress.skipped`). Needs `list`.
+   * the register, as a job. Registered objects the provider no longer has
+   * become `missing` items, only those of the `tenant` passed (none: only
+   * tenantless objects), so run it once per tenant to cover them all. Keys
+   * adoption would register are counted (`progress.objects`), and keys it
+   * would skip too (`progress.skipped`). Needs `list`.
    */
   async reconcile(
     ctx: RunMutationCtx,
@@ -1035,8 +1036,11 @@ export class Objects {
    * returns its id. Each is deleted as `delete` deletes it (`deleting`,
    * retried until the provider delete succeeds, then a tombstone, quota
    * released, `onDeleted` queued); keys go to the provider in batches of
-   * 1000, or one by one on a store without `batchDelete`. Bytes nobody
-   * registered stay: `reconcile` finds them.
+   * 1000, or one by one on a store without `batchDelete`. The job is
+   * `done` only once every object it took is a tombstone, so its bytes are
+   * gone; a provider delete that keeps failing keeps it `running` (retried
+   * hourly) with the object's item `queued`. Bytes nobody registered stay:
+   * `reconcile` finds them.
    */
   async deletePrefix(
     ctx: RunMutationCtx,
@@ -1050,7 +1054,8 @@ export class Objects {
 
   /**
    * A job's status and progress (objects and bytes done, items failed, keys
-   * skipped); `null` for an unknown id.
+   * skipped); `null` for an unknown id. A `deletePrefix` job is `done` only
+   * once every object it took is deleted at the provider.
    */
   async job(ctx: RunQueryCtx, jobId: string): Promise<JobStatus | null> {
     return (await asQuery(ctx).runQuery(this.component.jobs.jobs.status, {
