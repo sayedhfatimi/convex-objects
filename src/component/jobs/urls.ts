@@ -18,7 +18,7 @@ import { addStray, scheduleStrays, syncStrayKeys } from "../strays.js";
 import { checkSize } from "../uploadChecks.js";
 import { insertPending } from "../uploads.js";
 import { adjust, heldBytes, reserve, versionBytes } from "../usage.js";
-import { acceptUpload, rejectUpload } from "../verify.js";
+import { acceptUpload, rejectUpload, stillHolds } from "../verify.js";
 import { readyRow } from "./copy.js";
 import { createJob, insertItem, settleItem } from "./jobs.js";
 import { mismatch, running, side, sideOf, vSide } from "./sides.js";
@@ -603,11 +603,12 @@ export const restoreFromUrl = action({
     } catch (e) {
       let intact: boolean | undefined;
       if (wrote !== undefined && s.etag !== undefined) {
-        // S3 writes are atomic: the old etag still there means nothing landed.
-        const meta = await wrote.dst.adapter
-          .head(wrote.dst.actx, wrote.key)
-          .catch(() => null);
-        intact = meta?.etag === s.etag;
+        intact = await stillHolds(
+          wrote.dst.adapter,
+          wrote.dst.actx,
+          wrote.key,
+          s.etag,
+        );
       }
       throw await failed(ctx, s.item, e, secrets, intact);
     }

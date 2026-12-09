@@ -36,7 +36,7 @@ Write a small body and register it in one step, returning its id once it is `rea
 - `the put failed:`: the bytes were written, but what the provider then held could not be accepted (another size or type, or over the quota). The object is `failed` and its bytes deleted. The code is `PROVIDER`.
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`. The other checks [`createUpload`](uploads.md#createupload) makes on the type, the key, the quota and the credentials apply too, with the same messages and codes.
 
-When the write itself fails, the call throws the provider's error (`PROVIDER`, scrubbed of credentials), and the object is `failed`.
+When the write itself fails, the call throws the provider's error (`PROVIDER`, scrubbed of credentials). A new object is then `failed`. A `put` that was replacing an object at an app-chosen key reads the key back with a `HEAD`: if the key still holds the previous version (S3 writes are atomic, and a write that failed before it was sent, such as on credentials, never touched it), the object stays `ready` on that version, with the reason in `failure`; only when the previous version can't be found there is the object `failed`. A replacement at a component-chosen key always leaves the previous version `ready`.
 
 **Behaviour:**
 
