@@ -69,7 +69,12 @@ function send(
       reject(abortError());
     };
     signal?.addEventListener("abort", onAbort, { once: true });
-    xhr.send(body);
+    try {
+      xhr.send(body);
+    } catch (e) {
+      done();
+      reject(e instanceof Error ? e : new Error(String(e)));
+    }
   });
 }
 
@@ -268,15 +273,21 @@ export function useUpload(h: {
       if (c.signal.aborted) throw abortError();
       const sent = await uploadTo(target, file, {
         signal: c.signal,
-        onProgress: (s, t) => setProgress(t === 0 ? 100 : (s / t) * 100),
+        onProgress: (s, t) =>
+          ctl.current === c && setProgress(t === 0 ? 100 : (s / t) * 100),
       });
+      if (ctl.current !== c) throw abortError();
       setState("completing");
       await handlers.current.complete({ id, ...sent });
-      setProgress(100);
-      setState("done");
+      if (ctl.current === c) {
+        setProgress(100);
+        setState("done");
+      }
       return id;
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
+      // A newer upload owns the state now; just report this one's outcome.
+      if (ctl.current !== c) throw err;
       setError(err);
       setState("error");
       throw err;
