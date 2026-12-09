@@ -27,6 +27,13 @@ import {
 } from "./config.js";
 import { keyHeld, resolveRef, rowsAtKey } from "./queries.js";
 import {
+  addStray,
+  keyStrays,
+  linkExpiry,
+  type Stray,
+  scheduleStrays,
+} from "./strays.js";
+import {
   checkSinglePut,
   checkSize,
   checkType,
@@ -158,26 +165,28 @@ async function openReplacement(
   // The superseded replacement: its open multipart is aborted now; bytes its
   // single PUT may still write are deleted once that link has expired, and
   // its declared size stays reserved until then.
-  const strays = [...(row.strays ?? [])];
+  const added: Stray[] = [];
   if (open?.uploadId !== undefined && open.key !== undefined) {
-    strays.push({ key: open.key, uploadId: open.uploadId });
+    added.push({ key: open.key, uploadId: open.uploadId });
   } else if (open?.key !== undefined && !inPlace) {
-    const inFlight = strays.filter(
+    const after = linkExpiry(open.linkIssuedAt, store, now);
+    const inFlight = (row.strays ?? []).filter(
       (s) => s.after !== undefined && s.after > now,
     ).length;
-    if (inFlight >= MAX_SUPERSEDED) {
+    if (after !== undefined && inFlight >= MAX_SUPERSEDED) {
       throw new ObjectsError(
         "QUOTA",
         `object ${row._id} has too many replacements in flight; retry after the upload link expires`,
       );
     }
-    strays.push({
+    added.push({
       key: open.key,
-      after: open.startedAt + store.config.uploadTtl * 1000,
+      ...(after === undefined ? {} : { after }),
       ...(open.declaredSize === undefined ? {} : { bytes: open.declaredSize }),
     });
   }
-  const added = strays.slice(row.strays?.length ?? 0);
+  let strays = row.strays ?? [];
+  for (const s of added) strays = addStray(strays, s);
   const delta =
     heldBytes({ ...row, strays, replacing: { declaredSize: size } }) -
     heldBytes(row);
@@ -192,6 +201,7 @@ async function openReplacement(
       ? row.key
       : await freshKey(ctx, store, row, now);
   const pendingExpiresAt = now + store.config.pendingTtl * 1000;
+  const attempt = `${now.toString(36)}.${Math.random().toString(36).slice(2, 10)}`;
   await ctx.db.patch(row._id, {
     ...(inPlace ? { status: "replacing" as const } : {}),
     failure: undefined,
@@ -201,6 +211,10 @@ async function openReplacement(
       contentType,
       startedAt: now,
       pendingExpiresAt,
+      attempt,
+      ...(multipart ? { multipart: true } : {}),
+      // A single PUT is signed to the key below.
+      ...(!multipart && !convex ? { linkIssuedAt: now } : {}),
       ...(key === undefined ? {} : { key }),
       ...(expiresAt === undefined ? {} : { expiresAt }),
     },
@@ -208,18 +222,14 @@ async function openReplacement(
   await ctx.scheduler.runAt(pendingExpiresAt, internal.housekeeping.due, {
     id: row._id,
   });
-  for (const stray of added) {
-    await ctx.scheduler.runAt(stray.after ?? now, internal.housekeeping.due, {
-      id: row._id,
-    });
-  }
+  await scheduleStrays(ctx, row._id, added, now);
   const headers = {
     contentType,
     ...(row.contentDisposition === undefined
       ? {}
       : { contentDisposition: row.contentDisposition }),
   };
-  return { row, found, key, fresh: !inPlace, multipart, headers };
+  return { row, found, key, fresh: !inPlace, multipart, headers, attempt };
 }
 
 /**
@@ -280,10 +290,11 @@ export const openReplace = internalMutation({
       store: v.string(),
       tenant: v.optional(v.string()),
       contentDisposition: v.optional(v.string()),
+      attempt: v.string(),
     }),
   ),
   handler: async (ctx, args) => {
-    const { row, found, key, fresh, multipart, headers } =
+    const { row, found, key, fresh, multipart, headers, attempt } =
       await openReplacement(ctx, args, true);
     if (!multipart) {
       const sign = await signer(ctx, found.config, found.store, row.tenant);
@@ -300,6 +311,7 @@ export const openReplace = internalMutation({
       key,
       config: found.config,
       store: found.store.name,
+      attempt,
       ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
       ...(headers.contentDisposition === undefined
         ? {}
@@ -329,6 +341,7 @@ export const replaceFromAction = action({
       key: opened.key,
       contentType: args.contentType,
       size: args.size,
+      attempt: opened.attempt,
       ...(opened.tenant === undefined ? {} : { tenant: opened.tenant }),
       ...(opened.contentDisposition === undefined
         ? {}
@@ -339,12 +352,15 @@ export const replaceFromAction = action({
 });
 
 /**
- * An open replacement failed. In place (an app key, status `replacing`) the
- * previous version was overwritten, so the row fails and releases all it
- * held; housekeeping later deletes what is at the key. To a fresh key the
- * previous version is intact: the row stays `ready`, serving it, with the
- * reason in `failure`, and releases what the replacement added. Unless
- * `bytesGone`, the replacement's key is queued for deletion.
+ * An open replacement failed. In place (an app key, status `replacing`),
+ * once a single PUT or a joined multipart may have written the key, the
+ * previous version was overwritten: the row fails and releases all it held,
+ * and housekeeping later deletes what is at the key. Otherwise (a fresh
+ * key, or an in-place multipart not yet joined) the previous version is
+ * intact: the row is `ready`, serving it, with the reason in `failure`, and
+ * releases what the replacement added (no hook runs). An open multipart is
+ * aborted through a stray unless `bytesGone`; a fresh key's bytes are
+ * deleted (unless `bytesGone`) and once more when its link expires.
  */
 export async function failReplacement(
   ctx: MutationCtx,
@@ -357,33 +373,51 @@ export async function failReplacement(
     found === null
       ? Promise.resolve()
       : adjust(ctx, found.store, row.tenant, row.owner, delta);
-  if (row.status === "replacing") {
+  const r = row.replacing;
+  const now = Date.now();
+  // In place, only a joined multipart or a single PUT can have overwritten
+  // the previous version; a multipart not yet joined left it as it was.
+  const intact = r?.multipart === true && r.joined !== true;
+  if (row.status === "replacing" && !intact) {
+    const linkIssuedAt =
+      Math.max(row.linkIssuedAt ?? 0, r?.linkIssuedAt ?? 0) || undefined;
     await ctx.db.patch(row._id, {
       status: "failed",
       failure: `${reason}; the previous version was overwritten`,
       replacing: undefined,
+      linkIssuedAt,
       ...(row.strays === undefined ? {} : { strays: unreserved(row.strays) }),
     });
     await release({ bytes: -heldBytes(row), count: -1 });
     return;
   }
-  const r = row.replacing;
-  // An open multipart is aborted; joined or single-PUT bytes are deleted.
-  const stray =
-    bytesGone || r?.key === undefined
-      ? undefined
-      : r.uploadId === undefined
-        ? { key: r.key }
-        : { key: r.key, uploadId: r.uploadId };
+  // The previous version is intact and keeps serving. An open multipart is
+  // aborted (kept as a stray until it is); a fresh key's bytes are deleted,
+  // and once more when a link still live for it expires.
+  const added: Stray[] = [];
+  if (r?.key !== undefined) {
+    if (r.uploadId !== undefined) {
+      if (!bytesGone) added.push({ key: r.key, uploadId: r.uploadId });
+    } else if (row.status !== "replacing") {
+      if (found !== null) {
+        added.push(
+          ...keyStrays(r.key, r.linkIssuedAt, found.store, now, !bytesGone),
+        );
+      } else if (!bytesGone) {
+        added.push({ key: r.key });
+      }
+    }
+  }
+  let strays = row.strays;
+  for (const s of added) strays = addStray(strays, s);
   await ctx.db.patch(row._id, {
+    ...(row.status === "replacing" ? { status: "ready" as const } : {}),
     replacing: undefined,
     failure: `the replace failed: ${reason}`,
-    ...(stray === undefined ? {} : { strays: [...(row.strays ?? []), stray] }),
+    ...(added.length > 0 ? { strays } : {}),
   });
   await release({ bytes: -(versionBytes(row) - (row.size ?? 0)) });
-  if (stray !== undefined) {
-    await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id: row._id });
-  }
+  await scheduleStrays(ctx, row._id, added, now);
 }
 
 /**

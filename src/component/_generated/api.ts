@@ -18,6 +18,7 @@ import type * as objects from "../objects.js";
 import type * as queries from "../queries.js";
 import type * as replace from "../replace.js";
 import type * as storage from "../storage.js";
+import type * as strays from "../strays.js";
 import type * as uploadChecks from "../uploadChecks.js";
 import type * as uploads from "../uploads.js";
 import type * as usage from "../usage.js";
@@ -41,6 +42,7 @@ const fullApi: ApiFromModules<{
   queries: typeof queries;
   replace: typeof replace;
   storage: typeof storage;
+  strays: typeof strays;
   uploadChecks: typeof uploadChecks;
   uploads: typeof uploads;
   usage: typeof usage;

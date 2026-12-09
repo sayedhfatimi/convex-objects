@@ -31,6 +31,7 @@ import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { enqueueUploaded } from "./hooks.js";
 import { keyHeld } from "./queries.js";
 import { failReplacement } from "./replace.js";
+import { addStray, keyStrays, scheduleStrays } from "./strays.js";
 import { essence } from "./uploadChecks.js";
 import { adjust, heldBytes, reserve, versionBytes } from "./usage.js";
 
@@ -414,7 +415,7 @@ export const joined = internalMutation({
     if (row === null || upload?.uploadId === undefined) return null;
     if (row.replacing !== undefined && upload.replacement) {
       const { uploadId: _, ...rest } = row.replacing;
-      await ctx.db.patch(id, { replacing: rest });
+      await ctx.db.patch(id, { replacing: { ...rest, joined: true } });
     } else {
       await ctx.db.patch(id, { uploadId: undefined });
     }
@@ -489,9 +490,23 @@ export const accept = internalMutation({
     let expiresAt: number | undefined;
     if (upload.replacement && replacing !== undefined) {
       expiresAt = replacing.expiresAt ?? fromStore ?? row.expiresAt;
-      const stray =
-        row.key !== undefined && row.key !== key ? row.key : undefined;
+      // The previous version's key, deleted now and once more when a link
+      // still live for it expires.
+      const added =
+        row.key !== undefined && row.key !== key
+          ? keyStrays(row.key, row.linkIssuedAt, store, now)
+          : [];
+      let strays = row.strays;
+      for (const s of added) strays = addStray(strays, s);
+      // The key's latest link: the replacement's (for an in-place key, the
+      // later of the two).
+      const linkIssuedAt =
+        row.key === key
+          ? Math.max(row.linkIssuedAt ?? 0, replacing.linkIssuedAt ?? 0) ||
+            undefined
+          : replacing.linkIssuedAt;
       await ctx.db.patch(id, {
+        linkIssuedAt,
         status: "ready",
         key,
         size,
@@ -506,14 +521,10 @@ export const accept = internalMutation({
           ? {}
           : { declaredSize: replacing.declaredSize }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
-        ...(stray === undefined
-          ? {}
-          : { strays: [...(row.strays ?? []), { key: stray }] }),
+        ...(added.length > 0 ? { strays } : {}),
       });
       // Housekeeping deletes the previous version's bytes.
-      if (stray !== undefined) {
-        await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id });
-      }
+      await scheduleStrays(ctx, id, added, now);
     } else {
       expiresAt = row.expiresAt ?? fromStore;
       await ctx.db.patch(id, {
@@ -587,13 +598,18 @@ export const reject = internalMutation({
     uploadOpen: v.optional(v.boolean()),
     /** Only the upload at this key: a superseded replacement's leaves the new one alone. */
     key: v.optional(v.string()),
+    /** Only this replacement attempt (one superseded at the same key is another). */
+    attempt: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { id, reason, uploadOpen, key }) => {
+  handler: async (ctx, { id, reason, uploadOpen, key, attempt }) => {
     const row = await ctx.db.get(id);
     const upload = row === null ? null : awaited(row);
     if (row === null || upload === null) return null;
     if (key !== undefined && upload.key !== key) return null;
+    if (attempt !== undefined && row.replacing?.attempt !== attempt) {
+      return null;
+    }
     if (upload.replacement) {
       await failReplacement(ctx, row, reason, uploadOpen !== true);
     } else {

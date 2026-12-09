@@ -222,6 +222,8 @@ export async function signParts(
     contentType: string;
     contentDisposition?: string;
     size: number;
+    /** The replacement attempt the upload is for (`replacing.attempt`). */
+    attempt?: string;
   },
 ): Promise<UploadTarget> {
   const { config, store, id, key } = job;
@@ -254,6 +256,7 @@ export async function signParts(
       id,
       key,
       uploadId,
+      ...(job.attempt === undefined ? {} : { attempt: job.attempt }),
     });
     if (!recorded) {
       throw new ObjectsError(
@@ -285,6 +288,7 @@ export async function signParts(
     await ctx.runMutation(internal.verify.reject, {
       id,
       key,
+      ...(job.attempt === undefined ? {} : { attempt: job.attempt }),
       reason: `the multipart upload could not be ${stage}: ${error.data.message}`,
       ...(uploadOpen ? { uploadOpen } : {}),
     });

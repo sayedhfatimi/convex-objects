@@ -193,6 +193,35 @@ describe("delete", () => {
     expect(fake.objects.size).toBe(0);
   });
 
+  test("a PUT that lands after an object deleted soon after it became ready is deleted once its link expires", async () => {
+    const { t, fake, objects, row, settle, advance, ready, upload } = setup({
+      files: minio,
+    });
+    const { id, key } = await ready();
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    await upload(key, "late!", "image/png");
+    await advance(15 * 60_000);
+    expect(fake.objects.has(key)).toBe(false);
+  });
+
+  test("a PUT that lands after a refused upload is cleaned up is deleted once its link expires", async () => {
+    const { t, fake, objects, row, settle, advance, create, upload } = setup({
+      files: { ...minio, pendingTtl: "5m" },
+    });
+    const { id, key } = await create();
+    await upload(key, "<x>", "text/html");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "failed" });
+    await advance(5 * 60_000);
+    expect((await row(id))?.purgeAt).toEqual(expect.any(Number));
+    await upload(key, "late!", "image/png");
+    await advance(10 * 60_000);
+    expect(fake.objects.has(key)).toBe(false);
+  });
+
   test("deleting an open multipart upload aborts it", async () => {
     const { t, fake, objects, row, settle } = setup({
       files: { ...minio, multipartThreshold: "32 MiB" },

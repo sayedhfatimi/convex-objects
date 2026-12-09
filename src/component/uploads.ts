@@ -88,6 +88,8 @@ export type PendingInput = {
   metadata?: Record<string, unknown>;
   expiresAt?: number;
   contentDisposition?: string;
+  /** A single-PUT link to the key is signed with the row (`linkIssuedAt`). */
+  link?: boolean;
 };
 
 /**
@@ -138,6 +140,7 @@ export async function insertPending(
       : { contentDisposition: input.contentDisposition }),
     ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
     ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+    ...(input.link === true ? { linkIssuedAt: now } : {}),
     ...(input.key === undefined ? { componentKey: true } : {}),
   });
   let key = input.key;
@@ -182,12 +185,10 @@ export const create = mutation({
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
     // Any throw below rolls the whole transaction back, row included.
-    const { id, key, fresh } = await insertPending(
-      ctx,
-      config.hash,
-      store,
-      input,
-    );
+    const { id, key, fresh } = await insertPending(ctx, config.hash, store, {
+      ...input,
+      link: adapterKindOf(store.config) === "s3",
+    });
     checkSinglePut(store, input.size);
     await reserve(ctx, store, input.tenant, input.owner, input.size);
     const sign = await signer(ctx, config, store, input.tenant);
@@ -253,6 +254,7 @@ export const createBatch = mutation({
         owner,
         contentType: item.contentType,
         key: item.key,
+        link: true,
         ...(tenant === undefined ? {} : { tenant }),
         ...(item.size === undefined ? {} : { size: item.size }),
       });
@@ -287,17 +289,24 @@ export const insertMultipart = internalMutation({
 
 /**
  * Records the open multipart upload on the row awaiting it at `key` (its
- * own upload, or its replacement); `false` if the row no longer awaits an
- * upload there (deleted, or the replacement superseded), for the action to
- * abort it.
+ * own upload, or its replacement `attempt`); `false` if the row no longer
+ * awaits that upload (deleted, or the replacement superseded, even at the
+ * same key), for the action to abort it.
  */
 export const setUploadId = internalMutation({
-  args: { id: v.id("objects"), key: v.string(), uploadId: v.string() },
+  args: {
+    id: v.id("objects"),
+    key: v.string(),
+    uploadId: v.string(),
+    attempt: v.optional(v.string()),
+  },
   returns: v.boolean(),
-  handler: async (ctx, { id, key, uploadId }) => {
+  handler: async (ctx, { id, key, uploadId, attempt }) => {
     const row = await ctx.db.get(id);
     const upload = row === null ? null : awaited(row);
     if (row === null || upload === null || upload.key !== key) return false;
+    // A replacement superseded at the same key (in place) is another attempt.
+    if (upload.replacement && row.replacing?.attempt !== attempt) return false;
     if (row.replacing !== undefined && upload.replacement) {
       await ctx.db.patch(id, { replacing: { ...row.replacing, uploadId } });
     } else {
