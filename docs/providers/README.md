@@ -2,7 +2,7 @@
 
 This page lists every provider preset, where each one's endpoint comes from, whether it is supported or still experimental, and what each can do.
 
-A store's `provider` picks one of these presets. A preset counts as **supported** only once its live probe has passed on the real provider ([Verified live](../verified-live.md)); until then it is **experimental**: it follows the provider's documentation, and the component's own tests run against a fake. The values here are the presets' own (`src/providers/presets.ts`), and change together with them.
+A store's `provider` picks one of these presets. A preset counts as **supported** only once everything it claims has been checked on the real provider, browser uploads included ([Verified live](../verified-live.md)). Until then it is **experimental**: it follows the provider's documentation and the component's own tests run against a fake, or, as with MaxIO, part of it is checked and part is not. The values here are the presets' own (`src/providers/presets.ts`), and change together with them.
 
 ## Presets
 
@@ -12,13 +12,15 @@ A store's `provider` picks one of these presets. A preset counts as **supported*
 | `r2`       | Cloudflare R2                                         | experimental | `https://<accountId>.r2.cloudflarestorage.com` (or `.<jurisdiction>.` before `r2`) | `bucket`, `accountId` | path         |
 | `b2`       | Backblaze B2                                          | experimental | `https://s3.<region>.backblazeb2.com`                                              | `bucket`, `region`    | path         |
 | `minio`    | MinIO                                                 | supported    | the store's `endpoint`                                                             | `bucket`, `endpoint`  | path         |
-| `maxio`    | MaxIO                                                 | supported    | the store's `endpoint`                                                             | `bucket`, `endpoint`  | path         |
+| `maxio`    | MaxIO                                                 | experimental | the store's `endpoint`                                                             | `bucket`, `endpoint`  | path         |
 | `spaces`   | DigitalOcean Spaces                                   | experimental | `https://<region>.digitaloceanspaces.com`                                          | `bucket`, `region`    | virtual-host |
 | `wasabi`   | Wasabi                                                | experimental | `https://s3.<region>.wasabisys.com`                                                | `bucket`, `region`    | virtual-host |
 | `railway`  | Railway Buckets                                       | experimental | the store's `endpoint`                                                             | `bucket`, `endpoint`  | virtual-host |
 | `gcs`      | Google Cloud Storage (S3 interoperability, HMAC keys) | experimental | `https://storage.googleapis.com`                                                   | `bucket`              | path         |
 | `custom`   | any other S3-compatible store                         | experimental | the store's `endpoint`                                                             | `bucket`, `endpoint`  | path         |
 | `convex`   | Convex file storage                                   | experimental | none                                                                               | nothing               | none         |
+
+MinIO is supported: its suites run against a real MinIO server in CI on every PR, and browser uploads to it were checked on the example app. MaxIO is experimental: its server-side operations pass the same CI suites, but it answers a browser upload's CORS preflight with 403, so browser uploads to it are unverified.
 
 Convex storage has no preset of its own in `presets.ts`; it is experimental on the same terms until its live probe passes.
 
