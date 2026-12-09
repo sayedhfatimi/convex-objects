@@ -251,7 +251,7 @@ export async function checkStore(
             false,
             `the key may not list bucket "${bucket}" (AccessDenied)`,
             r2
-              ? `The bucket may not exist, or the token is not scoped to it: R2 answers AccessDenied for both. Create the bucket "${bucket}" in the Cloudflare dashboard (or correct the store's bucket), or give the R2 API token Object Read & Write scoped to bucket "${bucket}"`
+              ? `The bucket may not exist, or the token is not scoped to it: R2 answers AccessDenied for both. Create the bucket "${bucket}" in the Cloudflare dashboard (or correct the store's bucket, and its jurisdiction for an EU or FedRAMP bucket), or give the R2 API token Object Read & Write scoped to bucket "${bucket}"`
               : `In the provider's dashboard or IAM policy, grant this key list access on bucket "${bucket}" (s3:ListBucket), and check the bucket belongs to the account the key is from`,
           );
         } else if (WRONG_PLACE.has(code)) {
@@ -474,7 +474,7 @@ export async function checkStore(
           "cors",
           true,
           "not readable with this key (an R2 token with object read and write can't read CORS rules); check them in the Cloudflare dashboard",
-          `In the Cloudflare dashboard, R2 → your bucket → Settings → CORS policy, allow ${wanted}, for example: ${r2CorsPolicy(origins, needed)}`,
+          `In the Cloudflare dashboard, R2 → your bucket → Settings → CORS policy, add a policy such as ${r2CorsPolicy(origins, needed)}. It must allow ${wanted}`,
         );
       } else {
         record(

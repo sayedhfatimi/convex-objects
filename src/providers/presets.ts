@@ -87,9 +87,11 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
       multipart: multipart(true),
       maxSinglePut: 5 * GiB - 5 * MiB,
     },
-    // Every live probe passed on a real bucket (docs/verified-live.md,
-    // 2026-12-09), and the provider suite proved each capability claimed.
-    verified: true,
+    // Every other live probe passed (docs/verified-live.md, 2026-12-09)
+    // and the provider suite proved each capability claimed; the bucket
+    // check was red on the object token's CORS read. Supported once its
+    // live re-run, after that fix, passes.
+    verified: false,
   },
   b2: {
     endpoint: (s) => `https://s3.${s.region}.backblazeb2.com`,
@@ -181,7 +183,8 @@ export const CONVEX_CAPABILITIES: Capabilities = {
   list: false,
   multipart: false,
   // Unproven placeholder: the installed convex 1.51.1 types and docs state no
-  // upload-URL size limit (the spike streamed 200 MiB fine). Task 16's live probe settles it.
+  // upload-URL size limit (the spike streamed 200 MiB fine), and the live
+  // probes didn't push it. Supported regardless (docs/verified-live.md).
   maxSinglePut: 2 * GiB,
   maxLinkTtl: WEEK,
   expiringLinks: false,

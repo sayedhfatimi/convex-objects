@@ -545,8 +545,9 @@ describe.each(targets)("S3 adapter on $name", (t) => {
         // R2's object token can't read CORS: the dashboard's to show.
         expect(cors).toMatchObject({ ok: true });
       } else if (t.cors) {
+        // The rules were read and judged: not missing, and not an error.
         expect(cors?.detail, JSON.stringify(report)).not.toMatch(
-          /no CORS rules/,
+          /no CORS rules|\(HTTP \d+\)/,
         );
       } else {
         expect(cors).toMatchObject({ ok: false });
