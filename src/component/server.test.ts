@@ -134,6 +134,35 @@ describe("server.put", () => {
     expect(text(fake.objects.get("a.txt")?.body)).toBe("one");
   });
 
+  test("put to the key of a component-keyed object throws KEY_TAKEN and leaves it alone", async () => {
+    const { t, fake, objects, row } = setup({
+      files: { ...minio, keyPrefix: "u/" },
+    });
+    const id = await t.action((ctx) =>
+      objects.put(ctx, {
+        store: "files",
+        owner: "user_1",
+        body: "one",
+        contentType: "text/plain",
+      }),
+    );
+    const key = `u/${id}`;
+    await expect(
+      t.action((ctx) =>
+        objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          key,
+          body: "two",
+          contentType: "text/plain",
+        }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "KEY_TAKEN" } });
+    expect(await row(id)).toMatchObject({ status: "ready", key });
+    expect((await row(id))?.replacing).toBeUndefined();
+    expect(text(fake.objects.get(key)?.body)).toBe("one");
+  });
+
   test("a body over 5 MiB is refused before anything is registered", async () => {
     const { t, objects, rows } = setup({ files: minio });
     await expect(

@@ -76,7 +76,8 @@ const vWriteTarget = v.object({
 /**
  * `put`'s transaction: registers the write. A key with a live object of the
  * caller's tenant is replaced, as `replace` does but with no link (refused
- * on an `immutable` store, `IMMUTABLE`); otherwise a `pending` row is
+ * on an `immutable` store, `IMMUTABLE`, and for a key the component chose,
+ * `KEY_TAKEN`); otherwise a `pending` row is
  * inserted (`origin: "put"`) as an upload's would be, its quota reserved.
  * Either way a write that never lands is settled by the sweep.
  */
@@ -104,6 +105,14 @@ export const openPut = internalMutation({
             ...(tenant === undefined ? {} : { tenant }),
           });
     if (existing !== null && LIVE.has(existing.status)) {
+      // A key the component chose belongs to its object: a put naming it
+      // would move that object off it (a fresh key per replacement).
+      if (existing.componentKey === true) {
+        throw new ObjectsError(
+          "KEY_TAKEN",
+          `key "${key}" is already registered in store "${name}" to an object whose key the component chose`,
+        );
+      }
       const opened = await openReplacement(
         ctx,
         { config, ref: existing._id, contentType, size },

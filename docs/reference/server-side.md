@@ -32,7 +32,7 @@ Write a small body and register it in one step, returning its id once it is `rea
 - `is immutable: its objects can't be replaced`: `key` is registered for the tenant, on an [`immutable`](stores.md#storesimmutable) store. The code is `IMMUTABLE`.
 - `only a ready object can be replaced`: `key` is registered for the tenant to an object that is `pending` or `deleting`. The code is `NOT_READY`.
 - `is verifying its replacement`: `key` is registered for the tenant to an object whose replacement is being verified. The code is `NOT_READY`.
-- `is already registered in store`: `key` is held in the store by another tenant's object, or still owed a provider delete. The code is `KEY_TAKEN`.
+- `is already registered in store`: `key` is held in the store by another tenant's object, or still owed a provider delete, or is the key the component chose for one of your objects (a `put` replaces only at a key your app chose: replace that object with [`replace`](uploads.md#replace) instead). The code is `KEY_TAKEN`.
 - `the put failed:`: the bytes were written, but what the provider then held could not be accepted (another size or type, or over the quota). The object is `failed` and its bytes deleted. The code is `PROVIDER`.
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`. The other checks [`createUpload`](uploads.md#createupload) makes on the type, the key, the quota and the credentials apply too, with the same messages and codes.
 
