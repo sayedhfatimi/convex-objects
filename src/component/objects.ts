@@ -18,8 +18,8 @@ import {
 import { configForRow, recordConfig } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { resolveRef } from "./queries.js";
-import { checkType } from "./uploads.js";
-import { adapterContext, essence, RETRY, verifyPool } from "./verify.js";
+import { checkType, essence } from "./uploadChecks.js";
+import { adapterContext, RETRY, verifyPool } from "./verify.js";
 
 /**
  * Updates a `ready` object's app metadata (replaced whole) and its content
