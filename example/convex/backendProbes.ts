@@ -31,6 +31,7 @@ import {
   internalQuery,
 } from "./_generated/server";
 import { objects } from "./objects";
+import { pattern } from "./probePattern";
 
 const OWNER = "probes";
 const MiB = 1024 ** 2;
@@ -105,15 +106,6 @@ async function finished(
     if (Date.now() > until) throw new Error(`job ${jobId} still running`);
     await sleep(500);
   }
-}
-
-/** Byte `i` of the probes' repeating pattern. */
-const patternByte = (i: number) => (i * 31 + 7) & 0xff;
-
-function pattern(from: number, length: number): Uint8Array<ArrayBuffer> {
-  const b = new Uint8Array(length);
-  for (let i = 0; i < length; i++) b[i] = patternByte(from + i);
-  return b;
 }
 
 /** `size` bytes of the pattern as a stream of 1 MiB chunks: never all in memory. */

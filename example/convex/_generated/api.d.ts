@@ -15,6 +15,7 @@ import type * as guides_videoUploads from "../guides/videoUploads.js";
 import type * as guides_workerOutputs from "../guides/workerOutputs.js";
 import type * as http from "../http.js";
 import type * as objects from "../objects.js";
+import type * as probePattern from "../probePattern.js";
 import type * as probes from "../probes.js";
 import type * as readmeExamples from "../readmeExamples.js";
 import type * as referenceNames from "../referenceNames.js";
@@ -35,6 +36,7 @@ declare const fullApi: ApiFromModules<{
   "guides/workerOutputs": typeof guides_workerOutputs;
   http: typeof http;
   objects: typeof objects;
+  probePattern: typeof probePattern;
   probes: typeof probes;
   readmeExamples: typeof readmeExamples;
   referenceNames: typeof referenceNames;

@@ -25,10 +25,11 @@
  * file; CI doesn't.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { AwsClient } from "aws4fetch";
+import { pattern } from "../convex/probePattern";
 
 const root = resolve(import.meta.dirname, "../..");
 const env = process.env;
@@ -40,6 +41,11 @@ const run = `bp-${Date.now().toString(36)}`;
 const MiB = 1024 ** 2;
 /** The orphan sweep's horizon for the `backendProbes` mount: (1 s + 1 s) + the hour's margin. */
 const HORIZON_MS = 2_000 + 3_600_000;
+/**
+ * The gate on a mutation's or query's own (user) time: half the backend's
+ * 1 s limit, so a slower runner still fails here before it fails in use.
+ */
+const USER_BUDGET_MS = 500;
 
 function need(name: string): string {
   const value = env[name];
@@ -48,7 +54,12 @@ function need(name: string): string {
 }
 
 // The CLI reads the deployment from this file alone, never a .env.local.
+// It holds the admin key: the directory goes on any exit.
 const dir = mkdtempSync(join(tmpdir(), "backend-probes-"));
+process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  process.on(signal, () => process.exit(1));
+}
 const envFile = join(dir, "deployment.env");
 writeFileSync(
   envFile,
@@ -122,8 +133,9 @@ type LogEntry = {
  * (ms since the epoch), from its log stream: waits until `count` are in.
  * `user` is the time in the function's own code, which is what the 1 s
  * limit on queries and mutations bounds (the backend's
- * `DATABASE_UDF_USER_TIMEOUT`; its syscalls have a separate 15 s); `total`
- * adds the syscalls and the commit, recorded but not checked.
+ * `DATABASE_UDF_USER_TIMEOUT`; its syscalls have a separate 15 s), gated at
+ * `USER_BUDGET_MS`; `total` adds the syscalls and the commit, recorded but
+ * not checked.
  */
 async function timings(
   component: string,
@@ -171,10 +183,17 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 type Result = { probe: string; ok: boolean; detail: string };
 const results: Result[] = [];
 
+const text = (detail: unknown) =>
+  typeof detail === "string" ? detail : JSON.stringify(detail);
+
 function check(probe: string, ok: boolean, detail: unknown): void {
-  const text = typeof detail === "string" ? detail : JSON.stringify(detail);
-  results.push({ probe, ok, detail: text });
-  console.log(`${ok ? "PASS" : "FAIL"}  ${probe}: ${text}`);
+  results.push({ probe, ok, detail: text(detail) });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${probe}: ${text(detail)}`);
+}
+
+/** A measurement only: logged, never counted. */
+function info(probe: string, detail: unknown): void {
+  console.log(`INFO  ${probe}: ${text(detail)}`);
 }
 
 /** Runs one probe; a throw fails it. */
@@ -191,9 +210,6 @@ type Job = {
   progress: { objects: number; bytes: number; failed: number };
 };
 type Range = { status: number; equal: boolean };
-
-const pattern = (from: number, length: number) =>
-  Uint8Array.from({ length }, (_, i) => ((from + i) * 31 + 7) & 0xff);
 
 const utf8Order = (keys: string[]) =>
   [...keys].sort((a, b) =>
@@ -349,8 +365,8 @@ await probe("_creationTime ties", async () => {
     mount: "backendProbes",
     ids: ids.slice(1),
   });
-  // Informational: the sweep pages safely through ties of up to 100.
-  check("_creationTime ties (50 files stored at once)", true, {
+  // The sweep pages safely through ties of up to 100.
+  info("_creationTime ties (50 files stored at once)", {
     files: times.length,
     distinctCreationTimes: new Set(times).size,
     distinctMilliseconds: new Set(times.map(Math.floor)).size,
@@ -380,6 +396,7 @@ await probe("orphan sweep over _storage by_creation_time", async () => {
   );
   // A sweep run now: nothing is past the horizon, so it schedules the next
   // run for when the oldest unchecked file reaches it.
+  const sweptAfter = Date.now();
   await call("orphans:sweep", {}, "backendProbes");
   const state = await inline<{
     guard: { checkedThrough: number; at?: number } | null;
@@ -394,18 +411,32 @@ await probe("orphan sweep over _storage by_creation_time", async () => {
      const file = await ctx.db.system.get(${JSON.stringify(storageId)});
      return { guard, first, abandoned: file?._creationTime ?? null };`,
   );
-  const expected =
-    state.first === null
+  // The sweep schedules at the horizon of the oldest file it has not
+  // checked. Another probe's file can be that one and be deleted before
+  // `state` is read (deletes run after the row goes), so the check is a
+  // range: no earlier than the run (nothing unchecked is past the horizon),
+  // no later than the abandoned file's own horizon (it is unchecked).
+  const at = state.guard?.at;
+  const ownHorizon =
+    state.abandoned === null
       ? undefined
-      : Math.ceil(state.first._creationTime + HORIZON_MS);
+      : Math.ceil(state.abandoned + HORIZON_MS);
   check(
     "the sweep's indexed range runs and schedules at the horizon",
-    state.guard !== null &&
-      state.guard.at === expected &&
-      state.abandoned !== null,
+    at !== undefined &&
+      ownHorizon !== undefined &&
+      at >= sweptAfter &&
+      at <= ownHorizon &&
+      state.guard !== null &&
+      state.guard.checkedThrough < (state.abandoned ?? 0),
     {
-      at: state.guard?.at,
-      expected,
+      at,
+      sweptAfter,
+      ownHorizon,
+      oldestUncheckedHorizon:
+        state.first === null
+          ? null
+          : Math.ceil(state.first._creationTime + HORIZON_MS),
       abandonedFileKept: state.abandoned !== null,
     },
   );
@@ -444,8 +475,8 @@ await probe("createBatch of 500", async () => {
   );
   const [t] = await timings("backendProbes", "uploads:createBatch", since, 1);
   check(
-    "createBatch of 500 under 1 s",
-    r.ids.length === 500 && t !== undefined && t.user < 1000,
+    `createBatch of 500 under ${USER_BUDGET_MS} ms`,
+    r.ids.length === 500 && t !== undefined && t.user < USER_BUDGET_MS,
     { ids: r.ids.length, roundTripMs: r.ms, backendMs: t },
   );
 });
@@ -493,11 +524,11 @@ await probe("adopt of 500 keys (register batches of 250)", async () => {
   });
   const ts = await timings("backendProbes", "jobs/adopt:register", since, 2);
   check(
-    "adopt register batches of 250 under 1 s",
+    `adopt register batches of 250 under ${USER_BUDGET_MS} ms`,
     r.job.status === "done" &&
       r.job.progress.objects === 500 &&
       ts.length === 2 &&
-      ts.every((t) => t.user < 1000),
+      ts.every((t) => t.user < USER_BUDGET_MS),
     { job: r.job, backendMs: ts },
   );
   const sinceUrls = Date.now();
@@ -509,12 +540,12 @@ await probe("adopt of 500 keys (register batches of 250)", async () => {
   }>("backendProbes:downloadUrls", { owner });
   const [t] = await timings("backendProbes", "downloads:urls", sinceUrls, 1);
   check(
-    "downloadUrls of 500 refs under 1 s",
+    `downloadUrls of 500 refs under ${USER_BUDGET_MS} ms`,
     u.count === 500 &&
       u.signed === 500 &&
       u.firstStatus === 200 &&
       t !== undefined &&
-      t.user < 1000,
+      t.user < USER_BUDGET_MS,
     { ...u, backendMs: t },
   );
 });
