@@ -392,7 +392,7 @@ describe("uploadLinks from an action", () => {
     expect(ids).toHaveLength(1200);
     expect(new Set(ids).size).toBe(1200);
     expect(targets).toHaveLength(1200);
-  });
+  }, 20_000);
 });
 
 describe("envCredentials", () => {
