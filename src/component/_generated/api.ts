@@ -27,6 +27,7 @@ import type * as jobs_transfer from "../jobs/transfer.js";
 import type * as jobs_urlGuard from "../jobs/urlGuard.js";
 import type * as jobs_urls from "../jobs/urls.js";
 import type * as objects from "../objects.js";
+import type * as orphans from "../orphans.js";
 import type * as queries from "../queries.js";
 import type * as replace from "../replace.js";
 import type * as server from "../server.js";
@@ -64,6 +65,7 @@ const fullApi: ApiFromModules<{
   "jobs/urlGuard": typeof jobs_urlGuard;
   "jobs/urls": typeof jobs_urls;
   objects: typeof objects;
+  orphans: typeof orphans;
   queries: typeof queries;
   replace: typeof replace;
   server: typeof server;

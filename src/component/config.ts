@@ -1,3 +1,4 @@
+import { adapterKindOf } from "../providers/presets.js";
 import { adapterFor } from "../providers/registry.js";
 import type { ObjectAdapter } from "../providers/types.js";
 import {
@@ -52,6 +53,24 @@ export async function current(
     .first();
   if (!row) throw new Error("no config recorded yet: no upload was created");
   return row.config;
+}
+
+/**
+ * Every Convex store any recorded config declares, by name, with its
+ * settings in each config that declares it. The config table holds one row
+ * per distinct config, so this reads a handful of rows.
+ */
+export async function convexStores(
+  ctx: Pick<QueryCtx, "db">,
+): Promise<Map<string, StoreConfig[]>> {
+  const stores = new Map<string, StoreConfig[]>();
+  for (const { config } of await ctx.db.query("config").collect()) {
+    for (const [name, store] of Object.entries(config.stores)) {
+      if (adapterKindOf(store) !== "convex") continue;
+      stores.set(name, [...(stores.get(name) ?? []), store]);
+    }
+  }
+  return stores;
 }
 
 /** A store resolved from the config, with the adapter that serves it and that adapter's capabilities. */

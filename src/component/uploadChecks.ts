@@ -11,6 +11,7 @@ import type { Id } from "./_generated/dataModel.js";
 import type { ActionCtx, MutationCtx } from "./_generated/server.js";
 import type { NamedStore } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
+import { startStorageSweep } from "./orphans.js";
 
 /**
  * What uploads and replaces share: the store's limits, the multipart plan,
@@ -169,6 +170,8 @@ export async function signer(
 ): Promise<Signer> {
   const { uploadUrl } = store.adapter;
   if (uploadUrl) {
+    // A file sent to an upload URL and never reported is found by the sweep.
+    await startStorageSweep(ctx);
     return async () => ({
       kind: "convex",
       url: await uploadUrl({ storage: ctx.storage }),

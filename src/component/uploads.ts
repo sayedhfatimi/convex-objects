@@ -23,6 +23,7 @@ import {
 } from "./_generated/server.js";
 import {
   configForRow,
+  convexStores,
   type NamedStore,
   recordConfig,
   storeOf,
@@ -461,15 +462,7 @@ async function checkStorageId(
       `Convex file ${storageId} was stored before upload ${row._id} was created`,
     );
   }
-  // Every Convex store any recorded config declares: the config table holds
-  // one row per distinct config, so this reads a handful of rows.
-  const names = new Set<string>();
-  for (const { config } of await ctx.db.query("config").collect()) {
-    for (const [name, store] of Object.entries(config.stores)) {
-      if (adapterKindOf(store) === "convex") names.add(name);
-    }
-  }
-  for (const name of names) {
+  for (const name of (await convexStores(ctx)).keys()) {
     if (await keyHeld(ctx, name, storageId)) {
       throw new ObjectsError(
         "KEY_TAKEN",
