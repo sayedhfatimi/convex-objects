@@ -70,7 +70,9 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
     endpoint: (s) => `https://s3.${s.region}.amazonaws.com`,
     addressing: "virtual",
     capabilities: FULL_CAPABILITIES,
-    verified: false,
+    // Every live probe passed on a real bucket (docs/verified-live.md,
+    // 2026-12-09), and the provider suite proved each capability claimed.
+    verified: true,
   },
   r2: {
     endpoint: (s) =>
@@ -85,7 +87,9 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
       multipart: multipart(true),
       maxSinglePut: 5 * GiB - 5 * MiB,
     },
-    verified: false,
+    // Every live probe passed on a real bucket (docs/verified-live.md,
+    // 2026-12-09), and the provider suite proved each capability claimed.
+    verified: true,
   },
   b2: {
     endpoint: (s) => `https://s3.${s.region}.backblazeb2.com`,
@@ -96,7 +100,9 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
       corsReadable: false,
       responseOverrides: false,
     },
-    verified: false,
+    // Every live probe passed on a real bucket (docs/verified-live.md,
+    // 2026-12-09), and the provider suite proved each capability claimed.
+    verified: true,
   },
   minio: {
     regionDefault: "us-east-1",
