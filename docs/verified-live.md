@@ -12,7 +12,19 @@ Against real MinIO and MaxIO servers (the local containers `scripts/s3-up.sh` st
 - each capability the two presets claim: on MinIO a signed `Content-Type`, `content-length` and `If-None-Match: *` are each enforced (a body of another length gets 403, a second `PUT` 412), download file names are honoured and stored headers kept; on MaxIO a presigned `PUT` signing any header but `host` is refused, so none of those is claimed, and a [`cacheControl`](reference/stores.md#storescachecontrol) store is refused;
 - the bucket check's results on a bucket without CORS, with a wrong secret (scrubbed from the error) and with a missing bucket.
 
-On a self-hosted Convex backend (the signing spike, `convex` 1.51.1):
+The component end to end, through `convex-test` with the real S3 adapter against the same two servers (also `bun run test:integration`, on every PR): uploads verified and served, MaxIO's unsigned content type caught at verification, the pending sweep accepting an unreported upload and deleting a wrong one, copies and moves between MinIO and MaxIO (one of 300 MiB, streamed), adoption of awkward keys, and the bucket check.
+
+On a self-hosted Convex backend, on every PR ([`example/scripts/backend-probes.ts`](../example/scripts/backend-probes.ts), the backend pinned by digest):
+
+- an upload link signed in a mutation and a download link signed in a query, used with `fetch`; a Convex storage upload through the component, read whole and by range (206);
+- 200 MiB streamed through an action into MinIO, then moved into Convex storage keeping its id; moves Convex → Convex, Convex → MinIO and MinIO → Convex keeping their ids;
+- `redirect: "manual"` in the runtime hands back the real 302 and its `Location`, so a guarded GET follows it by hand and a guarded upload refuses it;
+- the orphan sweep's indexed range over `_storage` runs in a component mutation and schedules its next run at the horizon;
+- a full `createBatch` (500 links), an adoption batch (250 keys) and `downloadUrls` (500 links), each within the 1 s limit on a function's own time;
+- the register's `by_store_key` index orders keys by their UTF-8 bytes (fullwidth and emoji keys included), as adoption's merge with the provider's listing needs;
+- `convex export --include-file-storage` holds the component's tables and its files.
+
+Earlier, on a self-hosted Convex backend (the signing spike, `convex` 1.51.1):
 
 - upload links signed inside a component mutation and download links inside a component query work, and the app's [`credentials`](reference/hooks.md#credentials) query is callable from both;
 - two calls in one five-minute bucket sign the identical URL, and a subscribed query is not re-run when the bucket rolls over (hence `useTimeBucket()`);
