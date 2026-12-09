@@ -93,7 +93,7 @@ export const dayLinks = query({
 });
 ```
 
-**A known limit in 0.1.0:** a store whose credentials pick a bucket per tenant still has one key space, so `KEY_TAKEN` applies across tenants even though their bytes live in different buckets. Prefixing keys with the tenant avoids it. A store option declaring per-tenant buckets, which would scope `KEY_TAKEN` to the tenant, is an open question for a later release.
+**A known limit in 0.1.0:** a store whose credentials pick a bucket per tenant still has one key space, so `KEY_TAKEN` applies across tenants even though their bytes live in different buckets. Prefixing keys with the tenant avoids it. A store option declaring per-tenant buckets, which would scope `KEY_TAKEN` to the tenant, is planned for a 0.1.x release; until then the rule above holds for every store.
 
 ## Quotas
 

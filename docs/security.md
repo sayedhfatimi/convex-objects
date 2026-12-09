@@ -26,7 +26,7 @@ function tenantCredentials(args: CredentialsArgs): S3Credentials {
 }
 ```
 
-Keys still share one key space per store; see [Tenants and quotas](tenants-and-quotas.md#keys-across-tenants).
+Keys still share one key space per store, even with a bucket per tenant: a key one tenant holds throws `KEY_TAKEN` for every other tenant, so start app-chosen keys with the tenant. See [Tenants and quotas](tenants-and-quotas.md#keys-across-tenants).
 
 ## Credentials that need network calls
 
