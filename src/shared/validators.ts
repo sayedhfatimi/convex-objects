@@ -56,21 +56,29 @@ export const vLimits = v.object({
 });
 
 export const vCapabilities = v.object({
-  listing: v.optional(v.boolean()),
-  multipart: v.optional(v.boolean()),
-  minPartSize: v.optional(v.number()),
-  maxPartSize: v.optional(v.number()),
-  maxPutSize: v.optional(v.number()),
+  list: v.optional(v.boolean()),
+  multipart: v.optional(
+    v.union(
+      v.literal(false),
+      v.object({
+        minPart: v.number(),
+        maxPart: v.number(),
+        maxParts: v.number(),
+        equalParts: v.boolean(),
+      }),
+    ),
+  ),
+  maxSinglePut: v.optional(v.number()),
   maxLinkTtl: v.optional(v.number()),
   expiringLinks: v.optional(v.boolean()),
-  appChosenKeys: v.optional(v.boolean()),
+  appKeys: v.optional(v.boolean()),
   publicUrls: v.optional(v.boolean()),
   serverSideCopy: v.optional(v.boolean()),
+  uploadPartCopy: v.optional(v.boolean()),
   batchDelete: v.optional(v.boolean()),
-  postPolicies: v.optional(v.boolean()),
-  corsApi: v.optional(v.boolean()),
   signedContentType: v.optional(v.boolean()),
   responseOverrides: v.optional(v.boolean()),
+  corsReadable: v.optional(v.boolean()),
 });
 
 export const vStoreConfig = v.object({

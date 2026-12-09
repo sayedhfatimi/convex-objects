@@ -31,28 +31,26 @@ export type ObjectOrigin = "upload" | "put" | "copy" | "adopted" | "url";
 
 /** What a provider or preset can do. Asking for what it can't throws `CAPABILITY`. */
 export type Capabilities = {
-  listing: boolean;
-  multipart: boolean;
-  /** Smallest part (bytes) except the last. */
-  minPartSize: number;
-  /** Largest part (bytes). */
-  maxPartSize: number;
-  /** Largest single PUT (bytes). */
-  maxPutSize: number;
-  /** Longest signed link lifetime (seconds). */
+  list: boolean;
+  multipart:
+    | false
+    | {
+        minPart: number;
+        maxPart: number;
+        maxParts: number;
+        equalParts: boolean;
+      };
+  maxSinglePut: number;
   maxLinkTtl: number;
   expiringLinks: boolean;
-  appChosenKeys: boolean;
+  appKeys: boolean;
   publicUrls: boolean;
   serverSideCopy: boolean;
+  uploadPartCopy: boolean;
   batchDelete: boolean;
-  postPolicies: boolean;
-  /** CORS can be read and set through the API. */
-  corsApi: boolean;
-  /** A presigned PUT accepts a signed `Content-Type`. */
   signedContentType: boolean;
-  /** A presigned GET honours `response-content-*` overrides. */
   responseOverrides: boolean;
+  corsReadable: boolean;
 };
 
 export type Limits = { bytes?: number; count?: number };
