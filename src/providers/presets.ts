@@ -87,11 +87,11 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
       multipart: multipart(true),
       maxSinglePut: 5 * GiB - 5 * MiB,
     },
-    // Every other live probe passed (docs/verified-live.md, 2026-12-09)
-    // and the provider suite proved each capability claimed; the bucket
-    // check was red on the object token's CORS read. Supported once its
-    // live re-run, after that fix, passes.
-    verified: false,
+    // Every live probe passed (docs/verified-live.md, 2026-12-09) and the
+    // provider suite proved each capability claimed; the bucket check,
+    // red at first on the object token's CORS read, passed its live
+    // re-run after the fix.
+    verified: true,
   },
   b2: {
     endpoint: (s) => `https://s3.${s.region}.backblazeb2.com`,
