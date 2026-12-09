@@ -1,0 +1,54 @@
+# Capabilities
+
+This page lists every provider preset, where each one's endpoint comes from, whether it is supported or still experimental, and what each can do.
+
+A store's `provider` picks one of these presets. A preset counts as **supported** only once its live probe has passed on the real provider ([Verified live](../verified-live.md)); until then it is **experimental**: it follows the provider's documentation, and the component's own tests run against a fake. The values here are the presets' own (`src/providers/presets.ts`), and change together with them.
+
+## Presets
+
+| `provider` | Provider                                              | Status       | Endpoint                                                                           | Store must declare    | Addressing   |
+| ---------- | ----------------------------------------------------- | ------------ | ---------------------------------------------------------------------------------- | --------------------- | ------------ |
+| `s3`       | Amazon S3                                             | experimental | `https://s3.<region>.amazonaws.com`                                                | `bucket`, `region`    | virtual-host |
+| `r2`       | Cloudflare R2                                         | experimental | `https://<accountId>.r2.cloudflarestorage.com` (or `.<jurisdiction>.` before `r2`) | `bucket`, `accountId` | path         |
+| `b2`       | Backblaze B2                                          | experimental | `https://s3.<region>.backblazeb2.com`                                              | `bucket`, `region`    | path         |
+| `minio`    | MinIO                                                 | experimental | the store's `endpoint`                                                             | `bucket`, `endpoint`  | path         |
+| `maxio`    | MaxIO                                                 | experimental | the store's `endpoint`                                                             | `bucket`, `endpoint`  | path         |
+| `spaces`   | DigitalOcean Spaces                                   | experimental | `https://<region>.digitaloceanspaces.com`                                          | `bucket`, `region`    | virtual-host |
+| `wasabi`   | Wasabi                                                | experimental | `https://s3.<region>.wasabisys.com`                                                | `bucket`, `region`    | virtual-host |
+| `railway`  | Railway Buckets                                       | experimental | the store's `endpoint`                                                             | `bucket`, `endpoint`  | virtual-host |
+| `gcs`      | Google Cloud Storage (S3 interoperability, HMAC keys) | experimental | `https://storage.googleapis.com`                                                   | `bucket`              | path         |
+| `custom`   | any other S3-compatible store                         | experimental | the store's `endpoint`                                                             | `bucket`, `endpoint`  | path         |
+| `convex`   | Convex file storage                                   | experimental | none                                                                               | nothing               | none         |
+
+Convex storage has no preset of its own in `presets.ts`; it is experimental on the same terms until its live probe passes.
+
+The region defaults to `auto` on R2, Railway and GCS and to `us-east-1` on MinIO, MaxIO and `custom`. A store may override `endpoint` and `addressing`, and the `bucket` (also `endpoint` and `region`) may come from the credentials instead, for a bucket per tenant. A `custom` store may also override any capability with `capabilities: { … }`; no other preset may.
+
+## What each can do
+
+Asking a store for something its provider can't do throws `CAPABILITY` at the call, naming the capability.
+
+| Capability                                                | `s3`   | `r2`             | `b2`   | `minio` | `maxio` | `spaces`, `wasabi` | `railway` | `gcs`  | `custom` | `convex`            |
+| --------------------------------------------------------- | ------ | ---------------- | ------ | ------- | ------- | ------------------ | --------- | ------ | -------- | ------------------- |
+| `list`: listing, for `adopt`, `reconcile`, `listProvider` | yes    | yes              | yes    | yes     | yes     | yes                | yes       | yes    | yes      | no                  |
+| `multipart`: parts of 5 MiB to 5 GiB, up to 10,000        | yes    | yes, equal parts | yes    | yes     | yes     | yes                | yes       | yes    | no       | no                  |
+| `maxSinglePut`: largest single upload                     | 5 GiB  | 5 GiB − 5 MiB    | 5 GiB  | 5 GiB   | 5 GiB   | 5 GiB              | 5 GiB     | 5 GiB  | 5 GiB    | 2 GiB (placeholder) |
+| `maxLinkTtl`: longest link                                | 7 days | 7 days           | 7 days | 7 days  | 7 days  | 7 days             | 7 days    | 7 days | 7 days   | links don't expire  |
+| `expiringLinks`                                           | yes    | yes              | yes    | yes     | yes     | yes                | yes       | yes    | yes      | no                  |
+| `appKeys`: keys your app chooses                          | yes    | yes              | yes    | yes     | yes     | yes                | yes       | yes    | yes      | no                  |
+| `publicUrls`: `publicBaseUrl`                             | yes    | yes              | yes    | yes     | yes     | yes                | yes       | yes    | yes      | no                  |
+| `serverSideCopy`                                          | yes    | yes              | yes    | yes     | yes     | yes                | yes       | yes    | no       | no                  |
+| `uploadPartCopy`: server-side copy of large objects       | yes    | yes              | yes    | yes     | yes     | no                 | no        | no     | no       | no                  |
+| `batchDelete`                                             | yes    | yes              | yes    | yes     | yes     | yes                | yes       | no     | no       | no                  |
+| `signedContentType`: type signed into upload links        | yes    | yes              | yes    | yes     | no      | no                 | no        | yes    | no       | no                  |
+| `responseOverrides`: download `filename`, `disposition`   | yes    | yes              | no     | yes     | no      | no                 | no        | yes    | no       | no                  |
+| `corsReadable`: the bucket check reads CORS               | yes    | yes              | no     | yes     | yes     | no                 | no        | yes    | no       | no                  |
+| `storedHeaders`: `cacheControl`, `contentDisposition`     | yes    | yes              | yes    | yes     | no      | yes                | yes       | yes    | yes      | no                  |
+| `signedContentLength`: size signed into upload links      | yes    | yes              | yes    | yes     | no      | yes                | no        | yes    | no       | no                  |
+| `conditionalPut`: `If-None-Match: *` on fresh keys        | yes    | yes              | no     | yes     | no      | no                 | no        | no     | no       | no                  |
+
+Where `signedContentType` is missing, the type isn't signed into the link, but it is still checked when the upload is verified, on every provider. What `signedContentLength` and `conditionalPut` change for a reused upload link is on [Uploads](../uploads.md#what-a-reused-upload-link-can-still-do). Convex storage's `maxSinglePut` is a placeholder until a live probe confirms its real limit.
+
+## Changing provider
+
+Objects move between providers with a move job that keeps each object's id: [Changing provider](changing-provider.md).

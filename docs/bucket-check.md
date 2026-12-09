@@ -1,0 +1,53 @@
+# Bucket check
+
+This page explains the bucket check: a read-only test of a store's set-up that says, for each problem it finds, what to change in the provider's dashboard.
+
+## Run it
+
+`check` runs from an action, for one store and the origins your app's pages are served from:
+
+```ts
+/** Checks each S3 store for the app's origin; run it after any change to a bucket. */
+export const checkBuckets = internalAction({
+  args: {},
+  handler: async (ctx): Promise<CheckReport[]> => {
+    const reports: CheckReport[] = [];
+    for (const store of ["uploads", "assets", "archive", "scratch"]) {
+      reports.push(
+        await objects.check(ctx, {
+          store,
+          origins: ["https://app.example.com"],
+        }),
+      );
+    }
+    return reports;
+  },
+});
+```
+
+Run it after creating a bucket, after changing its CORS rule or key, and when uploads start failing. It never changes the bucket: no CORS rule, no setting. Its only write is its own probe object, under `<keyPrefix>.convex-objects-check/`, which is never registered and is deleted even when the check fails half way.
+
+## What it checks
+
+The report has `ok` for the store and one result per step, each with a `detail` and, when it failed, a `fix`:
+
+| Step          | Passes when                                                                          | A typical fix                                                                                   |
+| ------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `credentials` | your `credentials` query returns a key the provider accepts                          | return this store's key id and secret; check the key isn't revoked or expired                   |
+| `bucket`      | a one-key listing of the store's prefix succeeds                                     | create the bucket, or correct the store's bucket, endpoint or region; grant the key list access |
+| `write`       | the probe object is written                                                          | grant the key write access under the prefix                                                     |
+| `read`        | the probe object reads back with the same bytes                                      | grant read access; look for a proxy that rewrites bodies                                        |
+| `delete`      | the probe object is deleted and gone                                                 | grant delete access; check Object Lock and versioning rules                                     |
+| `clock`       | the provider's clock is within 5 minutes of your deployment's                        | sync the provider's clock (NTP); signed requests fail past 15 minutes                           |
+| `cors`        | each origin may `PUT` and `GET` with the headers uploads need, and `ETag` is exposed | add the origin, the method, the missing header or `ExposeHeaders: ETag`                         |
+
+The `cors` step requires the headers browser uploads to that store send: `content-type`; `if-none-match` where the provider has `conditionalPut`; `cache-control` where the store sets `cacheControl`. It also requires `ExposeHeaders: ETag`, which multipart uploads read from each part's reply ([Uploads](uploads.md#multipart-uploads)).
+
+## Where it can't see
+
+- **CORS on B2, Spaces, Wasabi, Railway and `custom` stores** isn't readable through their APIs. The step passes with a note to check the rule in the dashboard, and its `fix` says what the rule must allow.
+- **A key that may not read the bucket's CORS configuration** fails the step with `AccessDenied`; grant the permission (`s3:GetBucketCORS` on Amazon S3) or check the rule in the dashboard.
+- **MinIO** keeps CORS for the whole server rather than per bucket, so the step reports "no CORS rules" even when browser uploads work ([Buckets](get-started/buckets.md#minio)).
+- **Convex storage** has no bucket, key or CORS; the check still writes, reads and deletes its probe file there.
+
+With no origins, the `cors` step is skipped and passes. [Buckets](get-started/buckets.md) has the rule to set for each provider.
