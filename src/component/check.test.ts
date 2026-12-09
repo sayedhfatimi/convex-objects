@@ -21,6 +21,7 @@ afterEach(() => {
 });
 
 const ORIGIN = "https://app.example.com";
+const r2 = { provider: "r2" as const, accountId: "acc", bucket: "bkt" };
 const goodRule: CorsRule = {
   origins: [ORIGIN],
   methods: ["PUT", "GET"],
@@ -109,6 +110,19 @@ describe("bucket check", () => {
     expect(bucket.fix).not.toMatch(/Create the bucket/);
     expect(named(report, "write").ok).toBe(true);
     expect(named(report, "delete").ok).toBe(true);
+  });
+
+  test("on R2, AccessDenied on the listing names a missing bucket or a token not scoped to it", async () => {
+    // A bucket-scoped R2 token gets AccessDenied, not NoSuchBucket, for a
+    // bucket that doesn't exist.
+    const s = setup({ files: r2 });
+    s.fake.fail("list", 1, providerError("AccessDenied", 403));
+    const bucket = named(await check(s), "bucket");
+    expect(bucket.ok).toBe(false);
+    expect(bucket.detail).toMatch(/AccessDenied/);
+    expect(bucket.fix).toMatch(/Create the bucket "bkt"/);
+    expect(bucket.fix).toMatch(/scoped to bucket "bkt"/);
+    expect(bucket.fix).not.toMatch(/s3:ListBucket/);
   });
 
   test("rejected credentials fail credentials and skip the rest", async () => {
@@ -326,6 +340,36 @@ describe("bucket check", () => {
       const cors = named(await check(s), "cors");
       expect(cors.ok).toBe(false);
       expect(cors.fix).toMatch(/s3:GetBucketCORS/);
+    });
+  });
+
+  describe("cors on R2", () => {
+    test("a CORS read refused with AccessDenied is not a failure: an R2 object token can't read it", async () => {
+      const s = setup({ files: r2 });
+      s.fake.fail("getCors", 1, providerError("AccessDenied", 403));
+      const cors = named(await check(s), "cors");
+      expect(cors.ok).toBe(true);
+      expect(cors.detail).toBe(
+        "not readable with this key (an R2 token with object read and write can't read CORS rules); check them in the Cloudflare dashboard",
+      );
+      expect(cors.fix).toMatch(/R2 → your bucket → Settings → CORS policy/);
+      expect(cors.fix).toContain(`"AllowedOrigins": ["${ORIGIN}"]`);
+      expect(cors.fix).toContain('"AllowedMethods": ["PUT", "GET"]');
+      expect(cors.fix).toContain(
+        '"AllowedHeaders": ["content-type", "if-none-match"]',
+      );
+      expect(cors.fix).toContain('"ExposeHeaders": ["ETag"]');
+      expect(cors.fix).not.toMatch(/s3:GetBucketCORS/);
+    });
+
+    test("a readable CORS configuration is still checked, and other errors still fail", async () => {
+      const s = setup({ files: r2 });
+      s.fake.setCors([goodRule]);
+      expect(named(await check(s), "cors").ok).toBe(true);
+      s.fake.setCors([]);
+      expect(named(await check(s), "cors").ok).toBe(false);
+      s.fake.fail("getCors", 1, providerError("InternalError", 500));
+      expect(named(await check(s), "cors").ok).toBe(false);
     });
   });
 
