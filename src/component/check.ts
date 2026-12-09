@@ -98,6 +98,12 @@ export function corsProblems(
   return { problems, fixes };
 }
 
+/** A CORS policy as R2's dashboard takes it (JSON), allowing what the check looks for. */
+function r2CorsPolicy(origins: string[], needed: string[]): string {
+  const list = (xs: string[]) => `[${xs.map((x) => `"${x}"`).join(", ")}]`;
+  return `[{ "AllowedOrigins": ${list(origins)}, "AllowedMethods": ["PUT", "GET"], "AllowedHeaders": ${list(needed)}, "ExposeHeaders": ["ETag"] }]`;
+}
+
 const CREDENTIAL_REJECTED = new Set([
   "InvalidAccessKeyId",
   "SignatureDoesNotMatch",
@@ -127,6 +133,10 @@ export async function checkStore(
 ): Promise<CheckReport> {
   const { adapter, caps } = store;
   const convex = adapterKindOf(store.config) === "convex";
+  // An R2 API token scoped to one bucket with object read and write (what
+  // the docs prescribe) gets AccessDenied for a bucket that doesn't exist,
+  // and for the bucket's CORS rules.
+  const r2 = store.config.provider === "r2";
   const bucket = store.config.bucket ?? name;
 
   const results = new Map<CheckName, CheckResult>();
@@ -240,7 +250,9 @@ export async function checkStore(
             "bucket",
             false,
             `the key may not list bucket "${bucket}" (AccessDenied)`,
-            `In the provider's dashboard or IAM policy, grant this key list access on bucket "${bucket}" (s3:ListBucket), and check the bucket belongs to the account the key is from`,
+            r2
+              ? `The bucket may not exist, or the token is not scoped to it: R2 answers AccessDenied for both. Create the bucket "${bucket}" in the Cloudflare dashboard (or correct the store's bucket), or give the R2 API token Object Read & Write scoped to bucket "${bucket}"`
+              : `In the provider's dashboard or IAM policy, grant this key list access on bucket "${bucket}" (s3:ListBucket), and check the bucket belongs to the account the key is from`,
           );
         } else if (WRONG_PLACE.has(code)) {
           record("credentials", true, "not rejected by the provider");
@@ -455,14 +467,25 @@ export async function checkStore(
       }
     } catch (e) {
       const { text, code } = failure(e);
-      record(
-        "cors",
-        false,
-        text,
-        code === "AccessDenied"
-          ? `Grant this key permission to read the bucket's CORS configuration (s3:GetBucketCORS), or check the rules in the provider's dashboard: ${wanted}`
-          : undefined,
-      );
+      if (r2 && code === "AccessDenied") {
+        // Only an R2 admin token reads CORS rules; the documented object
+        // token can't, so this is the dashboard's to show, as on B2.
+        record(
+          "cors",
+          true,
+          "not readable with this key (an R2 token with object read and write can't read CORS rules); check them in the Cloudflare dashboard",
+          `In the Cloudflare dashboard, R2 → your bucket → Settings → CORS policy, allow ${wanted}, for example: ${r2CorsPolicy(origins, needed)}`,
+        );
+      } else {
+        record(
+          "cors",
+          false,
+          text,
+          code === "AccessDenied"
+            ? `Grant this key permission to read the bucket's CORS configuration (s3:GetBucketCORS), or check the rules in the provider's dashboard: ${wanted}`
+            : undefined,
+        );
+      }
     }
   }
 
