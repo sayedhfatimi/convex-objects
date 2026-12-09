@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { StoreConfig } from "../shared/types.js";
+import { convexAdapter } from "./convex.js";
 import { createFakeAdapter } from "./fake.js";
 import {
   adapterKindOf,
@@ -163,10 +164,8 @@ describe("capabilitiesOf", () => {
 });
 
 describe("adapterFor", () => {
-  test("throws until an adapter is registered, then returns it", () => {
-    expect(() => adapterFor(store({ provider: "convex" }))).toThrow(
-      /no convex adapter/,
-    );
+  test("serves convex stores with the Convex adapter, and a registered adapter replaces a kind", () => {
+    expect(adapterFor(store({ provider: "convex" }))).toBe(convexAdapter);
     const fake = createFakeAdapter();
     registerAdapter("s3", fake);
     expect(adapterFor(store({ provider: "r2" }))).toBe(fake);

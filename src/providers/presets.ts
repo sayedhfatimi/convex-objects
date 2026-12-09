@@ -150,6 +150,8 @@ export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
 export const CONVEX_CAPABILITIES: Capabilities = {
   list: false,
   multipart: false,
+  // Unproven placeholder: the installed convex 1.51.1 types and docs state no
+  // upload-URL size limit (the spike streamed 200 MiB fine). Task 16's live probe settles it.
   maxSinglePut: 2 * GiB,
   maxLinkTtl: WEEK,
   expiringLinks: false,

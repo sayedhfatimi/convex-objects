@@ -1,0 +1,160 @@
+import type { StorageWriter } from "convex/server";
+import type { GenericId } from "convex/values";
+import { ObjectsError } from "../shared/types.js";
+import { CONVEX_CAPABILITIES } from "./presets.js";
+import { capabilityError } from "./s3/errors.js";
+import { checkStoredHeaders } from "./s3/http.js";
+import type {
+  AdapterContext,
+  ObjectAdapter,
+  ObjectMeta,
+  PutBody,
+  WriteHeaders,
+} from "./types.js";
+
+/**
+ * Convex file storage as an adapter. The "key" is the storage id: Convex
+ * allocates it on upload, so `appKeys` is false and uploads go through
+ * `uploadUrl` instead of `presignPut`. URLs from `getUrl` are handed to
+ * callers and never stored (they change across deployments; spike).
+ */
+
+const asId = (id: string) => id as GenericId<"_storage">;
+
+function storageOf(ctx: AdapterContext) {
+  if (!ctx.storage) throw new Error("the Convex adapter needs ctx.storage");
+  return ctx.storage;
+}
+
+function writerOf(ctx: AdapterContext): StorageWriter {
+  const storage = storageOf(ctx);
+  if (!("generateUploadUrl" in storage)) {
+    throw new Error("this Convex operation needs a writable ctx.storage");
+  }
+  return storage;
+}
+
+const fetchOf = (ctx: AdapterContext) => ctx.fetch ?? fetch;
+
+async function servingUrl(ctx: AdapterContext, id: string): Promise<string> {
+  const url = await storageOf(ctx).getUrl(asId(id));
+  if (url === null) {
+    throw new ObjectsError("NOT_FOUND", `no Convex file with id ${id}`);
+  }
+  return url;
+}
+
+/** An adapter method this store can't offer: throws `CAPABILITY` naming the capability. */
+const unsupported =
+  (capability: string, what: string) => async (): Promise<never> => {
+    throw capabilityError(capability, what);
+  };
+
+export const convexAdapter: ObjectAdapter = {
+  capabilities: CONVEX_CAPABILITIES,
+
+  uploadUrl: (ctx) => writerOf(ctx).generateUploadUrl(),
+
+  presignPut: unsupported(
+    "appKeys",
+    "a signed upload to a chosen key (use uploadUrl)",
+  ),
+
+  async presignGet(ctx, key, o) {
+    if (o.requireExpiry) {
+      throw capabilityError("expiringLinks", "a download link that expires");
+    }
+    return servingUrl(ctx, key);
+  },
+
+  presignPart: unsupported("multipart", "multipart upload"),
+
+  async head(ctx, key): Promise<ObjectMeta | null> {
+    if (!ctx.storageMeta)
+      throw new Error("the Convex adapter needs ctx.storageMeta");
+    const meta = await ctx.storageMeta(key);
+    if (meta === null) return null;
+    return {
+      size: meta.size,
+      etag: meta.sha256,
+      ...(meta.contentType === undefined
+        ? {}
+        : { contentType: meta.contentType }),
+      lastModified: meta.creationTime,
+    };
+  },
+
+  async get(ctx, key, o) {
+    const res = await fetchOf(ctx)(await servingUrl(ctx, key), {
+      method: "GET",
+      ...(o?.range
+        ? { headers: { range: `bytes=${o.range[0]}-${o.range[1]}` } }
+        : {}),
+    });
+    if (!res.ok) {
+      throw new ObjectsError(
+        "PROVIDER",
+        `Convex storage (HTTP ${res.status}) on read`,
+        undefined,
+        { status: res.status },
+      );
+    }
+    return res;
+  },
+
+  async put(
+    ctx,
+    _key,
+    body: PutBody,
+    o: WriteHeaders & { contentLength: number },
+  ) {
+    checkStoredHeaders(CONVEX_CAPABILITIES, o);
+    const uploadUrl = await writerOf(ctx).generateUploadUrl();
+    const res = await fetchOf(ctx)(uploadUrl, {
+      method: "POST",
+      headers: {
+        "content-length": String(o.contentLength),
+        ...(o.contentType === undefined
+          ? {}
+          : { "content-type": o.contentType }),
+      },
+      body,
+      ...(typeof body === "object" && "getReader" in body
+        ? { duplex: "half" }
+        : {}),
+    } as RequestInit);
+    if (!res.ok) {
+      throw new ObjectsError(
+        "PROVIDER",
+        `Convex storage (HTTP ${res.status}) on upload`,
+        undefined,
+        { status: res.status },
+      );
+    }
+    const { storageId } = (await res.json()) as { storageId?: string };
+    if (!storageId) {
+      throw new ObjectsError(
+        "PROVIDER",
+        `Convex storage (HTTP ${res.status}) replied without a storageId`,
+        undefined,
+        { status: res.status },
+      );
+    }
+    return { etag: storageId };
+  },
+
+  list: unsupported("list", "listing objects"),
+
+  async delete(ctx, key) {
+    await writerOf(ctx).delete(asId(key));
+  },
+
+  deleteMany: unsupported("batchDelete", "deleting many objects in one call"),
+  copy: unsupported("serverSideCopy", "server-side copy"),
+  createMultipart: unsupported("multipart", "multipart upload"),
+  uploadPart: unsupported("multipart", "multipart upload"),
+  uploadPartCopy: unsupported("uploadPartCopy", "copying a part"),
+  completeMultipart: unsupported("multipart", "multipart upload"),
+  abortMultipart: unsupported("multipart", "multipart upload"),
+  getCors: unsupported("corsReadable", "reading CORS rules"),
+};
