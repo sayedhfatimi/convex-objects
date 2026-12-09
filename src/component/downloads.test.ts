@@ -253,10 +253,11 @@ describe("downloadUrl", () => {
     ).rejects.toThrow(/whole number of seconds/);
   });
 
-  test("pending, failed, deleting, deleted and unregistered refs get null; replacing serves the old version", async () => {
+  test("pending, replacing, failed, deleting, deleted and unregistered refs get null", async () => {
     const { t, objects, insert } = setup({ files: minio });
     const statuses: ObjectStatus[] = [
       "pending",
+      "replacing",
       "failed",
       "deleting",
       "deleted",
@@ -267,13 +268,9 @@ describe("downloadUrl", () => {
     for (const id of ids) {
       expect(await t.run((ctx) => objects.downloadUrl(ctx, id))).toBeNull();
     }
-    const [replacing] = await insert([
-      { store: "files", key: "old/a.txt", status: "replacing" },
-    ]);
-    const url = await t.run((ctx) =>
-      objects.downloadUrl(ctx, replacing as ObjectId),
-    );
-    expect(new URL(url ?? "").pathname).toBe("/bkt/old/a.txt");
+    expect(
+      await t.run((ctx) => objects.downloadUrls(ctx, ids as ObjectId[])),
+    ).toEqual(ids.map(() => null));
     expect(
       await t.run((ctx) =>
         objects.downloadUrl(ctx, { store: "files", key: "nope.txt" }),
@@ -282,8 +279,8 @@ describe("downloadUrl", () => {
     expect(
       await t.run((ctx) => objects.downloadUrl(ctx, "not-an-id" as ObjectId)),
     ).toBeNull();
-    // Only the replacing row needed signing.
-    expect(script.calls).toHaveLength(1);
+    // Nothing needed signing.
+    expect(script.calls).toHaveLength(0);
   });
 
   test("{ store, key } refs resolve like ids, within their tenant", async () => {
@@ -555,15 +552,19 @@ describe("publicUrl", () => {
     expect(script.calls).toEqual([]);
   });
 
-  test("unregistered and not-ready refs get null", async () => {
+  test("unregistered, not-ready and replacing refs get null", async () => {
     const { t, objects, insert } = setup({
       files: { ...minio, publicBaseUrl: "https://cdn.example.com" },
     });
-    const [pending] = await insert([
+    const [pending, replacing] = await insert([
       { store: "files", key: "p.txt", status: "pending" },
+      { store: "files", key: "r.txt", status: "replacing" },
     ]);
     expect(
       await t.run((ctx) => objects.publicUrl(ctx, pending as ObjectId)),
+    ).toBeNull();
+    expect(
+      await t.run((ctx) => objects.publicUrl(ctx, replacing as ObjectId)),
     ).toBeNull();
     expect(
       await t.run((ctx) =>

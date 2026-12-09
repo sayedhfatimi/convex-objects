@@ -2,7 +2,7 @@
 
 Sign download links for registered objects, one or many at a time, and build the stable public URL of an object behind a CDN. Every method here is on `Objects`; construct it as described in [Objects client](objects-client.md#objects). Types are in [Types](types.md).
 
-A link is signed only for a registered object that serves bytes: one that is `ready`, or `replacing`. Anything else gets `null`, never a link. The component can't tell who is calling, so decide in your own function whether the caller may read the object before asking for its link.
+A link is signed only for a registered object that is `ready`. Anything else gets `null`, never a link, including a `replacing` object, whose key may already hold new bytes that aren't verified yet. The component can't tell who is calling, so decide in your own function whether the caller may read the object before asking for its link.
 
 ## `downloadUrl`
 
@@ -22,7 +22,7 @@ A signed `GET` for one object. It works from a query, a mutation or an action; i
   - `disposition` (`"inline" | "attachment"`), optional. How the browser treats the file. Defaults to `"attachment"` when `filename` is given. Needs `responseOverrides`.
   - `at` (`number`), optional. The caller's coarse clock in epoch milliseconds, which picks the five-minute bucket the link is signed for. Pass [`useTimeBucket()`](react.md#usetimebucket) through your query's arguments. Defaults to the server's clock.
 
-**Returns:** `Promise<string | null>`: the link, or `null` when the ref names no registered object (for a key-form ref, within its tenant), the object is not `ready` or `replacing`, its store is not declared by this `Objects` instance, or its Convex-storage file is gone.
+**Returns:** `Promise<string | null>`: the link, or `null` when the ref names no registered object (for a key-form ref, within its tenant), the object is not `ready` (a `replacing` one included), its store is not declared by this `Objects` instance, or its Convex-storage file is gone.
 
 **Errors:**
 
@@ -34,7 +34,7 @@ A signed `GET` for one object. It works from a query, a mutation or an action; i
 
 **Behaviour:**
 
-- What a `replacing` object serves depends on who chose its key. An object replaced at a key the component chose stays `ready` while its new version goes to a fresh key, so links keep serving the verified old version until the new one is verified. An object replaced at a key your app chose is `replacing`: the provider overwrites that one key in place, so once the uploader's `PUT` lands, links signed while the object is `replacing` (and links signed before) serve the new bytes, unverified. See [`replace`](uploads.md#replace).
+- During a replace it depends on who chose the key. An object replaced at a key the component chose stays `ready` while its new version goes to a fresh key, so links keep serving the verified old version until the new one is verified. An object replaced at a key your app chose is `replacing`: the provider overwrites that one key in place, so it gets no link (`null`) until the new version is verified, when links resume. A link signed before the replace is still valid until it expires, and once the uploader's `PUT` lands it serves the new bytes, unverified. See [`replace`](uploads.md#replace).
 - The link is signed for the five-minute bucket `at` falls in, and is valid for `ttl` plus five minutes from the start of that bucket: every call in one bucket returns the identical URL, valid for at least `ttl` from any moment in the bucket. `at` is clamped to within five minutes of the server's clock, so it shifts a link's validity window by at most five minutes either way: a link stays valid at most `ttl` plus ten minutes from the server's clock. A client clock more than five minutes off is corrected to that bound: its link can be valid up to five minutes less, or more, than `ttl` from the client's point of view.
 - The lifetime is capped at the provider's longest link (7 days on SigV4 providers). When `ttl` is within five minutes of that cap, the cap wins and the link may be valid up to five minutes less than `ttl`.
 - A subscribed query is not re-run as time passes, only when its arguments or the data it read change. Without a ticking `at` a link signed in a query is valid for `ttl` from when the query last ran, not from when the page reads it.
@@ -115,7 +115,7 @@ The stable, unsigned URL of an object on a store with [`publicBaseUrl`](stores.m
 - `ctx` (`QueryCtx | MutationCtx | ActionCtx`), required.
 - `ref` ([`ObjectRef`](types.md#objectref)), required. The object, by id or `{ store, key, tenant? }`.
 
-**Returns:** `Promise<string | null>`: the URL, or `null` for a ref that gets no link from `downloadUrl` (unregistered, not `ready` or `replacing`, or in a store this instance doesn't declare).
+**Returns:** `Promise<string | null>`: the URL, or `null` for a ref that gets no link from `downloadUrl` (unregistered, not `ready`, a `replacing` one included, or in a store this instance doesn't declare).
 
 **Errors:**
 
@@ -124,7 +124,7 @@ The stable, unsigned URL of an object on a store with [`publicBaseUrl`](stores.m
 **Behaviour:**
 
 - No credentials are needed and nothing is signed: the URL works for anyone, for as long as your CDN or bucket serves it. Making them public is your provider set-up.
-- The URL names the object's key, so it serves whatever the key holds: a `replacing` object with a key your app chose serves its new, unverified bytes once they land. Pair `publicBaseUrl` with [`immutable`](stores.md#storesimmutable), which refuses replaces, and [`cacheControl`](stores.md#storescachecontrol), so a cached file never changes under its URL.
+- The URL names the object's key, so it serves whatever the key holds. `publicUrl` returns `null` for a `replacing` object, but a URL handed out before the replace serves its new, unverified bytes once they land. Pair `publicBaseUrl` with [`immutable`](stores.md#storesimmutable), which refuses replaces, and [`cacheControl`](stores.md#storescachecontrol), so a cached file never changes under its URL.
 
 **Example:**
 

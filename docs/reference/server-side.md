@@ -81,7 +81,7 @@ A fresh signed `GET` for a registered object, valid for five minutes, and the he
 - `opts` (`{ range?: [number, number] }`), default `{}`. Its fields:
   - `range` (`[number, number]`), optional. The first and last byte to read, inclusive, both whole numbers from 0.
 
-**Returns:** `Promise<{ url: string; headers: Record<string, string> } | null>`: the link and the headers to send with it (`range: bytes=<first>-<last>` when `range` is given, none otherwise), or `null` for a ref that names no registered object, an object that is not `ready` or `replacing`, or one in a store this instance doesn't declare.
+**Returns:** `Promise<{ url: string; headers: Record<string, string> } | null>`: the link and the headers to send with it (`range: bytes=<first>-<last>` when `range` is given, none otherwise), or `null` for a ref that names no registered object, an object that is not `ready` (a `replacing` one included), or one in a store this instance doesn't declare.
 
 **Errors:**
 
@@ -92,7 +92,7 @@ A fresh signed `GET` for a registered object, valid for five minutes, and the he
 
 - An action can't hand your code a stream, so it hands you a link: fetch it with your action's own `fetch`, and a large object streams rather than filling memory.
 - The link lives five minutes (never more than the provider's longest link), whatever the store's `linkTtl`. Its credentials are asked for with the purpose `"read"`. On Convex storage it is the file's serving URL.
-- A `replacing` object is read at its key, as [`downloadUrl`](downloads.md#downloadurl) signs it.
+- A `replacing` object gets no link until its new version is verified, as with [`downloadUrl`](downloads.md#downloadurl).
 
 **Example:**
 
@@ -125,7 +125,7 @@ What the provider holds for a registered object. It needs an action.
 - `ctx` (`ActionCtx`), required.
 - `ref` ([`ObjectRef`](types.md#objectref)), required. The object, by id or `{ store, key, tenant? }`.
 
-**Returns:** `Promise<ProviderMeta | null>`: the provider's size, ETag, content type and last-modified time ([`ProviderMeta`](types.md#providermeta)), or `null` for a ref that names no registered object, an object that is not `ready` or `replacing`, one in a store this instance doesn't declare, or one the provider no longer has.
+**Returns:** `Promise<ProviderMeta | null>`: the provider's size, ETag, content type and last-modified time ([`ProviderMeta`](types.md#providermeta)), or `null` for a ref that names no registered object, an object that is not `ready` (a `replacing` one included: its key may hold new, unverified bytes), one in a store this instance doesn't declare, or one the provider no longer has.
 
 **Errors:**
 

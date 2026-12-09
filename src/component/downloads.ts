@@ -25,13 +25,13 @@ import { resolveRef } from "./queries.js";
 export const LINK_BUCKET_MS = 300_000;
 
 /**
- * Rows that serve bytes at their own `key`. Only a replacement at an
- * app-chosen key is `replacing` (a component key's goes to a fresh key, the
- * row `ready` on its verified version): its key is overwritten in place, so
- * a link serves the old version until the uploader's PUT lands, then the
- * new bytes, unverified.
+ * Rows that get a link: `ready` only. A `replacing` row (a replacement at an
+ * app-chosen key, overwritten in place) gets none until its new version is
+ * verified, deny by default: the key may already hold the new, unverified
+ * bytes. A component key's replacement goes to a fresh key and its row stays
+ * `ready`, serving the verified previous version, so it keeps its links.
  */
-const SERVED: ReadonlySet<ObjectStatus> = new Set(["ready", "replacing"]);
+export const SERVED: ReadonlySet<ObjectStatus> = new Set(["ready"]);
 
 export type DownloadOptions = {
   /**
@@ -186,8 +186,8 @@ async function signerFor(
 
 /**
  * A link for each ref, in order. `null` for a ref that is unregistered (for
- * a key-form ref, within its tenant), whose row isn't `ready` or
- * `replacing`, or whose row's store the caller's config doesn't declare (a
+ * a key-form ref, within its tenant), whose row isn't `ready` (a
+ * `replacing` row's new bytes are unverified), or whose row's store the caller's config doesn't declare (a
  * retired store, another `Objects` instance's store): `null` rather than an
  * error, because a ref the caller can't resolve with its own config and
  * credentials never gets a link.
@@ -239,8 +239,9 @@ async function linksFor(
 }
 
 /**
- * A signed GET for a `ready` or `replacing` object (at an app-chosen key,
- * whatever its key holds: the new bytes, unverified, once they land), by id or `{ store, key, tenant? }`; `null` for anything else. Signed for
+ * A signed GET for a `ready` object, by id or `{ store, key, tenant? }`;
+ * `null` for anything else, including a `replacing` one (an app-chosen key
+ * being overwritten: no link until its new version is verified). Signed for
  * the five-minute bucket `at` falls in (default the query's clock; `at` is
  * clamped to within five minutes of it) and valid for at least `ttl` from
  * any moment in it, unless `ttl` is within five minutes of `maxLinkTtl`.
@@ -273,7 +274,7 @@ export const urls = query({
 });
 
 /**
- * The stable, unsigned URL of a `ready` (or `replacing`) object on a store
+ * The stable, unsigned URL of a `ready` object on a store
  * with `publicBaseUrl`: the base plus the encoded key. `null` for anything
  * that gets no link (as `url`); `CAPABILITY publicUrls` for a registered
  * row in a store without a public base URL.

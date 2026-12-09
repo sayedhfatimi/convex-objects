@@ -681,8 +681,9 @@ export class Objects {
    * `ready` and keeps serving its verified old version, and the old key is
    * deleted once the new one is verified, so a failed replace leaves the old
    * version intact. With an app-chosen key the provider overwrites in place:
-   * the object is `replacing` meanwhile, and once the new bytes land, links
-   * to it (signed before or during the replace) serve them, unverified; if
+   * the object is `replacing` meanwhile and gets no link until the new
+   * version is verified, but a link signed before the replace names the same
+   * key, so once the new bytes land it serves them, unverified; if
    * verification fails it is `failed` and its previous version is gone.
    *
    * An `immutable` store refuses (`IMMUTABLE`); so does an object whose
@@ -784,15 +785,14 @@ export class Objects {
   }
 
   /**
-   * A signed GET for a `ready` or `replacing` object, by id or
-   * `{ store, key, tenant? }`. A `replacing` object's app-chosen key is being
-   * overwritten in place: once the new bytes land, the link serves them,
-   * unverified. An object replaced at a component-chosen key stays `ready`
-   * and serves its verified old version until the new one is verified.
-   * `null` for an unregistered ref, a row that isn't ready or replacing, or a
-   * row in a store this instance doesn't declare. Decide first whether the
-   * caller may read it. Works in queries (links stay reactive), mutations
-   * and actions.
+   * A signed GET for a `ready` object, by id or `{ store, key, tenant? }`.
+   * A `replacing` object (its app-chosen key being overwritten in place) gets
+   * none until its new version is verified. An object replaced at a
+   * component-chosen key stays `ready` and serves its verified old version
+   * until the new one is verified. `null` for an unregistered ref, a row that
+   * isn't ready, or a row in a store this instance doesn't declare. Decide
+   * first whether the caller may read it. Works in queries (links stay
+   * reactive), mutations and actions.
    *
    * In a query the link is signed for a five-minute bucket, so every call in
    * one bucket returns the identical URL and it is valid for at least `ttl`

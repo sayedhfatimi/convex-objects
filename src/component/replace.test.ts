@@ -361,6 +361,91 @@ describe("replace with an app key", () => {
     });
   });
 
+  test("gets no link of any kind until the new version is verified, then links resume", async () => {
+    const { t, objects, settle, ready, upload } = setup({
+      files: { ...minio, publicBaseUrl: "https://cdn.example.com" },
+    });
+    const { id } = await ready(
+      { key: "doc.json", contentType: "application/json" },
+      "{}",
+    );
+    const ref = { store: "files", key: "doc.json" };
+    const links = async () => ({
+      byId: await t.run((ctx) => objects.downloadUrl(ctx, id)),
+      byKey: await t.run((ctx) => objects.downloadUrl(ctx, ref)),
+      batch: await t.run((ctx) => objects.downloadUrls(ctx, [id, ref])),
+      public: await t.run((ctx) => objects.publicUrl(ctx, id)),
+      read: await t.action((ctx) => objects.read(ctx, id)),
+      head: await t.action((ctx) => objects.head(ctx, id)),
+    });
+    const none = {
+      byId: null,
+      byKey: null,
+      batch: [null, null],
+      public: null,
+      read: null,
+      head: null,
+    };
+    expect((await links()).byId).toEqual(expect.any(String));
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "application/json", size: 9 }),
+    );
+    // Deny by default: from the replace on, before the PUT and after it.
+    expect(await links()).toEqual(none);
+    await upload("doc.json", '{"a":"b"}', "application/json");
+    expect(await links()).toEqual(none);
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    expect(await links()).toEqual(none);
+    await settle();
+    const after = await links();
+    expect(after.byId).toEqual(expect.any(String));
+    expect(after.byKey).toBe(after.byId);
+    expect(after.batch).toEqual([after.byId, after.byId]);
+    expect(after.public).toBe("https://cdn.example.com/doc.json");
+    expect(after.read?.url).toEqual(expect.any(String));
+    expect(after.head).toMatchObject({ size: 9 });
+  });
+
+  test("a withheld link stays withheld when verification fails, and returns when the replace is swept back", async () => {
+    const { t, objects, row, settle, until, ready, upload } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const failing = await ready(
+      { key: "bad.json", contentType: "application/json" },
+      "{}",
+    );
+    await t.run((ctx) =>
+      objects.replace(ctx, failing.id, {
+        contentType: "application/json",
+        size: 6,
+      }),
+    );
+    await upload("bad.json", "<html>", "text/html");
+    await t.run((ctx) => objects.completeUpload(ctx, { id: failing.id }));
+    await settle();
+    expect(await row(failing.id)).toMatchObject({ status: "failed" });
+    expect(
+      await t.run((ctx) => objects.downloadUrl(ctx, failing.id)),
+    ).toBeNull();
+
+    const kept = await ready(
+      { key: "kept.json", contentType: "application/json" },
+      "{}",
+    );
+    await t.run((ctx) =>
+      objects.replace(ctx, kept.id, {
+        contentType: "application/json",
+        size: 50,
+      }),
+    );
+    expect(await t.run((ctx) => objects.downloadUrl(ctx, kept.id))).toBeNull();
+    await until(Date.now() + HOUR);
+    expect(await row(kept.id)).toMatchObject({ status: "ready" });
+    expect(await t.run((ctx) => objects.downloadUrl(ctx, kept.id))).toEqual(
+      expect.any(String),
+    );
+  });
+
   test("an app-reported replace with identical bytes still fires onUploaded and takes its expiresAt", async () => {
     const { t, objects, row, settle, ready, upload } = setup({ files: minio });
     const { id } = await ready(
