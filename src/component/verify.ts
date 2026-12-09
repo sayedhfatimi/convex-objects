@@ -261,12 +261,15 @@ export const run = internalAction({
         },
       );
       if (job.uploadId !== undefined && sweep) {
-        // Nobody holds the part etags, so the upload can't be joined.
-        await abortUpload(adapter, actx, key, job.uploadId, secrets);
-        await ctx.runMutation(internal.verify.discard, { id });
-        return null;
-      }
-      if (job.uploadId !== undefined) {
+        // Nobody holds the part etags, so the upload can't be joined. An
+        // upload the provider no longer knows was joined by an earlier run
+        // whose result was lost: the HEAD below decides.
+        if (await abortUpload(adapter, actx, key, job.uploadId, secrets)) {
+          await ctx.runMutation(internal.verify.discard, { id });
+          return null;
+        }
+        await ctx.runMutation(internal.verify.joined, { id });
+      } else if (job.uploadId !== undefined) {
         const refused = await join(
           adapter,
           actx,
@@ -356,18 +359,23 @@ async function join(
   return null;
 }
 
-/** Aborts a multipart upload; one the provider no longer knows (`NoSuchUpload`) is already gone. */
+/**
+ * Aborts a multipart upload: `true` once aborted, `false` if the provider no
+ * longer knows it (`NoSuchUpload`): already aborted, or joined.
+ */
 export async function abortUpload(
   adapter: ObjectAdapter,
   actx: AdapterContext,
   key: string,
   uploadId: string,
   secrets: string[],
-): Promise<void> {
+): Promise<boolean> {
   try {
     await adapter.abortMultipart(actx, key, uploadId);
+    return true;
   } catch (e) {
     if (scrubError(e, secrets).data.providerCode !== "NoSuchUpload") throw e;
+    return false;
   }
 }
 
@@ -600,14 +608,26 @@ export const reject = internalMutation({
     key: v.optional(v.string()),
     /** Only this replacement attempt (one superseded at the same key is another). */
     attempt: v.optional(v.string()),
+    /** The multipart `uploadOpen` refers to, kept as a stray if the row has moved on. */
+    uploadId: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { id, reason, uploadOpen, key, attempt }) => {
+  handler: async (ctx, { id, reason, uploadOpen, key, attempt, uploadId }) => {
     const row = await ctx.db.get(id);
-    const upload = row === null ? null : awaited(row);
-    if (row === null || upload === null) return null;
-    if (key !== undefined && upload.key !== key) return null;
-    if (attempt !== undefined && row.replacing?.attempt !== attempt) {
+    if (row === null) return null;
+    const upload = awaited(row);
+    const current =
+      upload !== null &&
+      (key === undefined || upload.key === key) &&
+      (attempt === undefined || row.replacing?.attempt === attempt);
+    if (upload === null || !current) {
+      // The row moved on (superseded, deleted): an open multipart that
+      // couldn't be aborted is kept as a stray, so the abort is retried.
+      if (uploadOpen === true && key !== undefined && uploadId !== undefined) {
+        const stray = { key, uploadId };
+        await ctx.db.patch(id, { strays: addStray(row.strays, stray) });
+        await scheduleStrays(ctx, id, [stray], Date.now());
+      }
       return null;
     }
     if (upload.replacement) {
@@ -674,6 +694,22 @@ export const finished = internalMutation({
       .unique();
     const upload = row === null ? null : awaited(row);
     if (row === null || upload === null) return null;
+    const r = row.replacing;
+    // In place, a multipart verification may have run out of retries after
+    // the provider joined the parts: the previous version may be gone. It
+    // is left to the sweep, which finds out (`run`), instead of reverted.
+    const inPlaceUnjoined =
+      upload.replacement &&
+      row.status === "replacing" &&
+      r?.multipart === true &&
+      r.joined !== true;
+    if (inPlaceUnjoined && r !== undefined && upload.completedBy === "app") {
+      const { completedBy: _, ...rest } = r;
+      await ctx.db.patch(row._id, {
+        replacing: { ...rest, joinUnknown: true },
+      });
+      return null;
+    }
     // A sweep that ran out of retries may have valid bytes to find: it is
     // released for housekeeping's hourly look to sweep again, for a day.
     if (upload.completedBy === "sweep") {
@@ -696,7 +732,12 @@ export const finished = internalMutation({
       reason = `verification failed: ${typeof data?.message === "string" ? data.message : result.error}`;
     }
     if (upload.replacement) {
-      await failReplacement(ctx, row, reason, false);
+      // A join still unknown after a day of sweeps counts as overwritten.
+      const settled =
+        inPlaceUnjoined && r?.joinUnknown === true
+          ? { ...row, replacing: { ...r, joined: true } }
+          : row;
+      await failReplacement(ctx, settled, reason, false);
     } else {
       await fail(ctx, row, reason, false);
     }

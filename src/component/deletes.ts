@@ -109,9 +109,21 @@ const vWork = v.object({
   key: v.string(),
   uploadId: v.optional(v.string()),
   keep: v.optional(v.boolean()),
+  deleteIfGone: v.optional(v.boolean()),
 });
-/** Abort `uploadId` if set, and delete what is at `key` unless another live row holds it (`keep`). */
-type Work = { key: string; uploadId?: string; keep?: boolean };
+/**
+ * Abort `uploadId` if set, and delete what is at `key` unless it is kept
+ * (`keep`: another live row holds it, or the stray only needs aborting). A
+ * kept key whose multipart the provider no longer knows may have been
+ * joined there: with `deleteIfGone` (a key no live row holds, not the row's
+ * own) it is deleted after all.
+ */
+type Work = {
+  key: string;
+  uploadId?: string;
+  keep?: boolean;
+  deleteIfGone?: boolean;
+};
 
 /**
  * What the provider must still do for a row: everything a `deleting` row
@@ -151,13 +163,16 @@ async function workOf(
   for (const { key, uploadId, keep: abortOnly } of work) {
     // A Convex upload never completed has no key, and nothing to delete.
     if (key === undefined) continue;
-    const keep =
-      abortOnly === true || (await keyHeld(ctx, row.store, key, row._id));
+    const held = await keyHeld(ctx, row.store, key, row._id);
+    const keep = abortOnly === true || held;
     if (keep && uploadId === undefined) continue;
+    const own = key === row.key || key === row.replacing?.key;
+    const deleteIfGone = abortOnly === true && !held && !own;
     owed.push({
       key,
       ...(uploadId === undefined ? {} : { uploadId }),
       ...(keep ? { keep } : {}),
+      ...(deleteIfGone ? { deleteIfGone } : {}),
     });
   }
   return owed;
@@ -220,11 +235,12 @@ export const clean = internalAction({
             secrets = secretsOf(c);
           },
         );
-        for (const { key, uploadId, keep } of job.work) {
+        for (const { key, uploadId, keep, deleteIfGone } of job.work) {
+          let gone = false;
           if (uploadId !== undefined) {
-            await abortUpload(adapter, actx, key, uploadId, secrets);
+            gone = !(await abortUpload(adapter, actx, key, uploadId, secrets));
           }
-          if (keep) continue;
+          if (keep && !(gone && deleteIfGone)) continue;
           if (convex && (await adapter.head(actx, key)) === null) continue;
           await adapter.delete(actx, key);
         }
@@ -238,7 +254,10 @@ export const clean = internalAction({
 });
 
 const sameWork = (a: Work, b: Work) =>
-  a.key === b.key && a.uploadId === b.uploadId && a.keep === b.keep;
+  a.key === b.key &&
+  a.uploadId === b.uploadId &&
+  a.keep === b.keep &&
+  a.deleteIfGone === b.deleteIfGone;
 
 /**
  * Keys a link the component signed may still write once the row's delete

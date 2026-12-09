@@ -290,7 +290,7 @@ export async function signParts(
       key,
       ...(job.attempt === undefined ? {} : { attempt: job.attempt }),
       reason: `the multipart upload could not be ${stage}: ${error.data.message}`,
-      ...(uploadOpen ? { uploadOpen } : {}),
+      ...(uploadOpen && uploadId !== undefined ? { uploadOpen, uploadId } : {}),
     });
     throw error;
   }

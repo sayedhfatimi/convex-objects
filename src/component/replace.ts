@@ -170,8 +170,10 @@ async function openReplacement(
     added.push({ key: open.key, uploadId: open.uploadId });
   } else if (open?.key !== undefined && !inPlace) {
     const after = linkExpiry(open.linkIssuedAt, store, now);
+    // Superseded replacements only (they carry reserved bytes): keys that
+    // merely wait for an old link don't count.
     const inFlight = (row.strays ?? []).filter(
-      (s) => s.after !== undefined && s.after > now,
+      (s) => s.bytes !== undefined && s.after !== undefined && s.after > now,
     ).length;
     if (after !== undefined && inFlight >= MAX_SUPERSEDED) {
       throw new ObjectsError(
@@ -202,8 +204,15 @@ async function openReplacement(
       : await freshKey(ctx, store, row, now);
   const pendingExpiresAt = now + store.config.pendingTtl * 1000;
   const attempt = `${now.toString(36)}.${Math.random().toString(36).slice(2, 10)}`;
+  // In place, a superseded single-PUT link still writes the same key: the
+  // row's latest link time covers it.
+  const linkIssuedAt =
+    inPlace && open?.linkIssuedAt !== undefined
+      ? Math.max(row.linkIssuedAt ?? 0, open.linkIssuedAt)
+      : undefined;
   await ctx.db.patch(row._id, {
     ...(inPlace ? { status: "replacing" as const } : {}),
+    ...(linkIssuedAt === undefined ? {} : { linkIssuedAt }),
     failure: undefined,
     ...(added.length > 0 ? { strays } : {}),
     replacing: {
@@ -386,6 +395,8 @@ export async function failReplacement(
       failure: `${reason}; the previous version was overwritten`,
       replacing: undefined,
       linkIssuedAt,
+      // Still open (a join unknown at the end): the failure's cleanup aborts it.
+      ...(r?.uploadId === undefined ? {} : { uploadId: r.uploadId }),
       ...(row.strays === undefined ? {} : { strays: unreserved(row.strays) }),
     });
     await release({ bytes: -heldBytes(row), count: -1 });
