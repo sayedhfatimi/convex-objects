@@ -97,7 +97,12 @@ export function createFakeAdapter(opts?: {
   };
   const upload = (id: string): FakeUpload => {
     const u = uploads.get(id);
-    if (!u) throw new ObjectsError("PROVIDER", `NoSuchUpload: ${id}`);
+    if (!u) {
+      throw new ObjectsError("PROVIDER", `NoSuchUpload: ${id}`, undefined, {
+        providerCode: "NoSuchUpload",
+        status: 404,
+      });
+    }
     return u;
   };
   const overrides = (o: {
@@ -296,6 +301,8 @@ export function createFakeAdapter(opts?: {
     },
     async abortMultipart(_ctx, _key, uploadId) {
       guard("abortMultipart");
+      // As S3: an upload already completed or aborted is NoSuchUpload.
+      upload(uploadId);
       uploads.delete(uploadId);
     },
     async getCors() {

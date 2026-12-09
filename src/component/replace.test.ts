@@ -841,6 +841,205 @@ describe("an in-place multipart replace that fails before its join", () => {
   });
 });
 
+describe("an in-place multipart replace whose join is unknown", () => {
+  const big = {
+    ...minio,
+    pendingTtl: "1h",
+    quota: { perOwner: { bytes: "1 GB" } },
+  };
+  const start = async (h: ReturnType<typeof setup>) => {
+    const { id } = await h.ready(
+      { key: "doc.json", contentType: "application/json" },
+      "{}",
+    );
+    await h.t.action((ctx) =>
+      h.objects.replace(ctx, id, {
+        contentType: "application/json",
+        size: 200 * MiB,
+      }),
+    );
+    const etag = await h.fake.uploadPart(
+      {},
+      "doc.json",
+      "upload-1",
+      1,
+      new Blob(['{"a":1}']).stream(),
+      7,
+    );
+    return { id, parts: [{ partNumber: 1, etag }] };
+  };
+  const slowDown = () =>
+    new ObjectsError("PROVIDER", "SlowDown", undefined, { status: 503 });
+
+  test("joins refused with 503s until retries run out: left to the sweep, which aborts and keeps the previous version", async () => {
+    const h = setup({ files: big });
+    const { id, parts } = await start(h);
+    h.fake.fail("completeMultipart", 5, slowDown());
+    await h.t.run((ctx) => h.objects.completeUpload(ctx, { id, parts }));
+    await h.settle();
+    // Not reverted blindly: the join may have happened.
+    const r = await h.row(id);
+    expect(r).toMatchObject({ status: "replacing" });
+    expect(r?.replacing).not.toHaveProperty("completedBy");
+    expect(r?.replacing).toMatchObject({ uploadId: "upload-1" });
+
+    await h.until(NOW + HOUR + 60_000);
+    const done = await h.row(id);
+    expect(done).toMatchObject({ status: "ready", key: "doc.json", size: 2 });
+    expect(text(h.fake.objects.get("doc.json")?.body)).toBe("{}");
+    expect(h.fake.uploads.size).toBe(0);
+    expect(done?.strays).toBeUndefined();
+    expect(await h.rows("usage")).toMatchObject([{ bytes: 2, count: 1 }]);
+    expect(script.uploaded).toHaveLength(1);
+  });
+
+  test("a join that succeeded behind 503s is found by the sweep and accepted, never reverted", async () => {
+    const h = setup({ files: big });
+    const { id, parts } = await start(h);
+    const complete = h.fake.completeMultipart.bind(h.fake);
+    let joined = false;
+    vi.spyOn(h.fake, "completeMultipart").mockImplementation(async (...a) => {
+      if (!joined) {
+        await complete(...a);
+        joined = true;
+      }
+      throw slowDown();
+    });
+    await h.t.run((ctx) => h.objects.completeUpload(ctx, { id, parts }));
+    await h.settle();
+    expect(await h.row(id)).toMatchObject({ status: "replacing" });
+
+    await h.until(NOW + HOUR + 60_000);
+    const r = await h.row(id);
+    expect(r).toMatchObject({
+      status: "ready",
+      key: "doc.json",
+      size: 7,
+      etag: h.fake.objects.get("doc.json")?.etag,
+    });
+    expect(text(h.fake.objects.get("doc.json")?.body)).toBe('{"a":1}');
+    expect(script.uploaded.at(-1)).toMatchObject({
+      replaced: true,
+      completedBy: "sweep",
+    });
+  });
+
+  test("a join still unknown when sweeps have failed for a day counts as overwritten", async () => {
+    const h = setup({ files: big });
+    const { id, parts } = await start(h);
+    h.fake.fail("completeMultipart", 5, slowDown());
+    await h.t.run((ctx) => h.objects.completeUpload(ctx, { id, parts }));
+    await h.settle();
+    expect((await h.row(id))?.replacing).toMatchObject({ joinUnknown: true });
+    // As if its sweeps had been failing since a day before this one.
+    await h.inComponent(async (ctx) => {
+      const r = (await ctx.db.get(id)) as Row;
+      await ctx.db.patch(id, {
+        replacing: {
+          ...(r.replacing as object),
+          pendingExpiresAt: NOW + HOUR - 24 * HOUR,
+        },
+      });
+    });
+    h.fake.fail("abortMultipart", 10_000, slowDown());
+    await h.until(NOW + HOUR + 60_000);
+    const r = await h.row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/previous version was overwritten/);
+    expect(script.uploaded).toHaveLength(1);
+  });
+
+  test("a part signing failure whose abort also fails keeps the previous version and retries the abort", async () => {
+    const h = setup({ files: big });
+    const { id } = await h.ready(
+      { key: "doc.json", contentType: "application/json" },
+      "{}",
+    );
+    h.fake.fail("presignPart", 1, slowDown());
+    h.fake.fail("abortMultipart", 1, slowDown());
+    await expect(
+      h.t.action((ctx) =>
+        h.objects.replace(ctx, id, {
+          contentType: "application/json",
+          size: 200 * MiB,
+        }),
+      ),
+    ).rejects.toThrow(/SlowDown/);
+    const r = await h.row(id);
+    expect(r).toMatchObject({ status: "ready", key: "doc.json", size: 2 });
+    expect(r?.strays).toEqual([{ key: "doc.json", uploadId: "upload-1" }]);
+    await h.settle();
+    expect(h.fake.uploads.size).toBe(0);
+    expect((await h.row(id))?.strays).toBeUndefined();
+    expect(text(h.fake.objects.get("doc.json")?.body)).toBe("{}");
+    expect(await h.rows("usage")).toMatchObject([{ bytes: 2, count: 1 }]);
+  });
+
+  test("a stale attempt's multipart whose abort fails is kept as a stray and aborted later", async () => {
+    const h = setup({ files: big });
+    const { id } = await h.ready(
+      { key: "doc.json", contentType: "application/json" },
+      "{}",
+    );
+    const createMultipart = h.fake.createMultipart.bind(h.fake);
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = vi
+      .spyOn(h.fake, "createMultipart")
+      .mockImplementationOnce(async (...a) => {
+        await gate;
+        return createMultipart(...a);
+      });
+    const replacing = h.t.action((ctx) =>
+      h.objects.replace(ctx, id, {
+        contentType: "application/json",
+        size: 200 * MiB,
+      }),
+    );
+    for (let i = 0; i < 1000 && started.mock.calls.length === 0; i++) {
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await h.t.run((ctx) =>
+      h.objects.replace(ctx, id, { contentType: "application/json", size: 3 }),
+    );
+    h.fake.fail("abortMultipart", 1, slowDown());
+    release();
+    await expect(replacing).rejects.toThrow(/no longer awaits/);
+    expect((await h.row(id))?.strays).toEqual([
+      { key: "doc.json", uploadId: "upload-1" },
+    ]);
+    await h.settle();
+    expect(h.fake.uploads.size).toBe(0);
+    expect((await h.row(id))?.strays).toBeUndefined();
+    expect(await h.row(id)).toMatchObject({ status: "replacing" });
+  });
+});
+
+describe("the supersede cap", () => {
+  test("counts superseded replacements only, not keys waiting for an old link", async () => {
+    const { t, objects, row, settle, ready, upload } = setup({ files: minio });
+    const { id } = await ready({}, "old");
+    for (let i = 0; i < 4; i++) {
+      await t.run((ctx) =>
+        objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+      );
+      await upload(replacing(await row(id))?.key as string, "new", "image/png");
+      await t.run((ctx) => objects.completeUpload(ctx, { id }));
+      await settle();
+    }
+    // Four previous keys wait for their links; none is a replacement in flight.
+    expect((await row(id))?.strays).toHaveLength(4);
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+  });
+});
+
 describe("late PUTs through links still live when a key is deleted", () => {
   test("a fresh-key replacement refused by verification", async () => {
     const { t, fake, objects, row, settle, advance, ready, upload } = setup({

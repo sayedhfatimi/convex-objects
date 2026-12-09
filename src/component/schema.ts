@@ -78,6 +78,11 @@ export default defineSchema({
         /** A multipart replacement, and whether its parts were joined. */
         multipart: v.optional(v.boolean()),
         joined: v.optional(v.boolean()),
+        /**
+         * A verification ran out of retries around the join, so whether the
+         * parts were joined is unknown: the sweep finds out.
+         */
+        joinUnknown: v.optional(v.boolean()),
         /** When its single-PUT link was signed (as the row's `linkIssuedAt`). */
         linkIssuedAt: v.optional(v.number()),
         completedBy: v.optional(v.union(v.literal("app"), v.literal("sweep"))),
