@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { UploadTarget } from "../shared/types";
+import type { UploadTarget } from "../shared/types.js";
 
 export type UploadResult = {
   parts?: { partNumber: number; etag: string }[];

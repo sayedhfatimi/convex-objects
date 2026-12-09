@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { UploadTarget } from "../shared/types";
-import { uploadTo, useTimeBucket, useUpload } from "./upload";
+import type { UploadTarget } from "../shared/types.js";
+import { uploadTo, useTimeBucket, useUpload } from "./upload.js";
 
 class FakeXhr {
   static all: FakeXhr[] = [];

@@ -31,6 +31,12 @@ jobs:
         run: bun run check
       - name: Build
         run: bun run build
+      # Node 24 for `module.registerHooks` in scripts/pack-check.sh.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Import the packed package under Node ESM
+        run: scripts/pack-check.sh
 
   # The provider suite and the component end to end (convex-test with the
   # real S3 adapter) against MinIO and MaxIO. scripts/s3-up.sh starts both
