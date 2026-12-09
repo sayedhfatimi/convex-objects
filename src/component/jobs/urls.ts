@@ -3,7 +3,7 @@ import { adapterKindOf } from "../../providers/presets.js";
 import { ObjectsError } from "../../shared/types.js";
 import { vObjectRef, vRuntimeConfig } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
-import type { Id } from "../_generated/dataModel.js";
+import type { Doc, Id } from "../_generated/dataModel.js";
 import {
   type ActionCtx,
   action,
@@ -21,7 +21,7 @@ import { acceptUpload, rejectUpload } from "../verify.js";
 import { readyRow } from "./copy.js";
 import { createJob, insertItem, settleItem } from "./jobs.js";
 import { mismatch, running, side, sideOf, vSide } from "./sides.js";
-import { getFromUrl, putToUrl, urlSecrets } from "./transfer.js";
+import { getFromUrl, putToUrl, type Side, urlSecrets } from "./transfer.js";
 import { checkUrl, type UrlPolicy } from "./urlGuard.js";
 
 /**
@@ -59,16 +59,21 @@ async function startJob(
 
 /**
  * Fails an inline transfer's item and cleans up what it wrote: a created
- * object still pending fails (its quota released, its bytes deleted); a
- * restore's open replacement fails as a replace's would (in place, the
- * object is `failed`, its previous version overwritten; on Convex the new
- * file is deleted and the object keeps its old one). An item already
- * settled is left alone, so usage is released once.
+ * object still pending fails (its quota released, its bytes deleted). A
+ * restore's open replacement fails as a replace's would: in place, the
+ * object is `failed`, its previous version overwritten, unless no write
+ * was started (`item.written`) or the caller found the old version still
+ * there (`intact`), when it is `ready` on that version; on Convex the new
+ * file is deleted and the object keeps its old one. A restore whose object
+ * was deleted under it leaves the bytes it wrote as a stray of the
+ * tombstone. An item already settled is left alone, so usage is released
+ * once.
  */
 async function failUrlItem(
   ctx: MutationCtx,
   id: Id<"jobItems">,
   reason: string,
+  intact?: boolean,
 ): Promise<void> {
   const live = await running(ctx, id);
   if (live === null) return;
@@ -85,7 +90,25 @@ async function failUrlItem(
       item.attempt !== undefined &&
       row.replacing?.attempt === item.attempt
     ) {
-      await failReplacement(ctx, row, reason, false);
+      const untouched =
+        row.status === "replacing" && (intact ?? item.written !== true);
+      await failReplacement(
+        ctx,
+        row,
+        reason,
+        untouched,
+        untouched ? { intact: true } : {},
+      );
+    } else if (
+      row !== null &&
+      item.written === true &&
+      (row.status === "deleting" || row.status === "deleted")
+    ) {
+      // The delete's cleanup ran before the write landed: it is a stray.
+      const s = { key: item.destKey ?? item.key };
+      await ctx.db.patch(row._id, { strays: addStray(row.strays, s) });
+      await syncStrayKeys(ctx, row._id);
+      await scheduleStrays(ctx, row._id, [s], Date.now());
     }
   }
   await settleItem(ctx, id, { status: "failed", error: reason });
@@ -93,10 +116,15 @@ async function failUrlItem(
 
 /** An inline transfer failed in its action: the item fails, its writes cleaned up. */
 export const fail = internalMutation({
-  args: { item: v.id("jobItems"), reason: v.string() },
+  args: {
+    item: v.id("jobItems"),
+    reason: v.string(),
+    /** A restore's HEAD after a failed write still showed the old etag. */
+    intact: v.optional(v.boolean()),
+  },
   returns: v.null(),
-  handler: async (ctx, { item, reason }) => {
-    await failUrlItem(ctx, item, reason);
+  handler: async (ctx, { item, reason, intact }) => {
+    await failUrlItem(ctx, item, reason, intact);
     return null;
   },
 });
@@ -132,11 +160,13 @@ async function failed(
   item: Id<"jobItems">,
   e: unknown,
   secrets: string[],
+  intact?: boolean,
 ): Promise<ObjectsError> {
   const error = scrubError(e, secrets);
   await ctx.runMutation(internal.jobs.urls.fail, {
     item,
     reason: error.data.message,
+    ...(intact === undefined ? {} : { intact }),
   });
   return error;
 }
@@ -250,6 +280,8 @@ export const startRestore = internalMutation({
     item: v.id("jobItems"),
     contentType: v.optional(v.string()),
     contentDisposition: v.optional(v.string()),
+    /** The version the restore may overwrite, to tell after a failed write whether it did. */
+    etag: v.optional(v.string()),
     dest: vSide,
   }),
   handler: async (ctx, { config, ref }) => {
@@ -281,6 +313,7 @@ export const startRestore = internalMutation({
       jobId,
       item,
       dest,
+      ...(row.etag === undefined ? {} : { etag: row.etag }),
       ...(row.contentType === undefined
         ? {}
         : { contentType: row.contentType }),
@@ -365,23 +398,62 @@ export const openRestore = internalMutation({
   },
 });
 
-/** A Convex restore's new file: recorded on the replacement, so a failure deletes it. */
+/** Why a restore's object no longer takes its bytes, or `null`. */
+function restoreRefusal(
+  row: Doc<"objects"> | null,
+  attempt: string | undefined,
+): string | null {
+  if (row === null) return "the object was deleted during the restore";
+  // A delete (or expiry) moves the row on, leaving its replacement behind.
+  if (row.status !== "ready" && row.status !== "replacing") {
+    return "the object was deleted during the restore";
+  }
+  if (row.replacing?.attempt !== attempt) {
+    return "the object changed while it was restored";
+  }
+  return null;
+}
+
+/** A restore's write is about to start: from now on the key may hold its bytes. */
+export const writing = internalMutation({
+  args: { item: v.id("jobItems") },
+  returns: v.null(),
+  handler: async (ctx, { item: id }) => {
+    const live = await running(ctx, id);
+    if (live === null) throw new Error("the restore is no longer running");
+    const row =
+      live.item.objectId === undefined
+        ? null
+        : await ctx.db.get(live.item.objectId);
+    const refused = restoreRefusal(row, live.item.attempt);
+    if (refused !== null) throw new ObjectsError("NOT_READY", refused);
+    await ctx.db.patch(id, { written: true });
+    return null;
+  },
+});
+
+/**
+ * A Convex restore's new file: recorded on the replacement (and the item),
+ * so a failure deletes it; why it can't be, for the action to delete it.
+ */
 export const restoreKey = internalMutation({
   args: { item: v.id("jobItems"), key: v.string() },
-  returns: v.boolean(),
+  returns: v.union(v.null(), v.string()),
   handler: async (ctx, { item: id, key }) => {
     const live = await running(ctx, id);
-    if (live === null) return false;
+    if (live === null) return "the restore is no longer running";
     const { item } = live;
     const row =
       item.objectId === undefined ? null : await ctx.db.get(item.objectId);
-    const r = row?.replacing;
-    if (row === null || r === undefined || r.attempt !== item.attempt) {
-      return false;
+    const refused = restoreRefusal(row, item.attempt);
+    if (refused !== null || row === null) return refused;
+    const r = row.replacing;
+    if (r === undefined || r.key !== undefined) {
+      return "the object changed while it was restored";
     }
-    if (r.key !== undefined) return false;
     await ctx.db.patch(row._id, { replacing: { ...r, key } });
-    return true;
+    await ctx.db.patch(id, { destKey: key });
+    return null;
   },
 });
 
@@ -407,13 +479,10 @@ export const restored = internalMutation({
     const { item } = live;
     const row =
       item.objectId === undefined ? null : await ctx.db.get(item.objectId);
-    const r = row?.replacing;
-    if (
-      row === null ||
-      r === undefined ||
-      r.attempt !== item.attempt ||
-      r.key !== key
-    ) {
+    const refused = restoreRefusal(row, item.attempt);
+    if (refused !== null || row === null) return refused;
+    const r = row.replacing;
+    if (r === undefined || r.key !== key) {
       return "the object changed while it was restored";
     }
     const found = await configForRow(ctx, row);
@@ -469,19 +538,26 @@ export const restoreFromUrl = action({
       ref,
     });
     const secrets = urlSecrets(url);
+    // Set once a write to the object's own key (S3) may have started: a
+    // failure after it overwrote the previous version, unless a HEAD
+    // still finds that version.
+    let wrote: { dst: Side; key: string } | undefined;
     try {
-      const dst = await side(ctx, s.dest, (x) => secrets.push(...x), "write");
       const { body, size } = await getFromUrl(url, policy);
       let target: { key?: string };
+      let dst: Side;
       try {
         target = await ctx.runMutation(internal.jobs.urls.openRestore, {
           item: s.item,
           size,
         });
+        dst = await side(ctx, s.dest, (x) => secrets.push(...x), "write");
+        await ctx.runMutation(internal.jobs.urls.writing, { item: s.item });
       } catch (e) {
         await body.cancel();
         throw e;
       }
+      if (target.key !== undefined) wrote = { dst, key: target.key };
       const { cacheControl } = dst.config;
       const { etag } = await dst.adapter.put(dst.actx, target.key ?? "", body, {
         contentLength: size,
@@ -493,18 +569,15 @@ export const restoreFromUrl = action({
       });
       // A Convex write allocates the key: its storage id comes back as the etag.
       const key = target.key ?? etag;
-      if (
-        target.key === undefined &&
-        !(await ctx.runMutation(internal.jobs.urls.restoreKey, {
+      if (target.key === undefined) {
+        const refused = await ctx.runMutation(internal.jobs.urls.restoreKey, {
           item: s.item,
           key,
-        }))
-      ) {
-        await dst.adapter.delete(dst.actx, key);
-        throw new ObjectsError(
-          "NOT_READY",
-          "the object changed while it was restored",
-        );
+        });
+        if (refused !== null) {
+          await dst.adapter.delete(dst.actx, key);
+          throw new ObjectsError("NOT_READY", refused);
+        }
       }
       const meta = await dst.adapter.head(dst.actx, key);
       const wrong = mismatch(dst.config, dst.name, meta, size, s.contentType);
@@ -523,7 +596,15 @@ export const restoreFromUrl = action({
       if (reason !== null) throw new ObjectsError("NOT_READY", reason);
       return s.jobId;
     } catch (e) {
-      throw await failed(ctx, s.item, e, secrets);
+      let intact: boolean | undefined;
+      if (wrote !== undefined && s.etag !== undefined) {
+        // S3 writes are atomic: the old etag still there means nothing landed.
+        const meta = await wrote.dst.adapter
+          .head(wrote.dst.actx, wrote.key)
+          .catch(() => null);
+        intact = meta?.etag === s.etag;
+      }
+      throw await failed(ctx, s.item, e, secrets, intact);
     }
   },
 });

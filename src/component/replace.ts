@@ -402,6 +402,12 @@ export async function failReplacement(
   row: Doc<"objects">,
   reason: string,
   bytesGone: boolean,
+  /**
+   * The caller knows an in-place replacement never reached the key (a
+   * restore that failed before its PUT, or whose HEAD still shows the old
+   * etag): the previous version is intact.
+   */
+  opts: { intact?: boolean } = {},
 ): Promise<void> {
   const found = await configForRow(ctx, row);
   const release = (delta: { bytes: number; count?: number }) =>
@@ -412,7 +418,8 @@ export async function failReplacement(
   const now = Date.now();
   // In place, only a joined multipart or a single PUT can have overwritten
   // the previous version; a multipart not yet joined left it as it was.
-  const intact = r?.multipart === true && r.joined !== true;
+  const intact =
+    opts.intact === true || (r?.multipart === true && r.joined !== true);
   if (row.status === "replacing" && !intact) {
     const linkIssuedAt =
       Math.max(row.linkIssuedAt ?? 0, r?.linkIssuedAt ?? 0) || undefined;

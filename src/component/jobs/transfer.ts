@@ -9,7 +9,7 @@ import { ObjectsError } from "../../shared/types.js";
 import type { NamedStore } from "../config.js";
 import { scrubError } from "../credentials.js";
 import { abortUpload, partPlan } from "../uploadChecks.js";
-import { guardedFetch, type UrlPolicy } from "./urlGuard.js";
+import { guardedFetch, hopSecrets, type UrlPolicy } from "./urlGuard.js";
 
 /**
  * The transfer engine: how one object's bytes get from a source store to a
@@ -329,25 +329,18 @@ export async function streamCopy(
   return written(key);
 }
 
-/** The strings a URL and its headers may leak into an error: the URL, its query and every header value. */
+/** The strings a URL and its headers may leak into an error: the URL's (`hopSecrets`) and every header value. */
 export function urlSecrets(
   url: string,
   headers: Record<string, string> = {},
 ): string[] {
-  const secrets = [url, ...Object.values(headers)];
-  const q = url.indexOf("?");
-  if (q !== -1) {
-    secrets.push(url.slice(q + 1));
-    for (const [, value] of new URLSearchParams(url.slice(q + 1))) {
-      secrets.push(value);
-    }
-  }
-  return secrets;
+  return [...hopSecrets(url), ...Object.values(headers)];
 }
 
-/** A URL's failure, without the URL (it may be a signed capability); a guard refusal as it is. */
+/** A URL's failure, without the URL (it may be a signed capability); the guard's own as they are. */
 function urlError(method: string, e: unknown, secrets: string[]): ObjectsError {
-  if (e instanceof ObjectsError && e.data.code === "URL_REFUSED") return e;
+  // The guard's own errors are already scrubbed of every hop's URL.
+  if (e instanceof ObjectsError) return e;
   const why = e instanceof Error ? e.message : String(e);
   return new ObjectsError(
     "PROVIDER",
@@ -367,9 +360,9 @@ function urlStatus(method: string, status: number): ObjectsError {
 /**
  * Streams `size` bytes to an app-passed URL (one someone else signed), in
  * one PUT with the caller's headers plus `content-length` (`copyToUrl`),
- * through the SSRF guard (`guardedFetch`). `open` opens the body; a
- * redirect opens it again for the next hop. A single URL can't resume, so
- * the transfer is bounded by one action's run time.
+ * through the SSRF guard (`guardedFetch`), never following a redirect.
+ * `open` opens the body. A single URL can't resume, so the transfer is
+ * bounded by one action's run time.
  */
 export async function putToUrl(
   url: string,
@@ -391,6 +384,7 @@ export async function putToUrl(
           duplex: "half",
         }) as RequestInit,
       policy,
+      { method: "PUT", follow: false },
     );
   } catch (e) {
     throw urlError("PUT", e, secrets);
@@ -412,7 +406,11 @@ export async function getFromUrl(
   const secrets = urlSecrets(url);
   let res: Response;
   try {
-    res = await guardedFetch(url, () => ({ method: "GET" }), policy);
+    // No header of the app's on any hop: a redirect can't carry one away.
+    res = await guardedFetch(url, () => ({ method: "GET" }), policy, {
+      method: "GET",
+      follow: true,
+    });
   } catch (e) {
     throw urlError("GET", e, secrets);
   }

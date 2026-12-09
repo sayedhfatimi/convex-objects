@@ -1,11 +1,16 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { resetScript, script } from "../../../test/app/script.js";
+import {
+  resetScript,
+  script,
+  TEST_CREDENTIALS,
+} from "../../../test/app/script.js";
 import { minio, NOW, setup } from "../../../test/harness.js";
 import { convexAdapter } from "../../providers/convex.js";
 import { createFakeAdapter } from "../../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../../providers/registry.js";
 import type { ObjectAdapter } from "../../providers/types.js";
+import { ObjectsError } from "../../shared/types.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -128,25 +133,27 @@ describe("copyToUrl", () => {
     expect(JSON.stringify(await rows("jobs"))).not.toContain("sekret123456");
   });
 
-  test("a redirect re-opens the source stream for the next hop", async () => {
-    const { t, fake, objects, ready } = stores();
+  test("an upload link that redirects fails, and nothing is sent again", async () => {
+    const { t, fake, objects, ready, rows } = stores();
     const { id } = await ready({}, "hello");
     const gets = vi.spyOn(fake, "get");
-    const bodies: string[] = [];
-    fakeFetch(async (url, init) => {
-      bodies.push(await new Response(init.body as ReadableStream).text());
-      return url.startsWith("https://a.example")
-        ? new Response(null, {
-            status: 307,
-            headers: { location: "https://b.example/obj" },
-          })
-        : new Response(null, { status: 200 });
-    });
-    await t.action((ctx) =>
-      objects.copyToUrl(ctx, id, { url: "https://a.example/obj" }),
+    const fetchFn = fakeFetch(
+      () =>
+        new Response(null, {
+          status: 307,
+          headers: { location: "https://b.example/obj" },
+        }),
     );
-    expect(bodies).toEqual(["hello", "hello"]);
-    expect(gets).toHaveBeenCalledTimes(2);
+    await expect(
+      t.action((ctx) =>
+        objects.copyToUrl(ctx, id, { url: "https://a.example/obj" }),
+      ),
+    ).rejects.toThrow(
+      "the destination redirected; upload links must not redirect",
+    );
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(gets).toHaveBeenCalledTimes(1);
+    expect(await rows("jobs")).toMatchObject([{ status: "failed" }]);
   });
 });
 
@@ -197,6 +204,62 @@ describe("the URL guard on app-passed URLs", () => {
     ).rejects.toMatchObject({
       data: { code: "URL_REFUSED", message: expect.stringMatching(/private/) },
     });
+  });
+
+  test("a GET redirect is followed with no app headers on any hop", async () => {
+    const { t, objects } = stores();
+    const fetchFn = fakeFetch((url) =>
+      url === "https://a.example/a.png"
+        ? new Response(null, {
+            status: 302,
+            headers: { location: "https://cdn.example/a.png" },
+          })
+        : body("hello"),
+    );
+    await t.action((ctx) =>
+      objects.createFromUrl(ctx, {
+        store: "other",
+        owner: "user_1",
+        url: "https://a.example/a.png",
+        contentType: "image/png",
+      }),
+    );
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetchFn.mock.calls) {
+      const headers = new Headers(init?.headers);
+      expect(headers.has("authorization")).toBe(false);
+      expect([...headers.keys()]).toEqual([]);
+    }
+  });
+
+  test("a redirected hop that fails leaves neither its token nor its path in any error", async () => {
+    const { t, objects, rows } = stores();
+    const hop = "https://cdn.example/secret/path?token=tok123";
+    fakeFetch((url) => {
+      if (url === hop) throw new TypeError(`fetch failed: ${hop}`);
+      return new Response(null, { status: 302, headers: { location: hop } });
+    });
+    const error = await t
+      .action((ctx) =>
+        objects.createFromUrl(ctx, {
+          store: "other",
+          owner: "user_1",
+          url: "https://a.example/a.png?sig=first",
+          contentType: "image/png",
+        }),
+      )
+      .catch((e: Error) => e);
+    const stored = JSON.stringify([
+      await rows("jobs"),
+      await rows("jobItems"),
+      await rows("objects"),
+    ]);
+    for (const text of [String((error as Error).message), stored]) {
+      for (const leak of ["tok123", "/secret/path", "sig=first"]) {
+        expect(text).not.toContain(leak);
+      }
+    }
+    expect(String((error as Error).message)).toContain("https://cdn.example");
   });
 
   test("allowPrivateNetwork opts out per call", async () => {
@@ -336,6 +399,113 @@ describe("restoreFromUrl", () => {
     });
     expect(r?.replacing).toBeUndefined();
     expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+  });
+});
+
+describe("restore failures", () => {
+  test.each([
+    ["before", false],
+    ["after", true],
+  ])(
+    "an object deleted during its restore stays deleted, the late bytes cleaned (its cleanup ran %s the write)",
+    async (_when, cleanedFirst) => {
+      const { t, fake, objects, ready, row, rows, settle } = stores({
+        quota: { perOwner: { bytes: 100 } },
+      });
+      const { id, key } = await ready({}, "hello");
+      // The restore's write waits until the object has been deleted.
+      let reached!: () => void;
+      const atPut = new Promise<void>((r) => {
+        reached = r;
+      });
+      let resume!: () => void;
+      const deleted = new Promise<void>((r) => {
+        resume = r;
+      });
+      const put = fake.put.bind(fake);
+      fake.put = async (ctx, k, b, o) => {
+        reached();
+        await deleted;
+        return put(ctx, k, b, o);
+      };
+      fakeFetch(() => body("HELLO!"));
+      const restoring = t
+        .action((ctx) =>
+          objects.restoreFromUrl(ctx, id, {
+            url: "https://backup.example/obj",
+          }),
+        )
+        .catch((e: Error) => e);
+      await atPut;
+      await t.run((ctx) => objects.delete(ctx, id));
+      if (cleanedFirst) await settle();
+      resume();
+      expect(String(await restoring)).toContain(
+        "the object was deleted during the restore",
+      );
+      fake.put = put;
+      await settle();
+      const r = await row(id);
+      expect(r).toMatchObject({ status: "deleted" });
+      expect(r?.replacing).toBeUndefined();
+      expect(fake.objects.has(key)).toBe(false);
+      expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+      expect(await rows("jobItems")).toMatchObject([
+        {
+          status: "failed",
+          error: "the object was deleted during the restore",
+        },
+      ]);
+    },
+  );
+
+  test("a restore that fails before its PUT leaves the previous version ready", async () => {
+    const { t, fake, objects, ready, row, rows } = stores({
+      quota: { perOwner: { bytes: 100 } },
+    });
+    const { id, key } = await ready({}, "hello");
+    const etag = fake.objects.get(key)?.etag;
+    const put = vi.spyOn(fake, "put");
+    // Credentials for the write fail, after the restore was opened.
+    script.respond = (call) => {
+      if (call.purpose === "write") throw new Error("vault down");
+      return TEST_CREDENTIALS;
+    };
+    fakeFetch(() => body("HELLO!"));
+    await expect(
+      t.action((ctx) =>
+        objects.restoreFromUrl(ctx, id, { url: "https://backup.example/obj" }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "CREDENTIALS" } });
+    expect(put).not.toHaveBeenCalled();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "ready", key, size: 5, etag });
+    expect(r?.replacing).toBeUndefined();
+    expect(r?.failure).toMatch(/the replace failed/);
+    expect(await rows("usage")).toMatchObject([{ bytes: 5, count: 1 }]);
+  });
+
+  test("a failed PUT whose HEAD still shows the old etag leaves the previous version ready", async () => {
+    const { t, fake, objects, ready, row, rows } = stores({
+      quota: { perOwner: { bytes: 100 } },
+    });
+    const { id, key } = await ready({}, "hello");
+    const etag = fake.objects.get(key)?.etag;
+    fake.fail(
+      "put",
+      1,
+      new ObjectsError("PROVIDER", "InternalError (HTTP 500)", undefined, {
+        status: 500,
+      }),
+    );
+    fakeFetch(() => body("HELLO!"));
+    await expect(
+      t.action((ctx) =>
+        objects.restoreFromUrl(ctx, id, { url: "https://backup.example/obj" }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "PROVIDER" } });
+    expect(await row(id)).toMatchObject({ status: "ready", size: 5, etag });
+    expect(await rows("usage")).toMatchObject([{ bytes: 5, count: 1 }]);
   });
 });
 

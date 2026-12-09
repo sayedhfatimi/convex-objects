@@ -215,6 +215,8 @@ export default defineSchema({
     partSize: v.optional(v.number()),
     /** A restore's replacement attempt (`objects.replacing.attempt`), so a failure settles only its own. */
     attempt: v.optional(v.string()),
+    /** A restore's write was started: the key may hold its bytes. */
+    written: v.optional(v.boolean()),
   }).index("by_job_status", ["jobId", "status"]),
 
   /** Every distinct config the app has passed; the newest is the current one. */
