@@ -48,6 +48,9 @@ jobs:
       - name: Start MinIO and MaxIO
         run: scripts/s3-up.sh | grep '^S3_TEST_TARGETS=' >> "$GITHUB_ENV"
       - name: Integration tests
+        # A missing target fails the run instead of skipping the suites.
+        env:
+          REQUIRE_S3_TARGETS: "1"
         run: bun run test:integration
 
   # The self-hosted runtime check: a real self-hosted Convex backend on the
@@ -55,6 +58,7 @@ jobs:
   # example/scripts/backend-probes.ts run against it.
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       CO_NETWORK: co-net
     steps:
