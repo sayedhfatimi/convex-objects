@@ -125,17 +125,36 @@ export async function adjust(
   }
 }
 
-/**
- * The bytes a row holds against its store's quota: its real size once
- * verified, else the declared one; while a replacement is open, the larger
- * of the old and the new (both may be stored at once).
- */
-export function heldBytes(row: {
+type Held = {
   size?: number;
   declaredSize?: number;
   replacing?: { declaredSize?: number };
-}): number {
+  strays?: { bytes?: number }[];
+};
+
+/**
+ * The bytes a row's version holds against its store's quota: its real size
+ * once verified, else the declared one; while a replacement is open, the
+ * larger of the old and the new (both may be stored at once).
+ */
+export function versionBytes(row: Held): number {
   const base = row.size ?? row.declaredSize ?? 0;
   const next = row.replacing?.declaredSize;
   return next === undefined ? base : Math.max(base, next);
+}
+
+/**
+ * All the bytes a row holds against its store's quota: its version's, plus
+ * those still reserved for superseded replacements whose links may upload
+ * until their strays are cleaned.
+ */
+export function heldBytes(row: Held): number {
+  let held = versionBytes(row);
+  for (const s of row.strays ?? []) held += s.bytes ?? 0;
+  return held;
+}
+
+/** Strays with their reservations dropped: the row's whole holding was released at once. */
+export function unreserved<T extends { bytes?: number }>(strays: T[]): T[] {
+  return strays.map(({ bytes: _, ...s }) => s as T);
 }

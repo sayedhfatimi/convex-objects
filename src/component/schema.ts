@@ -75,7 +75,8 @@ export default defineSchema({
      * delete: a component key's previous version after a replace, an
      * abandoned replacement's key (its open multipart aborted), and keys an
      * upload link may still write to after a delete. A stray with `after`
-     * waits until then, when the link that could write it has expired.
+     * waits until then, when the link that could write it has expired; its
+     * `bytes` stay reserved in the quota until it is cleaned.
      */
     strays: v.optional(
       v.array(
@@ -83,6 +84,8 @@ export default defineSchema({
           key: v.string(),
           uploadId: v.optional(v.string()),
           after: v.optional(v.number()),
+          /** Quota bytes still reserved for what the link may upload. */
+          bytes: v.optional(v.number()),
         }),
       ),
     ),

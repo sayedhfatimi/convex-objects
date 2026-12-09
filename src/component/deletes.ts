@@ -26,7 +26,7 @@ import { configForRow, type NamedStore, recordConfig } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { enqueueDeleted } from "./hooks.js";
 import { keyHeld, resolveRef } from "./queries.js";
-import { adjust, heldBytes } from "./usage.js";
+import { adjust, heldBytes, unreserved } from "./usage.js";
 import { abortUpload, adapterContext, RETRY, verifyPool } from "./verify.js";
 
 /** A failed provider delete is tried again this long after the pool gives up. */
@@ -281,7 +281,7 @@ function lateStrays(
  * still write become strays, cleaned again once it expires. A failed row is
  * purged after the same retention. Cleaned strays are dropped from the row,
  * and so are strays whose key another object now holds (nothing to delete
- * there).
+ * there); their reserved bytes go back to the quota.
  */
 export const cleaned = internalMutation({
   args: { id: v.id("objects"), work: v.array(vWork) },
@@ -291,20 +291,28 @@ export const cleaned = internalMutation({
     if (row === null) return null;
     const now = Date.now();
     const strays: Stray[] = [];
+    let freed = 0;
     for (const s of row.strays ?? []) {
       const done = work.some(
         (w) => w.key === s.key && w.uploadId === s.uploadId,
       );
-      if (done) continue;
       const taken =
+        !done &&
         s.uploadId === undefined &&
         strayDue(s, now) &&
         (await keyHeld(ctx, row.store, s.key, id));
-      if (!taken) strays.push(s);
+      if (done || taken) freed += s.bytes ?? 0;
+      else strays.push(s);
     }
     const patch: Partial<Doc<"objects">> = {
       strays: strays.length > 0 ? strays : undefined,
     };
+    const found = await configForRow(ctx, row);
+    // A cleaned stray's reservation goes back to the quota (a failed or
+    // deleted row's were released with the rest of what it held).
+    if (freed > 0 && found !== null) {
+      await adjust(ctx, found.store, row.tenant, row.owner, { bytes: -freed });
+    }
     if (row.status !== "deleting" && row.status !== "failed") {
       await ctx.db.patch(id, patch);
       // A tombstone kept only for its strays is purged once they are gone.
@@ -328,7 +336,6 @@ export const cleaned = internalMutation({
       await enqueueClean(ctx, id);
       return null;
     }
-    const found = await configForRow(ctx, row);
     const retention = (found?.store.config.tombstoneRetention ?? 0) * 1000;
     const purgeAt = now + retention;
     if (row.status === "failed") {
@@ -341,7 +348,8 @@ export const cleaned = internalMutation({
       return null;
     }
     const late = found === null ? [] : lateStrays(row, found.store, now);
-    const kept = [...strays, ...late];
+    // The tombstone's whole holding is released below, reservations included.
+    const kept = [...unreserved(strays), ...late];
     await ctx.db.patch(id, {
       status: "deleted",
       deletedAt: now,
@@ -358,7 +366,7 @@ export const cleaned = internalMutation({
     }
     if (found === null) return null;
     await adjust(ctx, found.store, row.tenant, row.owner, {
-      bytes: -heldBytes(row),
+      bytes: -heldBytes({ ...row, strays }),
       count: -1,
     });
     if (row.readyAt !== undefined && row.key !== undefined) {

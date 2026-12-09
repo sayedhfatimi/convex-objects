@@ -558,7 +558,10 @@ export class Objects {
    * it is `failed` and its previous version is gone. An `immutable` store
    * refuses (`IMMUTABLE`); so does an object whose replacement is being
    * verified (`NOT_READY`). A replace not yet reported is superseded by the
-   * next. The quota holds the larger of the old and new sizes until then.
+   * next. The quota holds the larger of the old and new sizes until then,
+   * plus each superseded replacement's size until its upload link expires;
+   * a fifth superseding replace while four such links are live throws
+   * `QUOTA`.
    * Past the store's multipart threshold, from an action, it starts a
    * multipart upload and returns a URL per part (complete it with its
    * parts); from a mutation that throws `CAPABILITY`.
