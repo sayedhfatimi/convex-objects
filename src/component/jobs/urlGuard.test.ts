@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { checkUrl, guardedFetch, MAX_REDIRECTS } from "./urlGuard.js";
+import {
+  checkUrl,
+  guardedFetch,
+  hopSecrets,
+  MAX_REDIRECTS,
+} from "./urlGuard.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -77,7 +82,9 @@ describe("checkUrl", () => {
     ["https://[::ffff:10.0.0.1]/a", "private"],
     ["https://[::ffff:a9fe:a9fe]/a", "link-local"],
     ["https://[64:ff9b::10.0.0.1]/a", "private"],
-    ["https://[64:ff9b:1::a9fe:a9fe]/a", "link-local"],
+    ["https://[64:ff9b:1::a9fe:a9fe]/a", "local-use NAT64"],
+    ["https://[64:ff9b:1::808:808]/a", "local-use NAT64"],
+    ["https://[64:ff9b:1:ffff::1]/a", "local-use NAT64"],
     ["https://[2002:c0a8:0101::1]/a", "private"],
     ["https://[2002:7f00:0001::]/a", "loopback"],
     // Teredo: the client address is the last 32 bits inverted.
@@ -129,13 +136,15 @@ describe("guardedFetch", () => {
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(redirect("https://cdn.example/b"))
       .mockResolvedValueOnce(new Response("ok"));
-    const res = await guardedFetch(
+    const { response, secrets } = await guardedFetch(
       "https://a.example/a",
       () => ({ method: "GET" }),
       {},
       GET,
     );
-    expect(await res.text()).toBe("ok");
+    expect(await response.text()).toBe("ok");
+    // Every hop's URL, for the caller to scrub a later error against.
+    expect(secrets).toContain("https://cdn.example/b");
     expect(fetchFn.mock.calls.map((c) => String(c[0]))).toEqual([
       "https://a.example/a",
       "https://cdn.example/b",
@@ -187,7 +196,7 @@ describe("guardedFetch", () => {
     expect(
       await (
         await guardedFetch("https://a.example/0", () => ({}), {}, GET)
-      ).text(),
+      ).response.text(),
     ).toBe("ok");
     vi.restoreAllMocks();
     hops(MAX_REDIRECTS + 1);
@@ -254,5 +263,30 @@ describe("guardedFetch", () => {
     for (const leak of ["tok123", "/secret/path", "first", "x=1"]) {
       expect(message).not.toContain(leak);
     }
+  });
+
+  test("short query values that aren't credentials are left in error text", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(
+      new TypeError("could not resolve host for a request that took 3600 ms"),
+    );
+    const error = await guardedFetch(
+      "https://a.example/o?X-Amz-SignedHeaders=host&X-Amz-Expires=3600&X-Amz-Signature=abc&X-Amz-Credential=AKIA%2Fx",
+      () => ({}),
+      {},
+      GET,
+    ).catch((e: Error) => e);
+    const message = (error as Error).message;
+    expect(message).toContain("could not resolve host");
+    expect(message).toContain("3600 ms");
+  });
+
+  test("credential, signature and token values are scrubbed however short", () => {
+    const secrets = hopSecrets(
+      "https://a.example/o?X-Amz-Signature=abc&X-Amz-Security-Token=tk&X-Amz-Credential=AK&token=t1&X-Amz-Expires=3600&long=abcdefgh",
+    );
+    for (const kept of ["abc", "tk", "AK", "t1", "abcdefgh"]) {
+      expect(secrets).toContain(kept);
+    }
+    expect(secrets).not.toContain("3600");
   });
 });

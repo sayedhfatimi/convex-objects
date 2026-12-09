@@ -374,7 +374,7 @@ export async function putToUrl(
   const secrets = urlSecrets(url, headers);
   let res: Response;
   try {
-    res = await guardedFetch(
+    ({ response: res } = await guardedFetch(
       url,
       async () =>
         ({
@@ -385,7 +385,7 @@ export async function putToUrl(
         }) as RequestInit,
       policy,
       { method: "PUT", follow: false },
-    );
+    ));
   } catch (e) {
     throw urlError("PUT", e, secrets);
   }
@@ -402,15 +402,23 @@ export async function putToUrl(
 export async function getFromUrl(
   url: string,
   policy: UrlPolicy,
-): Promise<{ body: ReadableStream; size: number; contentType?: string }> {
-  const secrets = urlSecrets(url);
+): Promise<{
+  body: ReadableStream;
+  size: number;
+  contentType?: string;
+  /** Every hop's URL strings: an error reading `body` is scrubbed of them too. */
+  secrets: string[];
+}> {
+  let secrets = urlSecrets(url);
   let res: Response;
   try {
     // No header of the app's on any hop: a redirect can't carry one away.
-    res = await guardedFetch(url, () => ({ method: "GET" }), policy, {
-      method: "GET",
-      follow: true,
-    });
+    ({ response: res, secrets } = await guardedFetch(
+      url,
+      () => ({ method: "GET" }),
+      policy,
+      { method: "GET", follow: true },
+    ));
   } catch (e) {
     throw urlError("GET", e, secrets);
   }
@@ -431,6 +439,7 @@ export async function getFromUrl(
   return {
     body: res.body ?? emptyStream(),
     size,
+    secrets,
     ...(contentType === null ? {} : { contentType }),
   };
 }

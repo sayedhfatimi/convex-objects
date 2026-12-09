@@ -543,7 +543,9 @@ export const restoreFromUrl = action({
     // still finds that version.
     let wrote: { dst: Side; key: string } | undefined;
     try {
-      const { body, size } = await getFromUrl(url, policy);
+      const { body, size, ...fetched } = await getFromUrl(url, policy);
+      // An error reading the body may name the final hop's URL.
+      secrets.push(...fetched.secrets);
       let target: { key?: string };
       let dst: Side;
       try {
@@ -771,7 +773,9 @@ export const createFromUrl = action({
     const secrets = urlSecrets(url);
     try {
       const dst = await side(ctx, s.dest, (x) => secrets.push(...x), "write");
-      const { body, size } = await getFromUrl(url, policy);
+      const { body, size, ...fetched } = await getFromUrl(url, policy);
+      // An error reading the body may name the final hop's URL.
+      secrets.push(...fetched.secrets);
       try {
         await ctx.runMutation(internal.jobs.urls.sized, { item: s.item, size });
       } catch (e) {
