@@ -110,7 +110,9 @@ async function putSingle(
     headers[name] = value;
   }
   const r = await send(make, "PUT", target.url, headers, file, report, signal);
-  // 412: if-none-match found the object already there, i.e. a retried PUT that landed.
+  // 412: if-none-match found an object already there: a retried PUT that
+  // landed, or (on a fresh app key) bytes nobody registered that were
+  // already at the key. Either way `complete` verifies what is there.
   if (!ok(r.status) && r.status !== 412) throw httpError("Upload", r);
   report(file.size);
   return {};
@@ -209,7 +211,16 @@ async function postConvex(
   return { storageId };
 }
 
-/** Sends `file` to an upload target with XHR (for progress) and returns what `complete` needs. */
+/**
+ * Sends `file` to an upload target with XHR (for progress) and returns what
+ * `complete` needs. A single PUT answered 412 counts as sent: the link was
+ * signed `If-None-Match: *` and found an object at the key. Usually that is
+ * a retried PUT whose first attempt landed; on a fresh app-chosen key it can
+ * also mean bytes nobody registered (an earlier system's) were already
+ * there, and this file was not written. Verification on `complete` then
+ * checks those bytes against the declared type and `maxSize`, and fails the
+ * upload if they don't fit.
+ */
 export async function uploadTo(
   target: UploadTarget,
   file: Blob,
@@ -244,7 +255,9 @@ export type UploadState =
 
 /**
  * Headless upload hook. `create` and `complete` are your own Convex mutations
- * (authorisation lives there). `progress` is 0 to 100.
+ * (authorisation lives there). `progress` is 0 to 100. The file goes up with
+ * `uploadTo`, so a single PUT answered 412 counts as sent and `complete`
+ * verifies whatever is at the key (see `uploadTo`).
  */
 export function useUpload(h: {
   create: (file: File) => Promise<{ id: string; target: UploadTarget }>;

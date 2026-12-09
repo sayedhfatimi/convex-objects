@@ -40,7 +40,7 @@ Send a file to an upload target with `XMLHttpRequest`, for progress, and return 
 
 **Behaviour:**
 
-- `kind: "put"`: one `PUT` of the file with every header of the target but `content-length`, which the browser sets from the file. An answer of 412 counts as sent: the link signed `If-None-Match: *` and an earlier attempt already landed, and `completeUpload` verifies the bytes that are there.
+- `kind: "put"`: one `PUT` of the file with every header of the target but `content-length`, which the browser sets from the file. An answer of 412 counts as sent: the link signed `If-None-Match: *` and found an object at the key, and `completeUpload` verifies the bytes that are there. Usually an earlier attempt already landed; on a fresh app-chosen key it can also mean bytes nobody registered were already there and the file was not written, and verification then checks those bytes against the declared type and `maxSize`.
 - `kind: "multipart"`: each part is the file's `partSize` slice for its number, sent with no headers. When one part fails, the others are aborted.
 - `kind: "convex"`: one `POST` with `content-type` set to the file's type, or `application/octet-stream` when it has none.
 
