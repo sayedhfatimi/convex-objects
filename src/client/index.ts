@@ -671,24 +671,26 @@ export class Objects {
   /**
    * Starts replacing a `ready` object, keeping its id, and returns where the
    * new version goes (a single PUT, or a Convex upload URL); report it sent
-   * with `completeUpload({ id })` (Convex: with its `storageId`). The object
-   * keeps serving its old version until the new one is verified, then
-   * `onUploaded` runs with `replaced: true`.
+   * with `completeUpload({ id })` (Convex: with its `storageId`). Once the
+   * new version is verified, `onUploaded` runs with `replaced: true`.
    *
-   * With a key the component chose, the new version goes to a fresh key and
-   * the old key is deleted once it is verified, so a failed replace leaves
-   * the old version intact. With an app-chosen key the provider overwrites
-   * in place: the object is `replacing` meanwhile, and if verification fails
-   * it is `failed` and its previous version is gone. An `immutable` store
-   * refuses (`IMMUTABLE`); so does an object whose replacement is being
-   * verified (`NOT_READY`). A replace not yet reported is superseded by the
-   * next. The quota holds the larger of the old and new sizes until then,
-   * plus each superseded replacement's size until its upload link expires;
-   * a fifth superseding replace while four such links are live throws
-   * `QUOTA`.
-   * Past the store's multipart threshold, from an action, it starts a
-   * multipart upload and returns a URL per part (complete it with its
-   * parts); from a mutation that throws `CAPABILITY`.
+   * What links serve until then depends on the key. With a key the
+   * component chose, the new version goes to a fresh key: the object stays
+   * `ready` and keeps serving its verified old version, and the old key is
+   * deleted once the new one is verified, so a failed replace leaves the old
+   * version intact. With an app-chosen key the provider overwrites in place:
+   * the object is `replacing` meanwhile, and once the new bytes land, links
+   * to it (signed before or during the replace) serve them, unverified; if
+   * verification fails it is `failed` and its previous version is gone.
+   *
+   * An `immutable` store refuses (`IMMUTABLE`); so does an object whose
+   * replacement is being verified (`NOT_READY`). A replace not yet reported
+   * is superseded by the next. The quota holds the larger of the old and new
+   * sizes until then, plus each superseded replacement's size until its
+   * upload link expires; a fifth superseding replace while four such links
+   * are live throws `QUOTA`. Past the store's multipart threshold, from an
+   * action, it starts a multipart upload and returns a URL per part
+   * (complete it with its parts); from a mutation that throws `CAPABILITY`.
    */
   async replace(
     ctx: RunMutationCtx,
@@ -780,11 +782,15 @@ export class Objects {
   }
 
   /**
-   * A signed GET for a `ready` object (a `replacing` one serves its old
-   * version), by id or `{ store, key, tenant? }`; `null` for an unregistered
-   * ref, a row that isn't ready, or a row in a store this instance doesn't
-   * declare. Decide first whether the caller may read it. Works in queries
-   * (links stay reactive), mutations and actions.
+   * A signed GET for a `ready` or `replacing` object, by id or
+   * `{ store, key, tenant? }`. A `replacing` object's app-chosen key is being
+   * overwritten in place: once the new bytes land, the link serves them,
+   * unverified. An object replaced at a component-chosen key stays `ready`
+   * and serves its verified old version until the new one is verified.
+   * `null` for an unregistered ref, a row that isn't ready or replacing, or a
+   * row in a store this instance doesn't declare. Decide first whether the
+   * caller may read it. Works in queries (links stay reactive), mutations
+   * and actions.
    *
    * In a query the link is signed for a five-minute bucket, so every call in
    * one bucket returns the identical URL and it is valid for at least `ttl`
