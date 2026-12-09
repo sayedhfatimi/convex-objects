@@ -1,4 +1,4 @@
-import type { Capabilities } from "../../shared/types.js";
+import { type Capabilities, ObjectsError } from "../../shared/types.js";
 import { xmlBlocks, xmlText } from "../../shared/xml.js";
 import type {
   AdapterContext,
@@ -8,42 +8,27 @@ import type {
   SignOptions,
   WriteHeaders,
 } from "../types.js";
-import { assertOk, capabilityError, okXml, providerError } from "./errors.js";
+import {
+  assertOk,
+  capabilityError,
+  okXml,
+  providerError,
+  requireEtag,
+} from "./errors.js";
+import {
+  bucketUrl,
+  checkStoredHeaders,
+  checkTtl,
+  copySource,
+  encodeRfc3986,
+  escapeXml,
+  writeHeaders,
+} from "./http.js";
 import { presign, send, targetOf } from "./sign.js";
 import { objectUrl, type S3Target } from "./target.js";
 
 /** S3 caps `DeleteObjects` at 1000 keys a request. */
 const DELETE_BATCH = 1000;
-
-/** The URL of the bucket itself, with a query (list, batch delete, CORS). */
-export function bucketUrl(t: S3Target, query: Record<string, string>): string {
-  // objectUrl always ends the path with "/<key>"; an empty key leaves the bucket root.
-  return objectUrl(t, "", query);
-}
-
-/** The write headers as S3 request headers, lower-case, only those given. */
-export function writeHeaders(o: WriteHeaders): Record<string, string> {
-  const h: Record<string, string> = {};
-  if (o.contentType !== undefined) h["content-type"] = o.contentType;
-  if (o.cacheControl !== undefined) h["cache-control"] = o.cacheControl;
-  if (o.contentDisposition !== undefined) {
-    h["content-disposition"] = o.contentDisposition;
-  }
-  return h;
-}
-
-/** A link lifetime S3 accepts (whole seconds, at least 1) within the store's `maxLinkTtl`. */
-export function checkTtl(caps: Capabilities, ttl: number): void {
-  if (!Number.isInteger(ttl) || ttl < 1) {
-    throw new Error(`link ttl must be a whole number of seconds, got ${ttl}`);
-  }
-  if (ttl > caps.maxLinkTtl) {
-    throw capabilityError(
-      "maxLinkTtl",
-      `a link lifetime of ${ttl} s (the most is ${caps.maxLinkTtl} s)`,
-    );
-  }
-}
 
 export async function presignPut(
   caps: Capabilities,
@@ -52,6 +37,7 @@ export async function presignPut(
   o: SignOptions & WriteHeaders,
 ): Promise<{ url: string; headers: Record<string, string> }> {
   checkTtl(caps, o.ttl);
+  checkStoredHeaders(caps, o);
   const t = targetOf(ctx);
   const headers = writeHeaders(o);
   // Where the store enforces signed headers, the uploader can't send another
@@ -66,13 +52,6 @@ export async function presignPut(
   return { url, headers };
 }
 
-// RFC 5987 attr-char: encodeURIComponent leaves ' ( ) * unescaped.
-const encodeRfc5987 = (s: string) =>
-  encodeURIComponent(s).replace(
-    /['()*]/g,
-    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-
 /**
  * `Content-Disposition` per RFC 6266: an ASCII `filename` fallback (anything
  * outside printable ASCII, `"` and `\` become `_`) and the exact name as
@@ -84,7 +63,7 @@ export function contentDisposition(
 ): string {
   if (filename === undefined) return disposition;
   const ascii = filename.replace(/[^\x20-\x7e]|["\\]/g, "_");
-  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${encodeRfc5987(filename)}`;
+  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${encodeRfc3986(filename)}`;
 }
 
 export async function presignGet(
@@ -169,7 +148,9 @@ export async function put(
     body,
   });
   await assertOk(ctx, res);
-  return { etag: res.headers.get("etag") ?? "" };
+  return {
+    etag: requireEtag(res.headers.get("etag"), "PutObject", res.status),
+  };
 }
 
 // `encoding-type=url`: keys come back percent-encoded, with a space as "+".
@@ -218,19 +199,6 @@ export async function deleteOne(
   await assertOk(ctx, res);
 }
 
-export const escapeXml = (s: string) =>
-  s.replace(
-    /[&<>"']/g,
-    (c) =>
-      ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&apos;",
-      })[c] as string,
-  );
-
 async function sha256Base64(text: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
@@ -242,9 +210,11 @@ async function sha256Base64(text: string): Promise<string> {
 }
 
 /**
- * `POST ?delete` in batches of 1000, with `x-amz-checksum-sha256` in place of
- * `Content-MD5` (no MD5 in WebCrypto; the spike found both MinIO and MaxIO
- * accept it). Stores without batch delete get one `DELETE` per key.
+ * `POST ?delete` in batches of 1000, with `x-amz-checksum-sha256` (and
+ * `x-amz-sdk-checksum-algorithm: SHA256`) in place of `Content-MD5` (no MD5 in
+ * WebCrypto; the spike found both MinIO and MaxIO accept it). Stores without
+ * batch delete get one `DELETE` per key; a provider refusal of one key lands
+ * in `failed`, anything else (a network failure) is thrown.
  */
 export async function deleteMany(
   caps: Capabilities,
@@ -257,8 +227,8 @@ export async function deleteMany(
       try {
         await deleteOne(ctx, key);
       } catch (e) {
-        const message = (e as { data?: { message?: string } }).data?.message;
-        failed.push({ key, code: message?.split(" ")[0] ?? "Error" });
+        if (!(e instanceof ObjectsError) || e.data.code !== "PROVIDER") throw e;
+        failed.push({ key, code: e.data.providerCode ?? "Error" });
       }
     }
     return { failed };
@@ -274,6 +244,7 @@ export async function deleteMany(
       headers: {
         "content-type": "application/xml",
         "x-amz-checksum-sha256": await sha256Base64(body),
+        "x-amz-sdk-checksum-algorithm": "SHA256",
       },
       body,
     });
@@ -286,11 +257,6 @@ export async function deleteMany(
     }
   }
   return { failed };
-}
-
-/** `x-amz-copy-source`: `/<bucket>/<key>`, each segment percent-encoded. */
-export function copySource(bucket: string, key: string): string {
-  return `/${encodeURIComponent(bucket)}/${key.split("/").map(encodeURIComponent).join("/")}`;
 }
 
 /**
@@ -306,6 +272,11 @@ export async function copy(
   o?: { contentType?: string; cacheControl?: string; fromTarget?: S3Target },
 ): Promise<{ etag: string }> {
   const t = targetOf(ctx);
+  if (o?.fromTarget && o.fromTarget.endpoint !== t.endpoint) {
+    throw new Error(
+      `copy: a server-side copy needs the source on the same endpoint (${o.fromTarget.endpoint} is not ${t.endpoint})`,
+    );
+  }
   if (o?.cacheControl !== undefined && o.contentType === undefined) {
     throw new Error(
       "copy: cacheControl needs contentType too (a metadata REPLACE resets the type)",
@@ -328,5 +299,5 @@ export async function copy(
   }
   const res = await send(ctx, objectUrl(t, toKey), { method: "PUT", headers });
   const body = await okXml(ctx, res);
-  return { etag: xmlText(body, "ETag") ?? "" };
+  return { etag: requireEtag(xmlText(body, "ETag"), "CopyObject", res.status) };
 }

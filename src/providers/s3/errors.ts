@@ -13,8 +13,9 @@ function secretsOf(ctx: AdapterContext): string[] {
 }
 
 /**
- * `PROVIDER` carrying the S3 `Code`, the HTTP status and the message, as
- * `"<Code> (HTTP <status>): <Message>"`, scrubbed of every credential.
+ * `PROVIDER` with the S3 `Code` as `data.providerCode`, the HTTP status as
+ * `data.status`, and the message `"<Code> (HTTP <status>): <Message>"`,
+ * scrubbed of every credential.
  */
 export function providerError(
   ctx: AdapterContext,
@@ -22,10 +23,29 @@ export function providerError(
   body: string,
   statusText = "",
 ): ObjectsError {
-  const code = xmlText(body, "Code") ?? (statusText || "Error");
+  const secrets = secretsOf(ctx);
+  const code = scrub(xmlText(body, "Code") ?? (statusText || "Error"), secrets);
   const message = xmlText(body, "Message") ?? "";
   const text = `${code} (HTTP ${status})${message ? `: ${message}` : ""}`;
-  return new ObjectsError("PROVIDER", scrub(text, secretsOf(ctx)));
+  return new ObjectsError("PROVIDER", scrub(text, secrets), undefined, {
+    providerCode: code,
+    status,
+  });
+}
+
+/** The ETag a successful write must carry; a reply without one is a `PROVIDER` failure, not `""`. */
+export function requireEtag(
+  etag: string | null | undefined,
+  operation: string,
+  status: number,
+): string {
+  if (etag) return etag;
+  throw new ObjectsError(
+    "PROVIDER",
+    `${operation} (HTTP ${status}) replied without an ETag`,
+    undefined,
+    { status },
+  );
 }
 
 /** Throws `PROVIDER` unless the reply is 2xx; the error body is small, so it is read. */

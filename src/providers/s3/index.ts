@@ -2,6 +2,7 @@ import type { Capabilities } from "../../shared/types.js";
 import type { ObjectAdapter } from "../types.js";
 import { getCors } from "./cors.js";
 import { capabilityError } from "./errors.js";
+import { checkStoredHeaders } from "./http.js";
 import {
   abortMultipart,
   completeMultipart,
@@ -28,8 +29,8 @@ export { objectUrl, resolveTarget } from "./target.js";
 /**
  * The S3 adapter for one store's capabilities (its preset's, with a `custom`
  * store's override): they decide what is signed (`signedContentType`), what is
- * refused with `CAPABILITY` (`responseOverrides`, `maxLinkTtl`, server-side
- * copy, multipart, CORS reads) and how deletes batch.
+ * refused with `CAPABILITY` (`responseOverrides`, `maxLinkTtl`, `storedHeaders`,
+ * server-side copy, multipart, CORS reads) and how deletes batch.
  */
 export function createS3Adapter(capabilities: Capabilities): ObjectAdapter {
   const need = (capability: keyof Capabilities, what: string) => {
@@ -45,16 +46,21 @@ export function createS3Adapter(capabilities: Capabilities): ObjectAdapter {
     },
     head,
     get,
-    put,
+    put: async (ctx, key, body, o) => {
+      checkStoredHeaders(capabilities, o);
+      return put(ctx, key, body, o);
+    },
     list,
     delete: deleteOne,
     deleteMany: (ctx, keys) => deleteMany(capabilities, ctx, keys),
     copy: async (ctx, fromKey, toKey, o) => {
       need("serverSideCopy", "server-side copy");
+      checkStoredHeaders(capabilities, o);
       return copy(ctx, fromKey, toKey, o);
     },
     createMultipart: async (ctx, key, o) => {
       need("multipart", "multipart upload");
+      checkStoredHeaders(capabilities, o);
       return createMultipart(ctx, key, o);
     },
     uploadPart,

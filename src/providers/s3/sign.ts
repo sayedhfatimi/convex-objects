@@ -1,5 +1,6 @@
 import { AwsClient } from "aws4fetch";
 import type { AdapterContext } from "../types.js";
+import { encodeRfc3986 } from "./http.js";
 import type { S3Target } from "./target.js";
 
 /**
@@ -64,12 +65,6 @@ export async function presign(
   });
   return withCanonicalQuery(signed.url);
 }
-
-const encodeRfc3986 = (s: string) =>
-  encodeURIComponent(s).replace(
-    /[!'()*]/g,
-    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
 
 /**
  * `URLSearchParams` writes a space as "+", which some S3 servers read as a

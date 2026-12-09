@@ -15,6 +15,12 @@ cd "$(dirname "$0")/.."
 ACCESS_KEY="co-test-admin"
 SECRET_KEY="co-test-secret-0123456789"
 BUCKET="co-test"
+# Pinned by digest (resolved 2026-12-09 from the pulled images with
+# `docker inspect --format '{{index .RepoDigests 0}}'`). MinIO: the Chainguard
+# build of 2026-12-07 (Docker Hub's minio/minio is gone). MaxIO: the build of
+# 2026-05-27, the one the signing spike measured.
+MINIO_IMAGE="cgr.dev/chainguard/minio@sha256:b76ffa2ab2e8ce1e2616995370c6c512c8acca40643f3c4240be6b1a67ae504c"
+MAXIO_IMAGE="ghcr.io/coollabsio/maxio@sha256:2e7fc2a32d66fb31c44ce366e8a289218d3c38fcbe25bd6fa575b4df7c0e0272"
 MINIO_PORT="${CO_MINIO_PORT:-19100}"
 MAXIO_PORT="${CO_MAXIO_PORT:-19200}"
 
@@ -44,8 +50,8 @@ wait_up() { # port
   exit 1
 }
 
-start co-minio cgr.dev/chainguard/minio "$MINIO_PORT" server /data
-start co-maxio ghcr.io/coollabsio/maxio "$MAXIO_PORT"
+start co-minio "$MINIO_IMAGE" "$MINIO_PORT" server /data
+start co-maxio "$MAXIO_IMAGE" "$MAXIO_PORT"
 wait_up "$MINIO_PORT"
 wait_up "$MAXIO_PORT"
 
