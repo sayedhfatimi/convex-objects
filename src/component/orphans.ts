@@ -1,4 +1,6 @@
 import { v } from "convex/values";
+import { adapterKindOf } from "../providers/presets.js";
+import type { StoreConfig } from "../shared/types.js";
 import { internal } from "./_generated/api.js";
 import { internalMutation, type MutationCtx } from "./_generated/server.js";
 import { convexStores } from "./config.js";
@@ -11,34 +13,84 @@ import { keyHeld } from "./queries.js";
  * storage can't be listed by key. So every file in the component's
  * `_storage` is checked once, in creation order, after it has aged past any
  * possible claim (the horizon), and deleted unless a row holds it.
+ *
+ * The sweep runs only while files wait to be checked: it stops once none
+ * is left past its cursor, and every path that writes Convex storage
+ * restarts it (`sweepConvexWrites`).
  */
 
 /** Files one sweep mutation checks. */
 const SWEEP_PAGE = 100;
-/** How long the sweep waits once every file old enough is checked. */
+/**
+ * How long a run waits when no Convex store is recorded, and how overdue a
+ * scheduled run may be before a restart takes the chain for lost.
+ */
 const SWEEP_INTERVAL_MS = 3_600_000;
 /** Added to the longest claim window, so a file is checked well past it. */
 const HORIZON_MARGIN_MS = 3_600_000;
 
 /**
- * Starts the sweep unless it is already scheduled: called wherever a Convex
- * upload link is issued. Once started it reschedules itself for good.
+ * Starts the sweep unless a run is scheduled: called on every write to
+ * Convex storage. A run more than an hour overdue counts as lost (its chain
+ * died), and is scheduled again. The cursor is kept across stops, so a
+ * restart never re-checks a file.
  */
 export async function startStorageSweep(ctx: MutationCtx): Promise<void> {
-  if ((await ctx.db.query("storageSweep").first()) !== null) return;
-  const at = Date.now();
-  await ctx.db.insert("storageSweep", { checkedThrough: 0, at });
-  await ctx.scheduler.runAt(at, internal.orphans.sweep, {});
+  const now = Date.now();
+  const guard = await ctx.db.query("storageSweep").first();
+  if (guard?.at !== undefined && guard.at >= now - SWEEP_INTERVAL_MS) return;
+  if (guard === null) {
+    await ctx.db.insert("storageSweep", { checkedThrough: 0, at: now });
+  } else {
+    await ctx.db.patch(guard._id, { at: now });
+  }
+  await ctx.scheduler.runAt(now, internal.orphans.sweep, {});
+}
+
+/** `startStorageSweep` if `store` is a Convex store: bytes may be written to it. */
+export async function sweepConvexWrites(
+  ctx: MutationCtx,
+  store: StoreConfig,
+): Promise<void> {
+  if (adapterKindOf(store) === "convex") await startStorageSweep(ctx);
+}
+
+/**
+ * The files one run checks, from up to `cap + 1` read in creation order;
+ * `full` when more were read than it checks. The cursor moves to the last
+ * file checked, and the next run reads after it, so a page must never end
+ * inside a group of files stored at one instant: the group's rest would be
+ * skipped. A page whose last instant runs on past the cap stops before
+ * that instant instead, and the next run starts with the whole group.
+ * Only a page that is a single instant from end to end is taken as it is,
+ * so the sweep moves on: it needs more than `cap` files with one
+ * `_creationTime`, which Convex doesn't assign (each file is stored in its
+ * own transaction).
+ */
+export function pageOf<T extends { _creationTime: number }>(
+  read: T[],
+  cap: number,
+): { files: T[]; full: boolean } {
+  const past = read[cap];
+  if (past === undefined) return { files: read, full: false };
+  const page = read.slice(0, cap);
+  const before = page.filter((f) => f._creationTime < past._creationTime);
+  return { files: before.length > 0 ? before : page, full: true };
 }
 
 /**
  * Checks the next files stored after the cursor and at least the horizon
  * ago (the longest `pendingTtl` plus the longest `uploadTtl` of any Convex
- * store in any recorded config, plus an hour), 100 per run in creation
- * order. A file is held if any Convex store's row, open replacement or
- * stray holds its storage id (`keyHeld`); one that nothing holds is deleted.
- * The cursor moves past every file checked, so none is checked twice. The
- * next run follows at once while a page was full, else in an hour.
+ * store in any recorded config, plus an hour), at most 100 per run in
+ * creation order. A file is held if any Convex store's row, open
+ * replacement or stray holds its storage id (`keyHeld`); one that nothing
+ * holds is deleted. The cursor moves past every file checked, so none is
+ * checked twice.
+ *
+ * The next run follows at once while a page was full; else when the oldest
+ * file left ages past the horizon. With no file left past the cursor, the
+ * sweep stops (`at` cleared) until the next write restarts it. With no
+ * Convex store recorded, nothing can be told held, so nothing is deleted.
  *
  * A pending upload's file can only be claimed while its row lives (at most
  * `pendingTtl` after the link was issued), and a copy into Convex storage
@@ -50,7 +102,26 @@ export const sweep = internalMutation({
   returns: v.null(),
   handler: async (ctx) => {
     const now = Date.now();
+    const guard = await ctx.db.query("storageSweep").first();
+    const after = guard?.checkedThrough ?? 0;
+    const settle = async (checkedThrough: number, at: number | undefined) => {
+      if (guard === null) {
+        await ctx.db.insert("storageSweep", {
+          checkedThrough,
+          ...(at === undefined ? {} : { at }),
+        });
+      } else {
+        await ctx.db.patch(guard._id, { checkedThrough, at });
+      }
+      if (at !== undefined) {
+        await ctx.scheduler.runAt(at, internal.orphans.sweep, {});
+      }
+    };
     const stores = await convexStores(ctx);
+    if (stores.size === 0) {
+      await settle(after, now + SWEEP_INTERVAL_MS);
+      return null;
+    }
     let pendingTtl = 0;
     let uploadTtl = 0;
     for (const configs of stores.values()) {
@@ -59,29 +130,14 @@ export const sweep = internalMutation({
         uploadTtl = Math.max(uploadTtl, store.uploadTtl);
       }
     }
-    const through = now - (pendingTtl + uploadTtl) * 1000 - HORIZON_MARGIN_MS;
-    const guard = await ctx.db.query("storageSweep").first();
-    const after = guard?.checkedThrough ?? 0;
-    const files = await ctx.db.system
+    const horizon = (pendingTtl + uploadTtl) * 1000 + HORIZON_MARGIN_MS;
+    const read = await ctx.db.system
       .query("_storage")
       .withIndex("by_creation_time", (q) =>
-        q.gt("_creationTime", after).lte("_creationTime", through),
+        q.gt("_creationTime", after).lte("_creationTime", now - horizon),
       )
-      .take(SWEEP_PAGE);
-    const full = files.length === SWEEP_PAGE;
-    const checkedThrough = files.at(-1)?._creationTime ?? after;
-    if (full) {
-      // Files stored at the very instant of the page's last one are checked
-      // now too: the cursor moves past them.
-      const seen = new Set(files.map((f) => f._id));
-      const ties = await ctx.db.system
-        .query("_storage")
-        .withIndex("by_creation_time", (q) =>
-          q.eq("_creationTime", checkedThrough),
-        )
-        .take(SWEEP_PAGE);
-      files.push(...ties.filter((f) => !seen.has(f._id)));
-    }
+      .take(SWEEP_PAGE + 1);
+    const { files, full } = pageOf(read, SWEEP_PAGE);
     for (const file of files) {
       let held = false;
       for (const name of stores.keys()) {
@@ -94,13 +150,22 @@ export const sweep = internalMutation({
       // from it (`cleaned.ts`).
       if (!held) await ctx.storage.delete(file._id);
     }
-    const at = full ? now : now + SWEEP_INTERVAL_MS;
-    if (guard === null) {
-      await ctx.db.insert("storageSweep", { checkedThrough, at });
-    } else {
-      await ctx.db.patch(guard._id, { checkedThrough, at });
+    const checkedThrough = files.at(-1)?._creationTime ?? after;
+    if (full) {
+      await settle(checkedThrough, now);
+      return null;
     }
-    await ctx.scheduler.runAt(at, internal.orphans.sweep, {});
+    // Every file old enough is checked: the next is younger than the horizon.
+    const next = await ctx.db.system
+      .query("_storage")
+      .withIndex("by_creation_time", (q) =>
+        q.gt("_creationTime", checkedThrough),
+      )
+      .first();
+    await settle(
+      checkedThrough,
+      next === null ? undefined : Math.ceil(next._creationTime + horizon),
+    );
     return null;
   },
 });

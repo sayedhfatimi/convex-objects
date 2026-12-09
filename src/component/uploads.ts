@@ -28,6 +28,7 @@ import {
   recordConfig,
   storeOf,
 } from "./config.js";
+import { sweepConvexWrites } from "./orphans.js";
 import { keyHeld, rowsAtKey } from "./queries.js";
 import {
   checkSinglePut,
@@ -118,6 +119,8 @@ export async function insertPending(
   }
   const fresh =
     input.key === undefined || (await checkAppKey(ctx, store, input.key));
+  // An upload, put, copy or create-from-URL into Convex storage.
+  await sweepConvexWrites(ctx, store.config);
 
   const now = Date.now();
   const pendingExpiresAt = now + store.config.pendingTtl * 1000;

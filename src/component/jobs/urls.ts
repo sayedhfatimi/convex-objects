@@ -12,6 +12,7 @@ import {
 } from "../_generated/server.js";
 import { configForRow, recordConfig, storeOf } from "../config.js";
 import { scrubError } from "../credentials.js";
+import { sweepConvexWrites } from "../orphans.js";
 import { failReplacement } from "../replace.js";
 import { addStray, scheduleStrays, syncStrayKeys } from "../strays.js";
 import { checkSize } from "../uploadChecks.js";
@@ -372,6 +373,8 @@ export const openRestore = internalMutation({
       await reserve(ctx, store, row.tenant, row.owner, delta, 0, "bytes");
     }
     const convex = store.adapter.uploadUrl !== undefined;
+    // A restore into Convex storage.
+    await sweepConvexWrites(ctx, store.config);
     const now = Date.now();
     const pendingExpiresAt = now + store.config.pendingTtl * 1000;
     const attempt = `${now.toString(36)}.${Math.random().toString(36).slice(2, 10)}`;
