@@ -16,12 +16,16 @@ export const TEST_CREDENTIALS = {
 export const script: {
   calls: CredentialsCall[];
   respond: (call: CredentialsCall) => unknown;
+  /** Every event the test app's `onUploaded` hook received, in order. */
+  uploaded: Record<string, unknown>[];
 } = {
   calls: [],
   respond: () => TEST_CREDENTIALS,
+  uploaded: [],
 };
 
 export function resetScript() {
   script.calls = [];
   script.respond = () => TEST_CREDENTIALS;
+  script.uploaded = [];
 }

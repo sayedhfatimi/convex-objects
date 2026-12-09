@@ -5,6 +5,8 @@ import type { ObjectAdapter, PutBody } from "./types.js";
 
 export type FakeObject = {
   body: Uint8Array;
+  /** The size `head` reports in place of `body.length`: stands in for an object too big to hold. */
+  size?: number;
   etag: string;
   contentType?: string;
   cacheControl?: string;
@@ -12,7 +14,11 @@ export type FakeObject = {
   lastModified: number;
 };
 
-type Upload = { key: string; parts: Map<number, Uint8Array> };
+export type FakeUpload = {
+  key: string;
+  parts: Map<number, Uint8Array>;
+  headers: Partial<FakeObject>;
+};
 
 async function bytesOf(body: PutBody): Promise<Uint8Array> {
   if (typeof body === "string") return new TextEncoder().encode(body);
@@ -48,6 +54,8 @@ export function createFakeAdapter(opts?: {
   capabilities?: Partial<Capabilities>;
 }): ObjectAdapter & {
   objects: Map<string, FakeObject>;
+  /** Open multipart uploads by upload id. */
+  uploads: Map<string, FakeUpload>;
   fail(method: string, times: number, error: ObjectsError): void;
 } {
   const capabilities: Capabilities = {
@@ -55,7 +63,7 @@ export function createFakeAdapter(opts?: {
     ...opts?.capabilities,
   };
   const objects = new Map<string, FakeObject>();
-  const uploads = new Map<string, Upload>();
+  const uploads = new Map<string, FakeUpload>();
   const failures = new Map<string, { times: number; error: ObjectsError }>();
   let uploadSeq = 0;
   let clock = 0;
@@ -86,7 +94,7 @@ export function createFakeAdapter(opts?: {
     if (!o) throw new ObjectsError("PROVIDER", `NoSuchKey: ${key}`);
     return o;
   };
-  const upload = (id: string): Upload => {
+  const upload = (id: string): FakeUpload => {
     const u = uploads.get(id);
     if (!u) throw new ObjectsError("PROVIDER", `NoSuchUpload: ${id}`);
     return u;
@@ -113,6 +121,7 @@ export function createFakeAdapter(opts?: {
   return {
     capabilities,
     objects,
+    uploads,
     fail(method, times, error) {
       failures.set(method, { times, error });
     },
@@ -160,7 +169,7 @@ export function createFakeAdapter(opts?: {
       const o = objects.get(key);
       if (!o) return null;
       return {
-        size: o.body.length,
+        size: o.size ?? o.body.length,
         etag: o.etag,
         ...(o.contentType === undefined ? {} : { contentType: o.contentType }),
         lastModified: o.lastModified,
@@ -237,7 +246,12 @@ export function createFakeAdapter(opts?: {
       guard("createMultipart");
       checkStoredHeaders(capabilities, o);
       const id = `upload-${++uploadSeq}`;
-      uploads.set(id, { key, parts: new Map() });
+      const headers: Partial<FakeObject> = {};
+      if (o.contentType !== undefined) headers.contentType = o.contentType;
+      if (o.cacheControl !== undefined) headers.cacheControl = o.cacheControl;
+      if (o.contentDisposition !== undefined)
+        headers.contentDisposition = o.contentDisposition;
+      uploads.set(id, { key, parts: new Map(), headers });
       return id;
     },
     async uploadPart(_ctx, _key, uploadId, partNumber, body) {
@@ -271,7 +285,7 @@ export function createFakeAdapter(opts?: {
         at += c.length;
       }
       uploads.delete(uploadId);
-      return { etag: store(key, whole).etag };
+      return { etag: store(key, whole, u.headers).etag };
     },
     async abortMultipart(_ctx, _key, uploadId) {
       guard("abortMultipart");

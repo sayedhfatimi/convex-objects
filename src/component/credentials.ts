@@ -1,12 +1,18 @@
 import type { FunctionHandle } from "convex/server";
+import { ConvexError } from "convex/values";
 import { adapterKindOf } from "../providers/presets.js";
+import { scrub } from "../shared/scrub.js";
 import {
   type CredentialPurpose,
   ObjectsError,
+  type ObjectsErrorData,
   type RuntimeConfig,
   type S3Credentials,
 } from "../shared/types.js";
-import type { QueryCtx } from "./_generated/server.js";
+import type { ActionCtx, QueryCtx } from "./_generated/server.js";
+
+// Convex types `runQuery` differently in an action; the call is the same.
+type RunQueryCtx = Pick<QueryCtx, "runQuery"> | Pick<ActionCtx, "runQuery">;
 
 /** The only error text a failing credentials callback ever leaves behind. */
 export const CREDENTIALS_FAILED = "credentials callback failed";
@@ -35,7 +41,7 @@ function isS3Credentials(x: unknown): x is S3Credentials {
  * store needs no credentials and gets `null` without a call.
  */
 export async function forStore(
-  ctx: Pick<QueryCtx, "runQuery">,
+  ctx: RunQueryCtx,
   config: Pick<RuntimeConfig, "credentialsHandle" | "stores">,
   store: string,
   tenant: string | undefined,
@@ -47,7 +53,7 @@ export async function forStore(
   if (adapterKindOf(declared) === "convex") return null;
   let result: unknown;
   try {
-    result = await ctx.runQuery(
+    result = await (ctx as Pick<QueryCtx, "runQuery">).runQuery(
       config.credentialsHandle as FunctionHandle<"query">,
       { store, tenant: tenant ?? null, purpose },
     );
@@ -76,4 +82,42 @@ export async function requireForStore(
     );
   }
   return creds;
+}
+
+/** Every credential string a provider or a callback might echo back. */
+export function secretsOf(creds: S3Credentials | null): string[] {
+  if (creds === null) return [];
+  return [creds.accessKeyId, creds.secretAccessKey, creds.sessionToken].filter(
+    (s): s is string => typeof s === "string" && s !== "",
+  );
+}
+
+/**
+ * Any error as an `ObjectsError` whose text is scrubbed of `secrets`, fit to
+ * store or rethrow. An `ObjectsError` (or its data across a function call)
+ * keeps its code and provider details; anything else becomes `PROVIDER`.
+ */
+export function scrubError(e: unknown, secrets: string[]): ObjectsError {
+  const data =
+    e instanceof ConvexError &&
+    typeof e.data === "object" &&
+    e.data !== null &&
+    "code" in e.data
+      ? (e.data as ObjectsErrorData)
+      : null;
+  if (data === null) {
+    const text = e instanceof Error ? e.message : String(e);
+    return new ObjectsError("PROVIDER", scrub(text, secrets));
+  }
+  return new ObjectsError(
+    data.code,
+    scrub(data.message, secrets),
+    data.capability,
+    {
+      ...(data.providerCode === undefined
+        ? {}
+        : { providerCode: scrub(data.providerCode, secrets) }),
+      ...(data.status === undefined ? {} : { status: data.status }),
+    },
+  );
 }

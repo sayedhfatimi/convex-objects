@@ -52,6 +52,7 @@ export {
   vCredentialPurpose,
   vObjectInfo,
   vObjectRef,
+  vUploadedEvent,
   vUploadTarget,
 } from "../shared/validators.js";
 
@@ -151,6 +152,20 @@ export type UploadLinksInput = {
   /** `size` may be left out only on a store without a quota. */
   items: { key: string; contentType: string; size?: number }[];
 };
+
+/**
+ * What `completeUpload` takes: one upload, with its part etags (multipart)
+ * or storage id (Convex storage), or many uploads by id (a worker's batch).
+ */
+export type CompleteUploadInput =
+  | {
+      id: ObjectId;
+      /** A multipart upload's parts, as the provider answered each part's PUT. */
+      parts?: { partNumber: number; etag: string }[];
+      /** A Convex upload's storage id, from the upload URL's reply. */
+      storageId?: string;
+    }
+  | { ids: ObjectId[] };
 
 export type ListArgs = {
   owner: string;
@@ -362,18 +377,73 @@ export class Objects {
    * with the headers to send (S3), or an upload URL (Convex storage). Checks
    * the store's limits, accepted types, quota and capabilities first, and an
    * app-chosen key must be under the store's prefix and not already
-   * registered (`KEY_TAKEN`). From a mutation, uploads past the store's
-   * multipart threshold throw `CAPABILITY`: they start from an action.
+   * registered (`KEY_TAKEN`). Past the store's multipart threshold, from an
+   * action, it starts a multipart upload and returns a URL per part; from a
+   * mutation such an upload throws `CAPABILITY`.
    */
   async createUpload(
     ctx: RunMutationCtx,
     input: CreateUploadInput,
   ): Promise<{ id: ObjectId; target: UploadTarget }> {
-    const { id, target } = await asMutation(ctx).runMutation(
-      this.component.uploads.create,
-      { config: await this.config(), ...input },
-    );
+    const args = { config: await this.config(), ...input };
+    const { id, target } =
+      isAction(ctx) && this.isMultipart(input)
+        ? await ctx.runAction(this.component.uploads.startMultipart, args)
+        : await asMutation(ctx).runMutation(
+            this.component.uploads.create,
+            args,
+          );
     return { id: id as ObjectId, target };
+  }
+
+  /** Whether an upload goes multipart: an S3 store past its threshold, or past its single-PUT limit. */
+  private isMultipart(input: CreateUploadInput): boolean {
+    const store = this.stores[input.store];
+    if (!store || store.provider === "convex") return false;
+    const caps = capabilitiesOf(store);
+    return (
+      caps.multipart !== false &&
+      (input.size >= store.multipartThreshold || input.size > caps.maxSinglePut)
+    );
+  }
+
+  /**
+   * Reports uploads as sent: the component verifies each on the provider (it
+   * exists, fits `maxSize`, has the declared type), then marks it `ready`
+   * and runs `onUploaded`, or deletes the bytes and marks it `failed` with
+   * the reason. Every id must be `pending` (`NOT_FOUND` otherwise). One
+   * mutation takes at most 500 ids; from an action a longer list is split.
+   */
+  async completeUpload(
+    ctx: RunMutationCtx,
+    input: CompleteUploadInput,
+  ): Promise<void> {
+    const config = await this.config();
+    if (!("ids" in input)) {
+      const { id, ...rest } = input;
+      await asMutation(ctx).runMutation(this.component.uploads.complete, {
+        config,
+        ids: [id],
+        ...rest,
+      });
+      return;
+    }
+    const { ids, ...rest } = input;
+    const chunks: ObjectId[][] = [];
+    if (isAction(ctx) && ids.length > MAX_BATCH) {
+      for (let i = 0; i < ids.length; i += MAX_BATCH) {
+        chunks.push(ids.slice(i, i + MAX_BATCH));
+      }
+    } else {
+      chunks.push(ids);
+    }
+    for (const chunk of chunks) {
+      await asMutation(ctx).runMutation(this.component.uploads.complete, {
+        config,
+        ...rest,
+        ids: chunk,
+      });
+    }
   }
 
   /**

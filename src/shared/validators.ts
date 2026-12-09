@@ -158,3 +158,21 @@ export const vObjectInfo = v.object({
   deletedAt: v.optional(v.number()),
   failure: v.optional(v.string()),
 });
+
+/** The parts of a multipart upload, as the uploader reports them on completion. */
+export const vCompletedParts = v.array(
+  v.object({ partNumber: v.number(), etag: v.string() }),
+);
+
+/** The app's `onUploaded` hook takes these args: `internalMutation({ args: vUploadedEvent, … })`. */
+export const vUploadedEvent = v.object({
+  id: vObjectId,
+  store: v.string(),
+  key: v.string(),
+  owner: v.string(),
+  tenant: v.optional(v.string()),
+  size: v.number(),
+  contentType: v.string(),
+  replaced: v.boolean(),
+  completedBy: v.union(v.literal("app"), v.literal("sweep")),
+});
