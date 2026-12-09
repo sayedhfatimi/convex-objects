@@ -29,10 +29,19 @@ describe("cleaned keys", () => {
     const { id, key } = await ready({ key: "u/a.bin" });
     await t.run((ctx) => objects.delete(ctx, id));
     await settle();
-    expect(await rows("cleanedKeys")).toMatchObject([{ store: "files", key }]);
-    // A second clean of the key (its late-link stray) updates the one entry.
+    const [first] = await rows("cleanedKeys");
+    expect(first).toMatchObject({ store: "files", key });
+    // A second clean of the key (its late-link stray, once the link
+    // expires) updates the one entry: its `cleanedAt` moves on.
     await advance(16 * 60_000);
-    expect(await rows("cleanedKeys")).toHaveLength(1);
+    const again = await rows("cleanedKeys");
+    expect(again).toHaveLength(1);
+    expect(again[0]?._id).toBe(first?._id);
+    // The link expires 15 min after it was issued, at NOW.
+    expect(again[0]?.cleanedAt as number).toBeGreaterThan(
+      first?.cleanedAt as number,
+    );
+    expect(again[0]?.cleanedAt).toBeGreaterThanOrEqual(NOW + 15 * 60_000);
     expect(await rows("cleanedKeysSweep")).toHaveLength(1);
     await advance(2 * HOUR);
     expect(await rows("cleanedKeys")).toEqual([]);
@@ -73,5 +82,25 @@ describe("cleaned keys", () => {
     await advance(HOUR + 1000);
     expect(await rows("cleanedKeys")).toEqual([]);
     expect(await rows("cleanedKeysSweep")).toEqual([]);
+  });
+  test("a verify run that finds the bytes already gone still logs the key", async () => {
+    // A retried run: the run before deleted the bytes, then crashed before
+    // its settling mutation.
+    const { t, rows, advance, create } = setup({ files: minio });
+    const { id, key } = await create({ key: "u/s.bin" });
+    await advance(16 * 60_000);
+    await (
+      t as unknown as {
+        fun(
+          p: { componentPath: string; udfPath: string },
+          a: unknown,
+        ): Promise<unknown>;
+      }
+    ).fun(
+      { componentPath: "objects", udfPath: "verify:run" },
+      { id, sweep: true },
+    );
+    expect(await rows("objects")).toEqual([]);
+    expect(await rows("cleanedKeys")).toMatchObject([{ store: "files", key }]);
   });
 });

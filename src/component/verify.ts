@@ -264,8 +264,10 @@ export const run = internalAction({
       return null;
     }
     const adapter = adapterFor(storeConfig);
-    // A key this run deletes, for the mutation that settles the row to log
-    // (`cleaned.ts`); Convex stores can't be listed, so theirs aren't.
+    // The key, for the mutation that settles the row to log (`cleaned.ts`),
+    // whether or not this run found bytes to delete: a retry after a crash
+    // between the delete and that mutation finds none. Logging a key whose
+    // bytes stayed does no harm. Convex stores can't be listed: not theirs.
     const cleaned = (key: string) =>
       adapterKindOf(storeConfig) === "convex"
         ? {}
@@ -292,11 +294,12 @@ export const run = internalAction({
         if (!joinEvidence(meta, job.startedAt, previous?.etag)) {
           // Not joined: bytes at an upload's own key (never an in-place
           // replacement's previous version) are strays.
-          const deleted = meta !== null && previous === undefined;
-          if (deleted) await adapter.delete(actx, key);
+          if (meta !== null && previous === undefined) {
+            await adapter.delete(actx, key);
+          }
           await ctx.runMutation(internal.verify.discard, {
             id,
-            ...(deleted ? cleaned(key) : {}),
+            ...cleaned(key),
           });
           return null;
         }
@@ -354,7 +357,7 @@ export const run = internalAction({
         if (reason === null) return null;
       }
       if (meta !== null) await adapter.delete(actx, key);
-      const log = meta === null ? {} : cleaned(key);
+      const log = cleaned(key);
       if (sweep) {
         await ctx.runMutation(internal.verify.discard, { id, ...log });
       } else {
@@ -671,7 +674,7 @@ async function fail(
   }
 }
 
-/** A key whose bytes a verify run deleted, for its settling mutation to log. */
+/** A key a verify run settled, for its settling mutation to log. */
 const vCleaned = v.optional(v.object({ store: v.string(), key: v.string() }));
 
 /**
@@ -695,7 +698,7 @@ export const reject = internalMutation({
     uploadId: v.optional(v.string()),
     /** When that multipart was started, at the latest. */
     startedAt: v.optional(v.number()),
-    /** The key whose bytes the run deleted, logged in this mutation (`cleaned.ts`). */
+    /** The key the run settled (its bytes deleted, or found gone), logged in this mutation (`cleaned.ts`). */
     cleaned: vCleaned,
   },
   returns: v.null(),
