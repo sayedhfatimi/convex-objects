@@ -46,8 +46,9 @@ export type DownloadOptions = {
   /**
    * The caller's coarse clock (ms), which picks the bucket; default the
    * query's clock. Clamped to within one bucket (5 min) of the query's own
-   * clock, so a client can't shift a link's validity into the future or the
-   * past, and a skewed client clock is corrected.
+   * clock, so a client shifts a link's validity by at most five minutes
+   * either way (a skewed client clock is corrected to that bound): a link
+   * stays valid at most `ttl` + 10 min from the server's clock.
    */
   at?: number;
 };

@@ -480,8 +480,9 @@ export type DownloadOptions = {
    * subscribed query is not re-run as time passes, so without `at` a link
    * is valid for `ttl` from when the query last ran, not from when the page
    * reads it. `at` is clamped to within five minutes of the server's clock,
-   * so it can't move a link's validity window, and a skewed client clock is
-   * corrected.
+   * so it can shift a link's validity window by at most five minutes either
+   * way (a skewed client clock is corrected to that bound): a link stays
+   * valid at most `ttl` + 10 minutes from the server's clock.
    */
   at?: number;
 };
