@@ -165,6 +165,14 @@ export default defineSchema({
   /** At most one row: the `cleanedKeys` sweep is scheduled, for `at`. */
   cleanedKeysSweep: defineTable({ at: v.number() }),
 
+  /**
+   * At most one row: the orphan sweep over this component's Convex file
+   * storage (`orphans.ts`). Every file stored at or before `checkedThrough`
+   * (its `_creationTime`) was checked once; the next run is scheduled for
+   * `at`. Present once the first Convex upload link was issued.
+   */
+  storageSweep: defineTable({ checkedThrough: v.number(), at: v.number() }),
+
   /** Quota totals, pending uploads included; only stores with a quota have rows. */
   usage: defineTable({
     store: v.string(),
