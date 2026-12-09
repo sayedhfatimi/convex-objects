@@ -1,3 +1,75 @@
-import { defineSchema } from "convex/server";
+import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+import {
+  vObjectOrigin,
+  vObjectStatus,
+  vRuntimeConfig,
+} from "../shared/validators.js";
 
-export default defineSchema({});
+export default defineSchema({
+  /**
+   * The register: one row per object, from the moment its upload is created.
+   * `key` is absent only on a Convex-storage row whose file is not stored yet
+   * (Convex chooses the storage id). Credentials and Convex serving URLs are
+   * never stored here.
+   */
+  objects: defineTable({
+    store: v.string(),
+    key: v.optional(v.string()),
+    tenant: v.optional(v.string()),
+    owner: v.string(),
+    status: vObjectStatus,
+    /** The real size, known once the object is verified. */
+    size: v.optional(v.number()),
+    /** The size the uploader declared, checked against `size` on verification. */
+    declaredSize: v.optional(v.number()),
+    contentType: v.optional(v.string()),
+    etag: v.optional(v.string()),
+    cacheControl: v.optional(v.string()),
+    contentDisposition: v.optional(v.string()),
+    metadata: v.optional(v.record(v.string(), v.any())),
+    origin: vObjectOrigin,
+    createdAt: v.number(),
+    readyAt: v.optional(v.number()),
+    pendingExpiresAt: v.optional(v.number()),
+    /** The open multipart upload's id, while one is open. */
+    uploadId: v.optional(v.string()),
+    expiresAt: v.optional(v.number()),
+    deletedAt: v.optional(v.number()),
+    failure: v.optional(v.string()),
+    completedBy: v.optional(v.union(v.literal("app"), v.literal("sweep"))),
+    /** A replace in progress: the new version's details until it is verified. */
+    replacing: v.optional(
+      v.object({
+        key: v.string(),
+        declaredSize: v.optional(v.number()),
+        contentType: v.optional(v.string()),
+        uploadId: v.optional(v.string()),
+      }),
+    ),
+  })
+    // Point lookups and prefix ranges; the few rows per key (a live one plus
+    // tombstones and failures) are filtered by status after the read.
+    .index("by_store_key", ["store", "key"])
+    .index("by_owner", ["tenant", "owner", "store"])
+    .index("by_store_status", ["store", "status"]),
+
+  /** Quota totals, pending uploads included; only stores with a quota have rows. */
+  usage: defineTable({
+    store: v.string(),
+    scope: v.union(v.literal("owner"), v.literal("tenant")),
+    tenant: v.optional(v.string()),
+    owner: v.optional(v.string()),
+    bytes: v.number(),
+    count: v.number(),
+  }).index("by_scope", ["store", "scope", "tenant", "owner"]),
+
+  /** Every distinct config the app has passed; the newest is the current one. */
+  config: defineTable({
+    hash: v.string(),
+    config: vRuntimeConfig,
+    updatedAt: v.number(),
+  })
+    .index("by_hash", ["hash"])
+    .index("by_updatedAt", ["updatedAt"]),
+});

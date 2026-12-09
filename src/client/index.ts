@@ -1,2 +1,493 @@
-/** The app-facing client; its surface arrives with the later tasks. */
-export class Objects {}
+import {
+  createFunctionHandle,
+  type FunctionReference,
+  type GenericActionCtx,
+  type GenericDataModel,
+  type GenericMutationCtx,
+  type GenericQueryCtx,
+  type PaginationOptions,
+  type PaginationResult,
+} from "convex/server";
+import { v } from "convex/values";
+import type { ComponentApi } from "../component/_generated/component.js";
+import { capabilitiesOf } from "../providers/presets.js";
+import { resolveTarget } from "../providers/s3/target.js";
+import { assertSafeKey } from "../shared/keys.js";
+import {
+  type CredentialPurpose,
+  type DeletedEvent,
+  type Limits,
+  MAX_BATCH,
+  type ObjectId,
+  type ObjectInfo,
+  type ObjectRef,
+  type RuntimeConfig,
+  type S3Credentials,
+  type StoreConfig,
+  type UploadedEvent,
+  type UploadTarget,
+} from "../shared/types.js";
+import { parseDuration, parseSize } from "../shared/units.js";
+import { vCredentialPurpose } from "../shared/validators.js";
+
+export type {
+  Capabilities,
+  CredentialPurpose,
+  DeletedEvent,
+  ErrorCode,
+  ObjectId,
+  ObjectInfo,
+  ObjectOrigin,
+  ObjectRef,
+  ObjectStatus,
+  ObjectsErrorData,
+  ProviderName,
+  S3Credentials,
+  StoreConfig,
+  UploadedEvent,
+  UploadTarget,
+} from "../shared/types.js";
+export { ObjectsError } from "../shared/types.js";
+export {
+  vCredentialPurpose,
+  vObjectInfo,
+  vObjectRef,
+  vUploadTarget,
+} from "../shared/validators.js";
+
+/** A size: bytes, or a string such as `"2 GB"` (10⁹) or `"16 MiB"` (2²⁰). */
+export type Size = number | string;
+/** A duration: seconds, or a string such as `"15m"`, `"1h"`, `"30d"`. */
+export type Duration = number | string;
+
+type LimitsInput = { bytes?: Size; count?: number };
+
+/**
+ * A store as the app declares it: `StoreConfig` with human units and these
+ * defaults: `keyPrefix ""`, `linkTtl "1h"`, `pendingTtl "24h"`,
+ * `tombstoneRetention "30d"`, `multipartThreshold "100 MiB"`,
+ * `partSize "16 MiB"`, `streamCopyMax "1 GiB"`, `immutable false`.
+ */
+export type StoreInput = Omit<
+  StoreConfig,
+  | "keyPrefix"
+  | "maxSize"
+  | "linkTtl"
+  | "pendingTtl"
+  | "expireAfter"
+  | "immutable"
+  | "quota"
+  | "tombstoneRetention"
+  | "multipartThreshold"
+  | "partSize"
+  | "streamCopyMax"
+> & {
+  keyPrefix?: string;
+  maxSize?: Size;
+  linkTtl?: Duration;
+  pendingTtl?: Duration;
+  expireAfter?: Duration;
+  immutable?: boolean;
+  quota?: { perOwner?: LimitsInput; perTenant?: LimitsInput };
+  tombstoneRetention?: Duration;
+  multipartThreshold?: Size;
+  partSize?: Size;
+  streamCopyMax?: Size;
+};
+
+/** The arguments the component passes the app's `credentials` query. */
+export type CredentialsArgs = {
+  store: string;
+  tenant: string | null;
+  purpose: CredentialPurpose;
+};
+
+/** Validators for the app's `credentials` query: `internalQuery({ args: credentialsArgs, … })`. */
+export const credentialsArgs = {
+  store: v.string(),
+  tenant: v.union(v.string(), v.null()),
+  purpose: vCredentialPurpose,
+};
+
+export type ObjectsOptions = {
+  /**
+   * The app's internal **query** returning the credentials for
+   * `{ store, tenant, purpose }` (or `null`). It is called per signing, from
+   * the component's queries, mutations and actions, so it must not need the
+   * network; `envCredentials` builds the common case.
+   */
+  credentials: FunctionReference<
+    "query",
+    "internal",
+    CredentialsArgs,
+    S3Credentials | null
+  >;
+  stores: Record<string, StoreInput>;
+  onUploaded?: FunctionReference<"mutation", "internal", UploadedEvent, null>;
+  onDeleted?: FunctionReference<"mutation", "internal", DeletedEvent, null>;
+};
+
+export type CreateUploadInput = {
+  store: string;
+  /** From the app's own authorisation, never from client arguments. */
+  owner: string;
+  tenant?: string;
+  contentType: string;
+  /** The declared size in bytes; verified against the stored object. */
+  size: number;
+  /** An app-chosen key under the store's `keyPrefix`; default `keyPrefix + id`. */
+  key?: string;
+  metadata?: Record<string, unknown>;
+  /** When the object is deleted (ms since the epoch). */
+  expiresAt?: number;
+  /** The object's own `Content-Disposition`; needs `storedHeaders`. */
+  contentDisposition?: string;
+};
+
+export type UploadLinksInput = {
+  store: string;
+  owner: string;
+  tenant?: string;
+  /** `size` may be left out only on a store without a quota. */
+  items: { key: string; contentType: string; size?: number }[];
+};
+
+export type ListArgs = {
+  owner: string;
+  tenant?: string;
+  store?: string;
+  paginationOpts: PaginationOptions;
+};
+
+type QueryCtx = Pick<GenericQueryCtx<GenericDataModel>, "runQuery">;
+type MutationCtx = Pick<
+  GenericMutationCtx<GenericDataModel>,
+  "runQuery" | "runMutation"
+>;
+type ActionCtx = Pick<
+  GenericActionCtx<GenericDataModel>,
+  "runQuery" | "runMutation" | "runAction"
+>;
+// Convex types `runQuery` and `runMutation` differently in an action context,
+// so each method accepts either kind; the calls themselves are identical.
+type RunQueryCtx = QueryCtx | MutationCtx | ActionCtx;
+type RunMutationCtx = MutationCtx | ActionCtx;
+
+const asQuery = (ctx: RunQueryCtx) => ctx as QueryCtx;
+const asMutation = (ctx: RunMutationCtx) => ctx as MutationCtx;
+const isAction = (ctx: RunMutationCtx): ctx is ActionCtx => "runAction" in ctx;
+
+const DEFAULTS = {
+  keyPrefix: "",
+  linkTtl: "1h",
+  pendingTtl: "24h",
+  tombstoneRetention: "30d",
+  multipartThreshold: "100 MiB",
+  partSize: "16 MiB",
+  streamCopyMax: "1 GiB",
+  immutable: false,
+} as const;
+
+function parseLimits(l: LimitsInput): Limits {
+  return {
+    ...(l.bytes === undefined ? {} : { bytes: parseSize(l.bytes) }),
+    ...(l.count === undefined ? {} : { count: l.count }),
+  };
+}
+
+/** Drops `undefined` fields: stored documents and hashes leave them out. */
+function defined<T extends object>(o: T): T {
+  return Object.fromEntries(
+    Object.entries(o).filter(([, x]) => x !== undefined),
+  ) as T;
+}
+
+/** A store's declaration in bytes and seconds, checked against its preset; throws a config error. */
+function parseStore(name: string, input: StoreInput): StoreConfig {
+  const fail = (what: string): never => {
+    throw new Error(`store ${name}: ${what}`);
+  };
+  const wrap = <T>(f: () => T): T => {
+    try {
+      return f();
+    } catch (e) {
+      return fail((e as Error).message);
+    }
+  };
+  const { quota, ...rest } = input;
+  const store: StoreConfig = defined({
+    ...rest,
+    keyPrefix: input.keyPrefix ?? DEFAULTS.keyPrefix,
+    immutable: input.immutable ?? DEFAULTS.immutable,
+    maxSize:
+      input.maxSize === undefined
+        ? undefined
+        : wrap(() => parseSize(input.maxSize as Size)),
+    linkTtl: wrap(() => parseDuration(input.linkTtl ?? DEFAULTS.linkTtl)),
+    pendingTtl: wrap(() =>
+      parseDuration(input.pendingTtl ?? DEFAULTS.pendingTtl),
+    ),
+    expireAfter:
+      input.expireAfter === undefined
+        ? undefined
+        : wrap(() => parseDuration(input.expireAfter as Duration)),
+    tombstoneRetention: wrap(() =>
+      parseDuration(input.tombstoneRetention ?? DEFAULTS.tombstoneRetention),
+    ),
+    multipartThreshold: wrap(() =>
+      parseSize(input.multipartThreshold ?? DEFAULTS.multipartThreshold),
+    ),
+    partSize: wrap(() => parseSize(input.partSize ?? DEFAULTS.partSize)),
+    streamCopyMax: wrap(() =>
+      parseSize(input.streamCopyMax ?? DEFAULTS.streamCopyMax),
+    ),
+    quota:
+      quota === undefined
+        ? undefined
+        : defined({
+            perOwner:
+              quota.perOwner &&
+              wrap(() => parseLimits(quota.perOwner as LimitsInput)),
+            perTenant:
+              quota.perTenant &&
+              wrap(() => parseLimits(quota.perTenant as LimitsInput)),
+          }),
+  });
+
+  const caps = wrap(() => capabilitiesOf(store));
+  const convex = store.provider === "convex";
+  if (convex && store.keyPrefix !== "") {
+    fail(
+      "keyPrefix must be empty for provider convex (Convex chooses its own keys)",
+    );
+  }
+  if (store.keyPrefix !== "") {
+    if (!store.keyPrefix.endsWith("/")) {
+      fail(`keyPrefix must be empty or end with "/", got "${store.keyPrefix}"`);
+    }
+    try {
+      assertSafeKey(`${store.keyPrefix}x`);
+    } catch (e) {
+      fail(
+        `keyPrefix "${store.keyPrefix}" is not a safe key prefix (${(e as Error).message})`,
+      );
+    }
+  }
+  if (store.cacheControl !== undefined && !caps.storedHeaders) {
+    fail(
+      `cacheControl needs a provider that keeps stored headers (storedHeaders); ${store.provider} drops them`,
+    );
+  }
+  if (!convex) {
+    // The preset's rules (region, endpoint, accountId) must be met by the
+    // declaration; only the bucket may come from the credentials (a bucket
+    // per tenant).
+    resolveTarget(
+      store,
+      {
+        accessKeyId: "-",
+        secretAccessKey: "-",
+        ...(store.bucket === undefined ? { bucket: "-" } : {}),
+      },
+      name,
+    );
+  }
+  return store;
+}
+
+/** JSON with object keys sorted at every level, so equal configs hash equally. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_k, x) =>
+    x && typeof x === "object" && !Array.isArray(x)
+      ? Object.fromEntries(
+          Object.entries(x as Record<string, unknown>)
+            .filter(([, y]) => y !== undefined)
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        )
+      : x,
+  );
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/**
+ * The app's object storage: every object is registered, and links are signed
+ * only for registered objects. Build one from the component and the app's
+ * store declarations; every store is checked here, so a bad declaration fails
+ * at startup, not at the first upload.
+ *
+ * The component can't authorise callers: the app must. Derive `owner` and
+ * `tenant` from `ctx.auth` in the calling function, never from its arguments.
+ */
+export class Objects {
+  private readonly stores: Record<string, StoreConfig>;
+
+  constructor(
+    public component: ComponentApi,
+    public options: ObjectsOptions,
+  ) {
+    this.stores = Object.fromEntries(
+      Object.entries(options.stores).map(([name, s]) => [
+        name,
+        parseStore(name, s),
+      ]),
+    );
+  }
+
+  /** The per-call config the component records; it never carries credentials. */
+  private async config(): Promise<RuntimeConfig> {
+    // Handles are created on each call: they need a live function context.
+    const h = (ref: FunctionReference<"query" | "mutation", "internal">) =>
+      createFunctionHandle(ref as never) as Promise<string>;
+    const o = this.options;
+    const config: Omit<RuntimeConfig, "hash"> = {
+      stores: this.stores,
+      credentialsHandle: await h(o.credentials),
+      ...(o.onUploaded ? { onUploadedHandle: await h(o.onUploaded) } : {}),
+      ...(o.onDeleted ? { onDeletedHandle: await h(o.onDeleted) } : {}),
+    };
+    return { ...config, hash: await sha256Hex(canonical(config)) };
+  }
+
+  /**
+   * Registers a `pending` upload and returns where its bytes go: a signed PUT
+   * with the headers to send (S3), or an upload URL (Convex storage). Checks
+   * the store's limits, accepted types, quota and capabilities first, and an
+   * app-chosen key must be under the store's prefix and not already
+   * registered (`KEY_TAKEN`). From a mutation, uploads past the store's
+   * multipart threshold throw `CAPABILITY`: they start from an action.
+   */
+  async createUpload(
+    ctx: RunMutationCtx,
+    input: CreateUploadInput,
+  ): Promise<{ id: ObjectId; target: UploadTarget }> {
+    const { id, target } = await asMutation(ctx).runMutation(
+      this.component.uploads.create,
+      { config: await this.config(), ...input },
+    );
+    return { id: id as ObjectId, target };
+  }
+
+  /**
+   * Registers many uploads to app-chosen keys and signs a PUT for each, in
+   * order. One mutation takes at most 500; from an action a longer list is
+   * split into mutations of 500 (each its own transaction).
+   */
+  async uploadLinks(
+    ctx: RunMutationCtx,
+    input: UploadLinksInput,
+  ): Promise<{ ids: ObjectId[]; targets: UploadTarget[] }> {
+    const config = await this.config();
+    const { items, ...rest } = input;
+    const chunks: (typeof items)[] = [];
+    if (isAction(ctx) && items.length > MAX_BATCH) {
+      for (let i = 0; i < items.length; i += MAX_BATCH) {
+        chunks.push(items.slice(i, i + MAX_BATCH));
+      }
+    } else {
+      chunks.push(items);
+    }
+    const ids: ObjectId[] = [];
+    const targets: UploadTarget[] = [];
+    for (const chunk of chunks) {
+      const r = await asMutation(ctx).runMutation(
+        this.component.uploads.createBatch,
+        { config, ...rest, items: chunk },
+      );
+      ids.push(...(r.ids as ObjectId[]));
+      targets.push(...r.targets);
+    }
+    return { ids, targets };
+  }
+
+  /** An object by id or `{ store, key }`; `null` when unregistered. Never a link. */
+  async get(ctx: RunQueryCtx, ref: ObjectRef): Promise<ObjectInfo | null> {
+    return (await asQuery(ctx).runQuery(this.component.queries.get, {
+      ref,
+    })) as ObjectInfo | null;
+  }
+
+  /** The object registered at `key` in `store`, or `null`. Never a link. */
+  async getByKey(
+    ctx: RunQueryCtx,
+    store: string,
+    key: string,
+  ): Promise<ObjectInfo | null> {
+    return await this.get(ctx, { store, key });
+  }
+
+  /** An owner's objects (every status), oldest first; optionally in one store. */
+  async list(
+    ctx: RunQueryCtx,
+    args: ListArgs,
+  ): Promise<PaginationResult<ObjectInfo>> {
+    return (await asQuery(ctx).runQuery(
+      this.component.queries.list,
+      args,
+    )) as PaginationResult<ObjectInfo>;
+  }
+}
+
+/** For each store, the **names** of the env vars holding its credentials. */
+export type EnvCredentialsMap = Record<
+  string,
+  {
+    accessKeyId: string;
+    secretAccessKey: string;
+    endpoint?: string;
+    bucket?: string;
+    region?: string;
+  }
+>;
+
+/**
+ * A `credentials` query handler reading each store's credentials from env
+ * vars, by name:
+ *
+ * ```ts
+ * export const credentials = internalQuery({
+ *   args: credentialsArgs,
+ *   handler: envCredentials({
+ *     files: { accessKeyId: "R2_KEY_ID", secretAccessKey: "R2_SECRET" },
+ *   }),
+ * });
+ * ```
+ *
+ * A store not in the map gets `null`; a missing variable throws naming the
+ * variable (the component reports only `CREDENTIALS`).
+ */
+export function envCredentials(map: EnvCredentialsMap) {
+  return async (
+    _ctx: unknown,
+    args: CredentialsArgs,
+  ): Promise<S3Credentials | null> => {
+    const names = map[args.store];
+    if (!names) return null;
+    const read = (name: string): string => {
+      const value = process.env[name];
+      if (value === undefined || value === "") {
+        throw new Error(`environment variable ${name} is not set`);
+      }
+      return value;
+    };
+    const optional = (field: "endpoint" | "bucket" | "region") => {
+      const name = names[field];
+      return name === undefined ? {} : { [field]: read(name) };
+    };
+    return {
+      accessKeyId: read(names.accessKeyId),
+      secretAccessKey: read(names.secretAccessKey),
+      ...optional("endpoint"),
+      ...optional("bucket"),
+      ...optional("region"),
+    };
+  };
+}

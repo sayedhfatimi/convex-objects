@@ -144,6 +144,34 @@ export type ObjectInfo = {
   failure?: string;
 };
 
+/** What the app's `onUploaded` hook receives (through the `callbacks` pool). */
+export type UploadedEvent = {
+  id: ObjectId;
+  store: string;
+  key: string;
+  owner: string;
+  tenant?: string;
+  size: number;
+  contentType: string;
+  replaced: boolean;
+  completedBy: "app" | "sweep";
+};
+
+/** What the app's `onDeleted` hook receives (through the `callbacks` pool). */
+export type DeletedEvent = {
+  id: ObjectId;
+  store: string;
+  key: string;
+  owner: string;
+  tenant?: string;
+};
+
+/**
+ * The most rows one transactional batch writes and signs: the measured safe
+ * share of a mutation's or query's 1 s limit (about 0.5 s for 1000 signatures).
+ */
+export const MAX_BATCH = 500;
+
 export type ErrorCode =
   | "KEY_TAKEN"
   | "KEY_INVALID"

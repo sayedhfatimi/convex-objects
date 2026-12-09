@@ -24,6 +24,286 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     queries: {
+      get: FunctionReference<
+        "query",
+        "internal",
+        { ref: string | { key: string; store: string } },
+        null | {
+          contentType?: string;
+          createdAt: number;
+          deletedAt?: number;
+          etag?: string;
+          expiresAt?: number;
+          failure?: string;
+          id: string;
+          key?: string;
+          metadata?: Record<string, any>;
+          origin: "upload" | "put" | "copy" | "adopted" | "url";
+          owner: string;
+          readyAt?: number;
+          size?: number;
+          status:
+            | "pending"
+            | "ready"
+            | "replacing"
+            | "deleting"
+            | "deleted"
+            | "failed";
+          store: string;
+          tenant?: string;
+        },
+        Name
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        {
+          owner: string;
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+          store?: string;
+          tenant?: string;
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            contentType?: string;
+            createdAt: number;
+            deletedAt?: number;
+            etag?: string;
+            expiresAt?: number;
+            failure?: string;
+            id: string;
+            key?: string;
+            metadata?: Record<string, any>;
+            origin: "upload" | "put" | "copy" | "adopted" | "url";
+            owner: string;
+            readyAt?: number;
+            size?: number;
+            status:
+              | "pending"
+              | "ready"
+              | "replacing"
+              | "deleting"
+              | "deleted"
+              | "failed";
+            store: string;
+            tenant?: string;
+          }>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        },
+        Name
+      >;
       ping: FunctionReference<"query", "internal", {}, "ok", Name>;
+    };
+    uploads: {
+      create: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            credentialsHandle: string;
+            hash: string;
+            onDeletedHandle?: string;
+            onUploadedHandle?: string;
+            stores: Record<
+              string,
+              {
+                accept?: Array<string>;
+                accountId?: string;
+                addressing?: "path" | "virtual";
+                bucket?: string;
+                cacheControl?: string;
+                capabilities?: {
+                  appKeys?: boolean;
+                  batchDelete?: boolean;
+                  corsReadable?: boolean;
+                  expiringLinks?: boolean;
+                  list?: boolean;
+                  maxLinkTtl?: number;
+                  maxSinglePut?: number;
+                  multipart?:
+                    | false
+                    | {
+                        equalParts: boolean;
+                        maxPart: number;
+                        maxParts: number;
+                        minPart: number;
+                      };
+                  publicUrls?: boolean;
+                  responseOverrides?: boolean;
+                  serverSideCopy?: boolean;
+                  signedContentType?: boolean;
+                  storedHeaders?: boolean;
+                  uploadPartCopy?: boolean;
+                };
+                endpoint?: string;
+                expireAfter?: number;
+                immutable: boolean;
+                jurisdiction?: "eu" | "fedramp";
+                keyPrefix: string;
+                linkTtl: number;
+                maxSize?: number;
+                multipartThreshold: number;
+                partSize: number;
+                pendingTtl: number;
+                provider:
+                  | "s3"
+                  | "r2"
+                  | "b2"
+                  | "minio"
+                  | "maxio"
+                  | "spaces"
+                  | "wasabi"
+                  | "railway"
+                  | "gcs"
+                  | "custom"
+                  | "convex";
+                publicBaseUrl?: string;
+                quota?: {
+                  perOwner?: { bytes?: number; count?: number };
+                  perTenant?: { bytes?: number; count?: number };
+                };
+                region?: string;
+                streamCopyMax: number;
+                tombstoneRetention: number;
+              }
+            >;
+          };
+          contentDisposition?: string;
+          contentType: string;
+          expiresAt?: number;
+          key?: string;
+          metadata?: Record<string, any>;
+          owner: string;
+          size: number;
+          store: string;
+          tenant?: string;
+        },
+        {
+          id: string;
+          target:
+            | {
+                expiresAt: number;
+                headers: Record<string, string>;
+                kind: "put";
+                url: string;
+              }
+            | {
+                expiresAt: number;
+                kind: "multipart";
+                partSize: number;
+                parts: Array<{ partNumber: number; url: string }>;
+              }
+            | { kind: "convex"; url: string };
+        },
+        Name
+      >;
+      createBatch: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            credentialsHandle: string;
+            hash: string;
+            onDeletedHandle?: string;
+            onUploadedHandle?: string;
+            stores: Record<
+              string,
+              {
+                accept?: Array<string>;
+                accountId?: string;
+                addressing?: "path" | "virtual";
+                bucket?: string;
+                cacheControl?: string;
+                capabilities?: {
+                  appKeys?: boolean;
+                  batchDelete?: boolean;
+                  corsReadable?: boolean;
+                  expiringLinks?: boolean;
+                  list?: boolean;
+                  maxLinkTtl?: number;
+                  maxSinglePut?: number;
+                  multipart?:
+                    | false
+                    | {
+                        equalParts: boolean;
+                        maxPart: number;
+                        maxParts: number;
+                        minPart: number;
+                      };
+                  publicUrls?: boolean;
+                  responseOverrides?: boolean;
+                  serverSideCopy?: boolean;
+                  signedContentType?: boolean;
+                  storedHeaders?: boolean;
+                  uploadPartCopy?: boolean;
+                };
+                endpoint?: string;
+                expireAfter?: number;
+                immutable: boolean;
+                jurisdiction?: "eu" | "fedramp";
+                keyPrefix: string;
+                linkTtl: number;
+                maxSize?: number;
+                multipartThreshold: number;
+                partSize: number;
+                pendingTtl: number;
+                provider:
+                  | "s3"
+                  | "r2"
+                  | "b2"
+                  | "minio"
+                  | "maxio"
+                  | "spaces"
+                  | "wasabi"
+                  | "railway"
+                  | "gcs"
+                  | "custom"
+                  | "convex";
+                publicBaseUrl?: string;
+                quota?: {
+                  perOwner?: { bytes?: number; count?: number };
+                  perTenant?: { bytes?: number; count?: number };
+                };
+                region?: string;
+                streamCopyMax: number;
+                tombstoneRetention: number;
+              }
+            >;
+          };
+          items: Array<{ contentType: string; key: string; size?: number }>;
+          owner: string;
+          store: string;
+          tenant?: string;
+        },
+        {
+          ids: Array<string>;
+          targets: Array<
+            | {
+                expiresAt: number;
+                headers: Record<string, string>;
+                kind: "put";
+                url: string;
+              }
+            | {
+                expiresAt: number;
+                kind: "multipart";
+                partSize: number;
+                parts: Array<{ partNumber: number; url: string }>;
+              }
+            | { kind: "convex"; url: string }
+          >;
+        },
+        Name
+      >;
     };
   };
