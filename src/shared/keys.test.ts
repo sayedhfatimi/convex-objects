@@ -42,6 +42,15 @@ describe("assertSafeKey", () => {
       expect((e as ObjectsError).data.code).toBe("KEY_INVALID");
     }
   });
+  test("rejects a key that isn't well-formed UTF-16 (a lone surrogate)", () => {
+    for (const key of ["a\uD800b", "a\uDC00", "\uDFFF/x", "x/\uD83D"]) {
+      expect(() => assertSafeKey(key), JSON.stringify(key)).toThrow(
+        "invalid key: not well-formed Unicode (a lone surrogate)",
+      );
+    }
+    // A pair is one character, outside the BMP: fine.
+    expect(() => assertSafeKey("u/😀.png")).not.toThrow();
+  });
   test("the limit is 1024 UTF-8 bytes, not characters", () => {
     expect(() => assertSafeKey("x".repeat(1024))).not.toThrow();
     expect(() => assertSafeKey("é".repeat(512))).not.toThrow();

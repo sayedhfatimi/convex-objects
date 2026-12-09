@@ -13,6 +13,9 @@ export function assertSafeKey(key: string): void {
     throw new ObjectsError("KEY_INVALID", `invalid key: ${why}`);
   };
   if (key === "") fail("empty");
+  // `String.prototype.isWellFormed` (ES2024) is past this build's lib: in a
+  // `u` regex a pair is one code point, so `\p{Cs}` matches only a lone half.
+  if (/\p{Cs}/u.test(key)) fail("not well-formed Unicode (a lone surrogate)");
   if (new TextEncoder().encode(key).length > MAX_KEY_BYTES) {
     fail(`longer than ${MAX_KEY_BYTES} bytes`);
   }
