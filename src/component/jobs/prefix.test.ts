@@ -4,6 +4,8 @@ import { resetScript, script } from "../../../test/app/script.js";
 import { HOUR, minio, NOW, type Row, setup } from "../../../test/harness.js";
 import { resetAdapters } from "../../providers/registry.js";
 import { ObjectsError } from "../../shared/types.js";
+import { cleanupPool } from "../deletes.js";
+import { MAX_CLEANS } from "./prefix.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -157,6 +159,54 @@ describe("deletePrefix", () => {
       progress: { objects: 3 },
     });
   });
+
+  test("without batchDelete a 2 000-row deletePrefix never has more than 500 per-object deletes outstanding", async () => {
+    const h = setup({ files: minio }, { capabilities: { batchDelete: false } });
+    const { t, fake, objects, rows, ready } = h;
+    await ready({ key: "keep/x.png" });
+    await many(h, "p/", 2000, { hooks: false });
+    // Each per-object delete is queued on the cleanup pool and done once its
+    // provider delete returns: outstanding = queued − deleted.
+    let queued = 0;
+    let deleted = 0;
+    let most = 0;
+    const enqueue = cleanupPool.enqueueAction.bind(cleanupPool);
+    vi.spyOn(cleanupPool, "enqueueAction").mockImplementation(
+      async (...args) => {
+        queued++;
+        most = Math.max(most, queued - deleted);
+        return await enqueue(...args);
+      },
+    );
+    const remove = fake.delete.bind(fake);
+    vi.spyOn(fake, "delete").mockImplementation(async (...args) => {
+      await remove(...args);
+      deleted++;
+    });
+    const jobId = await t.run((ctx) =>
+      objects.deletePrefix(ctx, { store: "files", prefix: "p/" }),
+    );
+    // Many short waves of pool work: step the fake clock instead of
+    // `advance`, whose scan of every scheduled function per due time grows
+    // with the thousands of cleans.
+    const done = async () =>
+      (await t.run((ctx) => objects.job(ctx, jobId)))?.status === "done";
+    for (let i = 0; i < 20_000 && !(i % 100 === 0 && (await done())); i++) {
+      await t.finishInProgressScheduledFunctions();
+      vi.advanceTimersByTime(250);
+    }
+    expect(queued).toBe(2000);
+    expect(deleted).toBe(2000);
+    // The job hands out a full 500, and never more.
+    expect(most).toBe(MAX_CLEANS);
+    expect(
+      (await rows("objects")).filter((r) => r.status === "deleted"),
+    ).toHaveLength(2000);
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 2000, failed: 0 },
+    });
+  }, 300_000);
 
   test("a key the batch delete refuses is handed to the per-object delete, which retries it", async () => {
     const h = setup({ files: minio });

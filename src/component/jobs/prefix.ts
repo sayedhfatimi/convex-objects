@@ -17,6 +17,7 @@ import {
 import { configForRow, recordConfig, storeOf } from "../config.js";
 import { scrubError, secretsOf } from "../credentials.js";
 import {
+  cleanupPool,
   DELETABLE,
   enqueueClean,
   finishClean,
@@ -60,6 +61,11 @@ export const DELETE_BATCH = 1000;
 const LOAD = 250;
 /** Rows per settling mutation: each settles a tombstone and queues its hook. */
 const SETTLE = 100;
+/**
+ * The most per-object deletes (`queued` items) one job has outstanding on
+ * the `cleanup` pool: past this it reads no further until they finish.
+ */
+export const MAX_CLEANS = 500;
 
 export type PrefixParams = { store: string; prefix: string; tenant?: string };
 
@@ -119,13 +125,27 @@ const running = (ctx: Pick<QueryCtx, "db">, jobId: Id<"jobs">) =>
       q.eq("jobId", jobId).eq("status", "running"),
     );
 
+const queued = (ctx: Pick<QueryCtx, "db">, jobId: Id<"jobs">) =>
+  ctx.db
+    .query("jobItems")
+    .withIndex("by_job_status", (q) =>
+      q.eq("jobId", jobId).eq("status", "queued"),
+    );
+
+/** How many more per-object deletes the job may hand out now (`MAX_CLEANS`). */
+async function cleansRoom(ctx: Pick<QueryCtx, "db">, jobId: Id<"jobs">) {
+  return MAX_CLEANS - (await queued(ctx, jobId).take(MAX_CLEANS)).length;
+}
+
 /**
  * Reads the next register page (500 rows) of the prefix and starts
  * deleting the job tenant's objects in it: each becomes `deleting` with a
  * `running` item, for the step's batch delete; on a store without
- * `batchDelete` each is deleted as `delete` would (its item `queued`
- * until the row is a tombstone). Reads nothing while the step's batch is
- * full. Returns whether another page may be read now.
+ * `batchDelete` each is deleted as `delete` would, on the `cleanup` pool
+ * (its item `queued` until the row is a tombstone), the page cut to the
+ * room `MAX_CLEANS` leaves. Reads nothing while the step's batch is full
+ * or `MAX_CLEANS` per-object deletes are outstanding. Returns whether
+ * another page may be read now.
  */
 export const take = internalMutation({
   args: { jobId: v.id("jobs") },
@@ -135,6 +155,8 @@ export const take = internalMutation({
     if (job === null || job.scanned === true) return false;
     const busy = await running(ctx, jobId).take(DELETE_BATCH - PAGE + 1);
     if (busy.length > DELETE_BATCH - PAGE) return false;
+    const room = await cleansRoom(ctx, jobId);
+    if (room <= 0) return false;
     const config = await jobConfig(ctx, job);
     if (config === null) {
       throw new Error(
@@ -149,7 +171,10 @@ export const take = internalMutation({
       .withIndex("by_store_key", (q) =>
         q.eq("store", name).gte("key", range.gte).lt("key", range.lt),
       )
-      .paginate({ cursor: job.cursor ?? null, numItems: PAGE });
+      .paginate({
+        cursor: job.cursor ?? null,
+        numItems: batched ? PAGE : Math.min(PAGE, room),
+      });
     for (const row of result.page) {
       if (row.key === undefined || row.tenant !== tenant) continue;
       // A move's leftover is the register's own, already deleting.
@@ -157,7 +182,7 @@ export const take = internalMutation({
       if (batched) {
         await ctx.db.patch(row._id, { status: "deleting", failure: undefined });
       } else {
-        await startDelete(ctx, row);
+        await startDelete(ctx, row, cleanupPool);
       }
       await ctx.db.insert("jobItems", {
         jobId,
@@ -342,7 +367,9 @@ async function handOverItem(
   if (item?.status !== "running") return false;
   if (item.objectId !== undefined) {
     const row = await ctx.db.get(item.objectId);
-    if (row?.status === "deleting") await enqueueClean(ctx, row._id);
+    if (row?.status === "deleting") {
+      await enqueueClean(ctx, row._id, cleanupPool);
+    }
   }
   return await waitFor(ctx, id);
 }
@@ -351,9 +378,10 @@ async function handOverItem(
 export const CONFIRM_MS = 5_000;
 
 /**
- * After a step's batch: the next step while the range or a batch has work
- * left; once every row is read and batched, `confirm` waits for the rows
- * handed to the per-object delete; with none, the job is done.
+ * After a step's batch: the next step while a batch has work left, or the
+ * range does and `MAX_CLEANS` leaves room; otherwise `confirm` waits for
+ * the rows handed to the per-object delete (and then reads on); once every
+ * row is read and none is left, the job is done.
  */
 export const next = internalMutation({
   args: { jobId: v.id("jobs") },
@@ -362,7 +390,10 @@ export const next = internalMutation({
     const job = await runningJob(ctx, jobId);
     if (job === null) return null;
     const busy = await running(ctx, jobId).first();
-    if (busy !== null || job.scanned !== true) {
+    if (
+      busy !== null ||
+      (job.scanned !== true && (await cleansRoom(ctx, jobId)) > 0)
+    ) {
       await enqueue(ctx, jobId);
       return null;
     }
@@ -371,12 +402,22 @@ export const next = internalMutation({
   },
 });
 
-/** `confirm`'s next round after its wait, or the job is done if nothing is queued. */
+/**
+ * `confirm`'s next round after its wait; the next step instead once the
+ * range has rows left and `MAX_CLEANS` leaves room; or the job is done if
+ * every row is read and nothing is queued.
+ */
 async function confirmLater(
   ctx: MutationCtx,
   jobId: Id<"jobs">,
   round: number,
 ): Promise<void> {
+  const job = await runningJob(ctx, jobId);
+  if (job === null) return;
+  if (job.scanned !== true && (await cleansRoom(ctx, jobId)) > 0) {
+    await enqueue(ctx, jobId);
+    return;
+  }
   if ((await queued(ctx, jobId).first()) === null) {
     await ctx.db.patch(jobId, { status: "done", finishedAt: Date.now() });
     return;
@@ -388,13 +429,6 @@ async function confirmLater(
     round,
   });
 }
-
-const queued = (ctx: Pick<QueryCtx, "db">, jobId: Id<"jobs">) =>
-  ctx.db
-    .query("jobItems")
-    .withIndex("by_job_status", (q) =>
-      q.eq("jobId", jobId).eq("status", "queued"),
-    );
 
 /**
  * Pages through the job's `queued` items (100 at a time, over its own

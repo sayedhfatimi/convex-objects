@@ -1,4 +1,4 @@
-import { vOnCompleteArgs } from "@convex-dev/workpool";
+import { vOnCompleteArgs, Workpool } from "@convex-dev/workpool";
 import { v } from "convex/values";
 import { adapterKindOf } from "../providers/presets.js";
 import { adapterFor } from "../providers/registry.js";
@@ -12,7 +12,7 @@ import {
   vRuntimeConfig,
   vStoreConfig,
 } from "../shared/validators.js";
-import { internal } from "./_generated/api.js";
+import { components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import {
   internalAction,
@@ -50,14 +50,25 @@ export const DELETABLE: ReadonlySet<Doc<"objects">["status"]> = new Set([
 ]);
 
 /**
- * Queues the provider work a row is owed (`work`) on the `verify` pool, with
- * retries; `finished` re-schedules it an hour later if they run out.
+ * Bulk cleanups (a prefix delete's per-object deletes on a store without
+ * `batchDelete`): their own pool, so thousands of them never hold up
+ * verifications on the `verify` pool.
+ */
+export const cleanupPool = new Workpool(components.cleanup, {
+  maxParallelism: 4,
+});
+
+/**
+ * Queues the provider work a row is owed (`work`) on the `verify` pool (or
+ * `pool`: `cleanupPool` for bulk work), with retries; `finished`
+ * re-schedules it an hour later if they run out.
  */
 export async function enqueueClean(
   ctx: MutationCtx,
   id: Id<"objects">,
+  pool: Workpool = verifyPool,
 ): Promise<void> {
-  await verifyPool.enqueueAction(
+  await pool.enqueueAction(
     ctx,
     internal.deletes.clean,
     { id },
@@ -76,10 +87,11 @@ export async function enqueueClean(
 export async function startDelete(
   ctx: MutationCtx,
   row: Doc<"objects">,
+  pool?: Workpool,
 ): Promise<void> {
   if (!DELETABLE.has(row.status)) return;
   await ctx.db.patch(row._id, { status: "deleting", failure: undefined });
-  await enqueueClean(ctx, row._id);
+  await enqueueClean(ctx, row._id, pool);
 }
 
 /**

@@ -60,7 +60,7 @@ const SETTLE_MS = 30_000;
 /** A mount of the component, its pools and their batch workers, whose scheduled functions `settle` runs too. */
 const componentPaths = (name: string) =>
   [name].concat(
-    ...["verify", "transfer", "callbacks"].map((pool) => [
+    ...["verify", "transfer", "callbacks", "cleanup"].map((pool) => [
       `${name}/${pool}`,
       `${name}/${pool}/batchWorker`,
     ]),

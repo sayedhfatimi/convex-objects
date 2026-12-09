@@ -11,7 +11,7 @@ export function register(
 ) {
 ```
 
-Register the component and its three Workpools in a `convex-test` instance. It needs no Convex `ctx`; call it once per test instance.
+Register the component and its four Workpools in a `convex-test` instance. It needs no Convex `ctx`; call it once per test instance.
 
 **Parameters:**
 
@@ -22,7 +22,7 @@ Register the component and its three Workpools in a `convex-test` instance. It n
 
 **Behaviour:**
 
-- It registers the Workpools `<name>/verify`, `<name>/transfer` and `<name>/callbacks`, then the component itself under `name` with its schema and its modules.
+- It registers the Workpools `<name>/verify`, `<name>/transfer`, `<name>/callbacks` and `<name>/cleanup`, then the component itself under `name` with its schema and its modules.
 - Verification, deletes, jobs and hooks run on those Workpools, in the background, as they do in a deployment.
 
 **Example:**
@@ -56,6 +56,6 @@ The default export of `@sayedhfatimi/convex-objects/test`, an object with three 
 - `schema`: the component's schema definition.
 - `modules`: the component's function modules, the result of `import.meta.glob("./component/**/*.ts")` in the package source.
 
-`schema` and `modules` are what `register` passes to `registerComponent`. Use the default export when you register the component yourself. `register` also registers the component's three Workpools, `<name>/verify`, `<name>/transfer` and `<name>/callbacks`, with `@convex-dev/workpool/test`. When you register the component yourself, register those three as well, as `register` does.
+`schema` and `modules` are what `register` passes to `registerComponent`. Use the default export when you register the component yourself. `register` also registers the component's four Workpools, `<name>/verify`, `<name>/transfer`, `<name>/callbacks` and `<name>/cleanup`, with `@convex-dev/workpool/test`. When you register the component yourself, register those four as well, as `register` does.
 
 **See also:** [`register`](#register).

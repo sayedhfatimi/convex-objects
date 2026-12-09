@@ -226,7 +226,7 @@ Delete every registered object under a prefix whose tenant is the one passed, as
 **Behaviour:**
 
 - It works over the register, never the provider's listing: bytes nobody registered stay in the bucket, and [`reconcile`](jobs.md#reconcile) finds them.
-- Each object is deleted as [`delete`](register.md#delete) deletes it: `deleting`, its provider delete retried until it succeeds, then a tombstone, its quota released, `onDeleted` queued. Keys go to the provider in batches of 1000, or one by one on a provider without `batchDelete`.
+- Each object is deleted as [`delete`](register.md#delete) deletes it: `deleting`, its provider delete retried until it succeeds, then a tombstone, its quota released, `onDeleted` queued. Keys go to the provider in batches of 1000, or one by one on a provider without `batchDelete`. One-by-one deletes run on the component's own `cleanup` Workpool, at most 500 outstanding per job: the job reads no further into the prefix until some finish.
 - The job is `done` only once every object it took is a tombstone, so when it reports `done` the bytes are gone. A provider delete that keeps failing keeps the job `running`, retried hourly, with that object's item `queued`.
 
 **Example:**
