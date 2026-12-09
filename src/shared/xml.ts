@@ -44,7 +44,15 @@ export function xmlBlocks(xml: string, tag: string): string[] {
 /** Entity-decoded text of the first `<tag>` in `xml`, or `undefined` when absent. */
 export function xmlText(xml: string, tag: string): string | undefined {
   const [first] = xmlBlocks(xml, tag);
-  if (first === undefined) return undefined;
-  const cdata = /^\s*<!\[CDATA\[([\s\S]*)\]\]>\s*$/.exec(first);
-  return cdata ? (cdata[1] ?? "") : decodeEntities(first);
+  return first === undefined ? undefined : textOf(first);
+}
+
+/** Entity-decoded text of every `<tag>` in `xml`, in order (repeated tags, as in CORS rules). */
+export function xmlTexts(xml: string, tag: string): string[] {
+  return xmlBlocks(xml, tag).map(textOf);
+}
+
+function textOf(block: string): string {
+  const cdata = /^\s*<!\[CDATA\[([\s\S]*)\]\]>\s*$/.exec(block);
+  return cdata ? (cdata[1] ?? "") : decodeEntities(block);
 }
