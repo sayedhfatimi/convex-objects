@@ -33,3 +33,21 @@ export function keyUnderPrefix(key: string, prefix: string): boolean {
 export function prefixRange(prefix: string): { gte: string; lt: string } {
   return { gte: prefix, lt: `${prefix}\u{10FFFF}` };
 }
+
+/**
+ * Compares two keys as their UTF-8 bytes, the order S3 lists keys in (and
+ * the order `convex/values`' `compareValues` gives strings). It is code
+ * point order, which JS's `<` (UTF-16 code units) breaks for characters
+ * past U+FFFF against U+E000–U+FFFF.
+ */
+export function compareUtf8(a: string, b: string): number {
+  const x = a[Symbol.iterator]();
+  const y = b[Symbol.iterator]();
+  for (;;) {
+    const p = x.next();
+    const q = y.next();
+    if (p.done || q.done) return p.done ? (q.done ? 0 : -1) : 1;
+    const d = (p.value.codePointAt(0) ?? 0) - (q.value.codePointAt(0) ?? 0);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+}

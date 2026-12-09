@@ -1,3 +1,4 @@
+import { compareUtf8 } from "../shared/keys.js";
 import { type Capabilities, ObjectsError } from "../shared/types.js";
 import { FULL_CAPABILITIES } from "./presets.js";
 import { checkStoredHeaders } from "./s3/http.js";
@@ -228,12 +229,14 @@ export function createFakeAdapter(opts?: {
     },
     async list(_ctx, prefix, o) {
       guard("list");
+      // As S3: in UTF-8 byte order.
       const keys = [...objects.keys()]
         .filter(
           (k) =>
-            k.startsWith(prefix) && (o.cursor === undefined || k > o.cursor),
+            k.startsWith(prefix) &&
+            (o.cursor === undefined || compareUtf8(k, o.cursor) > 0),
         )
-        .sort();
+        .sort(compareUtf8);
       const page = keys.slice(0, o.limit);
       const items = page.map((key) => {
         const obj = need(key);

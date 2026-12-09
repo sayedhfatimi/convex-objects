@@ -20,6 +20,7 @@ import {
   DELETABLE,
   enqueueClean,
   finishClean,
+  RETRY_LATER_MS,
   startDelete,
   vWork,
   type Work,
@@ -46,7 +47,9 @@ import {
  * S3's DeleteObjects limit). A store without `batchDelete`, and any row
  * whose cleanup is more than deleting its keys (an open multipart, a key
  * held by another row) or whose key the batch refused, is handed to the
- * per-object delete, which retries until it succeeds.
+ * per-object delete, which retries until it succeeds. An item is `done`
+ * only once its row is a tombstone, so the job is `done` only once every
+ * registered object under the prefix is deleted at the provider.
  */
 
 /** Register rows one page reads. */
@@ -120,9 +123,9 @@ const running = (ctx: Pick<QueryCtx, "db">, jobId: Id<"jobs">) =>
  * Reads the next register page (500 rows) of the prefix and starts
  * deleting the job tenant's objects in it: each becomes `deleting` with a
  * `running` item, for the step's batch delete; on a store without
- * `batchDelete` each is deleted as `delete` would (its item done). Reads
- * nothing while the step's batch is full. Returns whether another page may
- * be read now.
+ * `batchDelete` each is deleted as `delete` would (its item `queued`
+ * until the row is a tombstone). Reads nothing while the step's batch is
+ * full. Returns whether another page may be read now.
  */
 export const take = internalMutation({
   args: { jobId: v.id("jobs") },
@@ -147,7 +150,6 @@ export const take = internalMutation({
         q.eq("store", name).gte("key", range.gte).lt("key", range.lt),
       )
       .paginate({ cursor: job.cursor ?? null, numItems: PAGE });
-    let handed = 0;
     for (const row of result.page) {
       if (row.key === undefined || row.tenant !== tenant) continue;
       // A move's leftover is the register's own, already deleting.
@@ -156,13 +158,12 @@ export const take = internalMutation({
         await ctx.db.patch(row._id, { status: "deleting", failure: undefined });
       } else {
         await startDelete(ctx, row);
-        handed++;
       }
       await ctx.db.insert("jobItems", {
         jobId,
         objectId: row._id,
         key: row.key,
-        status: batched ? "running" : "done",
+        status: batched ? "running" : "queued",
         etags: [],
         bytesDone: 0,
       });
@@ -170,7 +171,6 @@ export const take = internalMutation({
     await ctx.db.patch(jobId, {
       cursor: result.isDone ? undefined : result.continueCursor,
       scanned: result.isDone ? true : undefined,
-      progress: { ...job.progress, objects: job.progress.objects + handed },
     });
     return !result.isDone;
   },
@@ -263,8 +263,10 @@ export const batch = internalQuery({
 /**
  * Settles a batch's items: `done` rows (their keys deleted) become
  * tombstones as `delete`'s do (`finishClean`); `handOver` rows get the
- * per-object delete, which retries until it succeeds. Either way the item
- * is done and counted. An item already settled is left alone.
+ * per-object delete, which retries until it succeeds. An item is `done`
+ * (and counted) once its row is a tombstone; until then it is `queued`,
+ * waiting on the per-object delete (`confirm`). An item already settled is
+ * left alone.
  */
 export const settle = internalMutation({
   args: {
@@ -286,35 +288,73 @@ export const settle = internalMutation({
     for (const d of done) {
       const item = await ctx.db.get(d.item);
       if (item?.status !== "running") continue;
+      // Work owed beyond what the batch did (`finishClean` queues it) leaves
+      // the row deleting: the item waits for it.
       if (d.id !== undefined) await finishClean(ctx, d.id, d.work);
-      await ctx.db.patch(d.item, { status: "done" });
-      settled++;
+      if (await waitFor(ctx, d.item)) settled++;
     }
     for (const id of handOver) {
       if (await handOverItem(ctx, id)) settled++;
     }
-    await ctx.db.patch(jobId, {
-      progress: { ...job.progress, objects: job.progress.objects + settled },
-    });
+    await count(ctx, jobId, settled);
     return null;
   },
 });
 
-/** Hands a running item's row to the per-object delete (`enqueueClean`); `false` if it had settled. */
+/** Adds `n` objects deleted to the job's progress. */
+async function count(ctx: MutationCtx, jobId: Id<"jobs">, n: number) {
+  const job = await ctx.db.get(jobId);
+  if (job === null || n === 0) return;
+  await ctx.db.patch(jobId, {
+    progress: { ...job.progress, objects: job.progress.objects + n },
+  });
+}
+
+/** Whether an item's row is gone or a tombstone: nothing left for the job to wait on. */
+async function tombstoned(ctx: Pick<QueryCtx, "db">, item: Doc<"jobItems">) {
+  const row =
+    item.objectId === undefined ? null : await ctx.db.get(item.objectId);
+  return row?.status !== "deleting";
+}
+
+/**
+ * Settles an item by its row: `done` if the row is a tombstone (`true`),
+ * else `queued` until the per-object delete finishes it (`false`).
+ */
+async function waitFor(ctx: MutationCtx, id: Id<"jobItems">): Promise<boolean> {
+  const item = await ctx.db.get(id);
+  if (item === null) return false;
+  const gone = await tombstoned(ctx, item);
+  await ctx.db.patch(id, { status: gone ? "done" : "queued" });
+  return gone;
+}
+
+/**
+ * Hands a running item's row to the per-object delete (`enqueueClean`), its
+ * item `queued` until the row is a tombstone; `true` if it already is one
+ * (the item is `done`), `false` otherwise or if the item had settled.
+ */
 async function handOverItem(
   ctx: MutationCtx,
   id: Id<"jobItems">,
 ): Promise<boolean> {
   const item = await ctx.db.get(id);
   if (item?.status !== "running") return false;
-  const row =
-    item.objectId === undefined ? null : await ctx.db.get(item.objectId);
-  if (row?.status === "deleting") await enqueueClean(ctx, row._id);
-  await ctx.db.patch(id, { status: "done" });
-  return true;
+  if (item.objectId !== undefined) {
+    const row = await ctx.db.get(item.objectId);
+    if (row?.status === "deleting") await enqueueClean(ctx, row._id);
+  }
+  return await waitFor(ctx, id);
 }
 
-/** After a step's batch: the next step while the range or a batch has work left, else the job is done. */
+/** The first wait before `confirm` checks the handed-over rows again; it doubles each round. */
+export const CONFIRM_MS = 5_000;
+
+/**
+ * After a step's batch: the next step while the range or a batch has work
+ * left; once every row is read and batched, `confirm` waits for the rows
+ * handed to the per-object delete; with none, the job is done.
+ */
 export const next = internalMutation({
   args: { jobId: v.id("jobs") },
   returns: v.null(),
@@ -326,7 +366,73 @@ export const next = internalMutation({
       await enqueue(ctx, jobId);
       return null;
     }
+    await confirmLater(ctx, jobId, 0);
+    return null;
+  },
+});
+
+/** `confirm`'s next round after its wait, or the job is done if nothing is queued. */
+async function confirmLater(
+  ctx: MutationCtx,
+  jobId: Id<"jobs">,
+  round: number,
+): Promise<void> {
+  if ((await queued(ctx, jobId).first()) === null) {
     await ctx.db.patch(jobId, { status: "done", finishedAt: Date.now() });
+    return;
+  }
+  const wait = Math.min(CONFIRM_MS * 2 ** round, RETRY_LATER_MS);
+  await ctx.scheduler.runAfter(wait, internal.jobs.prefix.confirm, {
+    jobId,
+    cursor: null,
+    round,
+  });
+}
+
+const queued = (ctx: Pick<QueryCtx, "db">, jobId: Id<"jobs">) =>
+  ctx.db
+    .query("jobItems")
+    .withIndex("by_job_status", (q) =>
+      q.eq("jobId", jobId).eq("status", "queued"),
+    );
+
+/**
+ * Pages through the job's `queued` items (100 at a time, over its own
+ * index: never the register), marking `done` those whose row is now a
+ * tombstone. After a full pass the job is done if none is left, else
+ * another round follows, the wait doubling up to an hour (the per-object
+ * delete retries hourly once its pool retries run out).
+ */
+export const confirm = internalMutation({
+  args: {
+    jobId: v.id("jobs"),
+    cursor: v.union(v.string(), v.null()),
+    round: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, { jobId, cursor, round }) => {
+    const job = await runningJob(ctx, jobId);
+    if (job === null) return null;
+    const page = await queued(ctx, jobId).paginate({
+      cursor,
+      numItems: SETTLE,
+    });
+    let settled = 0;
+    for (const item of page.page) {
+      if (!(await tombstoned(ctx, item))) continue;
+      await ctx.db.patch(item._id, { status: "done" });
+      settled++;
+    }
+    await count(ctx, jobId, settled);
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.jobs.prefix.confirm, {
+        jobId,
+        cursor: page.continueCursor,
+        round,
+      });
+      return null;
+    }
+    await confirmLater(ctx, jobId, round + 1);
     return null;
   },
 });
@@ -455,13 +561,11 @@ async function release(
   const job = await runningJob(ctx, jobId);
   if (job === null) return;
   const items = await running(ctx, jobId).take(SETTLE);
-  for (const item of items) await handOverItem(ctx, item._id);
-  await ctx.db.patch(jobId, {
-    progress: {
-      ...job.progress,
-      objects: job.progress.objects + items.length,
-    },
-  });
+  let settled = 0;
+  for (const item of items) {
+    if (await handOverItem(ctx, item._id)) settled++;
+  }
+  await count(ctx, jobId, settled);
   if (items.length === SETTLE) {
     await ctx.scheduler.runAfter(0, internal.jobs.prefix.released, {
       jobId,

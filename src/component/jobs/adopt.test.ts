@@ -1,7 +1,14 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../../test/app/script.js";
-import { minio, NOW, owners, type Row, setup } from "../../../test/harness.js";
+import {
+  HOUR,
+  minio,
+  NOW,
+  owners,
+  type Row,
+  setup,
+} from "../../../test/harness.js";
 import type { FakeObject } from "../../providers/fake.js";
 import { resetAdapters } from "../../providers/registry.js";
 
@@ -34,7 +41,7 @@ const page = { numItems: 1000, cursor: null };
 
 describe("adoption", () => {
   test("adopting a prefix of 2 500 fake objects registers 2 500 rows over 3 pages, owners from the handle in 250-key batches", async () => {
-    const { t, fake, objects, rows, settle } = setup({
+    const { t, fake, objects, rows, settle, ready } = setup({
       files: { ...minio, quota: { perOwner: { bytes: "1 GB" } } },
     });
     const keys: string[] = [];
@@ -45,6 +52,17 @@ describe("adoption", () => {
     }
     // Outside the prefix: never listed, never registered.
     seed(fake.objects, "other/x.bin", 3, 1);
+    // Register-only rows: one between listed keys #1000 and #1001 (the
+    // first two pages' boundary), one past the last listed key.
+    const sorted = [...keys].sort();
+    const between = `${sorted[999]}~`;
+    expect(between > (sorted[999] as string)).toBe(true);
+    expect(between < (sorted[1000] as string)).toBe(true);
+    const gone = [
+      await ready({ key: between }, "12345"),
+      await ready({ key: "u/zzz.bin" }, "12345"),
+    ];
+    for (const g of gone) fake.objects.delete(g.key);
     script.owners = (batch) => batch.map((k) => k.split("/")[1] ?? null);
     const list = vi.spyOn(fake, "list");
     const jobId = await t.run((ctx) =>
@@ -63,7 +81,7 @@ describe("adoption", () => {
     );
 
     const all = await rows("objects");
-    expect(all).toHaveLength(2500);
+    expect(all).toHaveLength(2502);
     const byKey = new Map(all.map((r) => [r.key as string, r]));
     for (const key of keys) {
       const obj = fake.objects.get(key) as FakeObject;
@@ -85,33 +103,148 @@ describe("adoption", () => {
       (n, k) => n + (fake.objects.get(k) as FakeObject).body.length,
       0,
     );
-    // The quota counts what was adopted, per owner.
-    const usage = await rows("usage");
-    expect(usage).toHaveLength(5);
-    expect(usage.reduce((n, u) => n + (u.count as number), 0)).toBe(2500);
-    expect(usage.reduce((n, u) => n + (u.bytes as number), 0)).toBe(bytes);
+    // The quota counts what was adopted, per owner, beside the 2 uploads.
+    const expectUsage = async () => {
+      const usage = await rows("usage");
+      expect(usage).toHaveLength(5);
+      expect(usage.reduce((n, u) => n + (u.count as number), 0)).toBe(2502);
+      expect(usage.reduce((n, u) => n + (u.bytes as number), 0)).toBe(
+        bytes + 10,
+      );
+    };
+    await expectUsage();
     expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
       kind: "adopt",
       status: "done",
       progress: { objects: 2500, bytes, failed: 0, skipped: 0 },
     });
+    const expectMissing = async (job: string) => {
+      const items = await t.run((ctx) =>
+        objects.jobItems(ctx, job, { paginationOpts: page }),
+      );
+      expect(
+        items.page.map((i) => ({
+          key: i.key,
+          objectId: i.objectId,
+          status: i.status,
+        })),
+      ).toEqual(
+        gone.map((g) => ({ key: g.key, objectId: g.id, status: "missing" })),
+      );
+    };
+    await expectMissing(jobId);
 
     // A second run finds everything registered: nothing new, no owner asked.
     const again = await t.run((ctx) =>
       objects.adopt(ctx, { store: "files", prefix: "u/", owner: owners }),
     );
     await settle();
-    expect(await rows("objects")).toHaveLength(2500);
+    expect(await rows("objects")).toHaveLength(2502);
     expect(script.ownerCalls).toHaveLength(10);
     expect(await t.run((ctx) => objects.job(ctx, again))).toMatchObject({
       status: "done",
       progress: { objects: 0, bytes: 0, skipped: 0 },
     });
-    const missing = await t.run((ctx) =>
-      objects.jobItems(ctx, again, { paginationOpts: page }),
-    );
-    expect(missing.page).toEqual([]);
+    // The quota is unchanged, and the gone rows are reported again.
+    await expectUsage();
+    await expectMissing(again);
   }, 120_000);
+
+  test("the merge follows UTF-8 byte order across a listing page boundary", async () => {
+    const { t, fake, objects, rows, settle, ready } = setup({ files: minio });
+    for (let i = 0; i < 999; i++) {
+      seed(fake.objects, `u/a/${String(i).padStart(4, "0")}`, 1, i + 1);
+    }
+    // As bytes U+FF21 (EF BC A1) sorts before U+1F600 (F0 9F 98 80): the
+    // first page ends at the fullwidth key, the emoji is on the second.
+    const fullwidth = "u/\uFF21.bin";
+    const emoji = "u/\u{1F600}.bin";
+    seed(fake.objects, emoji, 1, 1000);
+    seed(fake.objects, fullwidth, 1, 1001);
+    // A register-only key between them.
+    const gone = await ready({ key: "u/\uFF21z.bin" });
+    fake.objects.delete(gone.key);
+    const list = vi.spyOn(fake, "list");
+    const jobId = await t.run((ctx) =>
+      objects.adopt(ctx, { store: "files", prefix: "u/", owner: "sys" }),
+    );
+    await settle();
+    expect(list).toHaveBeenCalledTimes(2);
+    const pages = await Promise.all(
+      list.mock.results.map((r) => r.value as ReturnType<typeof fake.list>),
+    );
+    expect(pages[0]?.items.at(-1)?.key).toBe(fullwidth);
+    expect(pages[1]?.items.map((i) => i.key)).toEqual([emoji]);
+    expect(await rows("objects")).toHaveLength(1002);
+    const items = await t.run((ctx) =>
+      objects.jobItems(ctx, jobId, { paginationOpts: page }),
+    );
+    expect(items.page).toMatchObject([
+      { key: gone.key, objectId: gone.id, status: "missing" },
+    ]);
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 1001, skipped: 0 },
+    });
+  }, 60_000);
+
+  test("a key whose row was deleted or cleaned up after the listing is not adopted", async () => {
+    const {
+      t,
+      fake,
+      objects,
+      row,
+      rows,
+      settle,
+      advance,
+      ready,
+      create,
+      inComponent,
+    } = setup({ files: minio });
+    const deleted = await ready({ key: "u/a.bin" });
+    await t.run((ctx) => objects.delete(ctx, deleted.id));
+    // A failed upload (no bytes ever arrived), its cleanup run.
+    const failed = await create({ key: "u/f.bin" });
+    await t.run((ctx) => objects.completeUpload(ctx, { id: failed.id }));
+    await settle();
+    // Past the failed upload's cleanup (at its `pendingTtl`) and every
+    // upload link's lifetime: nothing holds either key now.
+    await advance(25 * HOUR);
+    expect(await row(deleted.id)).toMatchObject({ status: "deleted" });
+    expect(await row(failed.id)).toMatchObject({ status: "failed" });
+    expect((await row(failed.id))?.purgeAt).toBeTypeOf("number");
+    expect(await rows("strayKeys")).toEqual([]);
+    const stale = {
+      items: ["u/a.bin", "u/f.bin"].map((key) => ({
+        key,
+        size: 5,
+        etag: `"${key}"`,
+        lastModified: 1,
+      })),
+    };
+    // Both settle a minute after the step lists (its listing, taken while
+    // their bytes were still there, is stale by the time it registers).
+    const later = Date.now() + 60_000;
+    await inComponent((ctx) => ctx.db.patch(deleted.id, { deletedAt: later }));
+    await inComponent((ctx) => ctx.db.patch(failed.id, { cleanedAt: later }));
+    const list = vi.spyOn(fake, "list");
+    for (const mode of ["report", "adopt"] as const) {
+      list.mockResolvedValueOnce(stale);
+      const jobId = await t.run((ctx) =>
+        mode === "adopt"
+          ? objects.adopt(ctx, { store: "files", prefix: "u/", owner: "sys" })
+          : objects.reconcile(ctx, { store: "files", prefix: "u/" }),
+      );
+      await settle();
+      expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+        status: "done",
+        progress: { objects: 0, skipped: 2 },
+      });
+    }
+    expect((await rows("objects")).map((r) => r._id).sort()).toEqual(
+      [deleted.id, failed.id].sort(),
+    );
+  });
 
   test("adopt registers keys with = and unicode exactly", async () => {
     const { t, fake, objects, rows, settle } = setup({ files: minio });
