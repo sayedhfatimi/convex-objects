@@ -120,7 +120,8 @@ describe("createUpload", () => {
     expect(script.calls).toEqual([
       { store: "files", tenant: null, purpose: "upload" },
     ]);
-    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    // Each row's sweep stays scheduled a day ahead; nothing else is running.
+    await t.finishInProgressScheduledFunctions();
   });
 
   test("an app key outside the store's prefix throws KEY_INVALID", async () => {

@@ -50,6 +50,7 @@ export type {
 export { ObjectsError } from "../shared/types.js";
 export {
   vCredentialPurpose,
+  vDeletedEvent,
   vObjectInfo,
   vObjectRef,
   vUploadedEvent,
@@ -169,6 +170,23 @@ export type CompleteUploadInput =
       storageId?: string;
     }
   | { ids: ObjectId[] };
+
+/** What `replace` takes: the new version's type and size, and its expiry. */
+export type ReplaceInput = {
+  contentType: string;
+  /** The new version's declared size in bytes; verified as on upload. */
+  size: number;
+  /** When the new version is deleted (ms since the epoch); default as on upload, else the old version's. */
+  expiresAt?: number;
+};
+
+/** What `updateMetadata` takes; each left out stays as it is. */
+export type UpdateMetadataInput = {
+  /** The object's app metadata, replaced whole. */
+  metadata?: Record<string, unknown>;
+  /** A new content type, written on the provider by a server-side copy. */
+  contentType?: string;
+};
 
 export type DownloadOptions = {
   /**
@@ -524,6 +542,86 @@ export class Objects {
       targets.push(...r.targets);
     }
     return { ids, targets };
+  }
+
+  /**
+   * Starts replacing a `ready` object, keeping its id, and returns where the
+   * new version goes (a single PUT, or a Convex upload URL); report it sent
+   * with `completeUpload({ id })` (Convex: with its `storageId`). The object
+   * keeps serving its old version until the new one is verified, then
+   * `onUploaded` runs with `replaced: true`.
+   *
+   * With a key the component chose, the new version goes to a fresh key and
+   * the old key is deleted once it is verified, so a failed replace leaves
+   * the old version intact. With an app-chosen key the provider overwrites
+   * in place: the object is `replacing` meanwhile, and if verification fails
+   * it is `failed` and its previous version is gone. An `immutable` store
+   * refuses (`IMMUTABLE`); so does an object whose replacement is being
+   * verified (`NOT_READY`). The quota holds the larger of the old and new
+   * sizes until then. Past the store's multipart threshold it throws
+   * `CAPABILITY`.
+   */
+  async replace(
+    ctx: RunMutationCtx,
+    ref: ObjectRef,
+    input: ReplaceInput,
+  ): Promise<{ id: ObjectId; target: UploadTarget }> {
+    const { id, target } = await asMutation(ctx).runMutation(
+      this.component.uploads.replace,
+      { config: await this.config(), ref, ...input },
+    );
+    return { id: id as ObjectId, target };
+  }
+
+  /**
+   * Replaces a `ready` object's app metadata, and changes its content type
+   * by a server-side copy onto itself (the row takes the new type once the
+   * copy succeeds). A type change needs `serverSideCopy`, must be accepted
+   * by the store, and is refused on an `immutable` store (`IMMUTABLE`).
+   */
+  async updateMetadata(
+    ctx: RunMutationCtx,
+    ref: ObjectRef,
+    input: UpdateMetadataInput,
+  ): Promise<void> {
+    await asMutation(ctx).runMutation(this.component.objects.updateMetadata, {
+      config: await this.config(),
+      ref,
+      ...input,
+    });
+  }
+
+  /**
+   * Deletes an object by id or `{ store, key, tenant? }`. It is `deleting`
+   * until the provider delete succeeds (retried until it does), then a
+   * tombstone (`deleted`) kept for the store's `tombstoneRetention`, with
+   * its quota released and `onDeleted` run. An unregistered ref, or an
+   * object already deleted, is left alone.
+   */
+  async delete(ctx: RunMutationCtx, ref: ObjectRef): Promise<void> {
+    await this.deleteMany(ctx, [ref]);
+  }
+
+  /**
+   * As `delete` for many refs. One mutation takes at most 500; from an
+   * action a longer list is split into mutations of 500.
+   */
+  async deleteMany(ctx: RunMutationCtx, refs: ObjectRef[]): Promise<void> {
+    const config = await this.config();
+    const chunks: ObjectRef[][] = [];
+    if (isAction(ctx) && refs.length > MAX_BATCH) {
+      for (let i = 0; i < refs.length; i += MAX_BATCH) {
+        chunks.push(refs.slice(i, i + MAX_BATCH));
+      }
+    } else {
+      chunks.push(refs);
+    }
+    for (const chunk of chunks) {
+      await asMutation(ctx).runMutation(this.component.deletes.remove, {
+        config,
+        refs: chunk,
+      });
+    }
   }
 
   /**

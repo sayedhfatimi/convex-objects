@@ -9,6 +9,7 @@ import {
   script,
   TEST_CREDENTIALS,
 } from "../../test/app/script.js";
+import { clock } from "../../test/harness.js";
 import { Objects, type ObjectsOptions } from "../client/index.js";
 import { createFakeAdapter } from "../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
@@ -64,7 +65,9 @@ function setup(stores: ObjectsOptions["stores"]) {
   const row = (id: string) => inComponent<Row | null>((ctx) => ctx.db.get(id));
   const rows = (table: string) =>
     inComponent<Row[]>((ctx) => ctx.db.query(table).collect());
-  const drain = () => t.finishAllScheduledFunctions(vi.runAllTimers);
+  // The pools' work and its retries, not each row's own schedule: sweeps,
+  // expiry and purges stay pending.
+  const { settle: drain } = clock(t);
   /** Stores bytes at `key` in the fake, as a browser's PUT would. */
   const upload = (key: string, body: string, contentType?: string) =>
     fake.put({}, key, body, {

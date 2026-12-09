@@ -1,0 +1,200 @@
+import { vOnCompleteArgs } from "@convex-dev/workpool";
+import { v } from "convex/values";
+import { adapterFor } from "../providers/registry.js";
+import { capabilityError } from "../providers/s3/errors.js";
+import { ObjectsError, type ObjectsErrorData } from "../shared/types.js";
+import {
+  vObjectRef,
+  vRuntimeConfig,
+  vStoreConfig,
+} from "../shared/validators.js";
+import { internal } from "./_generated/api.js";
+import {
+  internalAction,
+  internalMutation,
+  internalQuery,
+  mutation,
+} from "./_generated/server.js";
+import { configForRow, recordConfig } from "./config.js";
+import { scrubError, secretsOf } from "./credentials.js";
+import { resolveRef } from "./queries.js";
+import { checkType } from "./uploads.js";
+import { adapterContext, essence, RETRY, verifyPool } from "./verify.js";
+
+/**
+ * Updates a `ready` object's app metadata (replaced whole) and its content
+ * type. Metadata lives in the register only. A new content type must be one
+ * the store accepts, and is written on the provider by a server-side copy
+ * of the object onto itself with its metadata replaced (`REPLACE`, carrying
+ * the store's `cacheControl`), queued on the `verify` pool; the row takes
+ * the new type once the copy succeeds, or records why in `failure`. A type
+ * change needs `serverSideCopy` (Convex storage has none), is refused on an
+ * `immutable` store (`IMMUTABLE`: a CDN may hold the old headers) and on an
+ * object with its own `Content-Disposition` (a `REPLACE` would drop it).
+ */
+export const updateMetadata = mutation({
+  args: {
+    config: vRuntimeConfig,
+    ref: vObjectRef,
+    metadata: v.optional(v.record(v.string(), v.any())),
+    contentType: v.optional(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, { config, ref, metadata, contentType }) => {
+    await recordConfig(ctx, config);
+    const row = await resolveRef(ctx, ref);
+    if (row === null) {
+      throw new ObjectsError("NOT_FOUND", "no object registered there");
+    }
+    if (row.status !== "ready" || row.replacing !== undefined) {
+      throw new ObjectsError(
+        "NOT_READY",
+        `object ${row._id} is ${row.replacing ? "being replaced" : row.status}: only a ready object's metadata can change`,
+      );
+    }
+    const found = await configForRow(ctx, row);
+    if (found === null) {
+      throw new Error(
+        `object ${row._id}: the config it was created under is missing`,
+      );
+    }
+    const { store } = found;
+    const retype =
+      contentType !== undefined &&
+      essence(contentType) !== essence(row.contentType ?? "");
+    if (retype) {
+      if (store.config.immutable) {
+        throw new ObjectsError(
+          "IMMUTABLE",
+          `store "${store.name}" is immutable: its objects' content type can't change`,
+        );
+      }
+      if (!store.caps.serverSideCopy) {
+        throw capabilityError(
+          "serverSideCopy",
+          "changing an object's content type",
+        );
+      }
+      if (row.contentDisposition !== undefined) {
+        throw new Error(
+          `object ${row._id} has its own Content-Disposition, which changing its content type would drop`,
+        );
+      }
+      checkType(store, contentType);
+      await verifyPool.enqueueAction(
+        ctx,
+        internal.objects.retype,
+        { id: row._id, contentType },
+        {
+          retry: RETRY,
+          onComplete: internal.objects.retypeFinished,
+          context: { id: row._id },
+        },
+      );
+    }
+    if (metadata !== undefined) await ctx.db.patch(row._id, { metadata });
+    return null;
+  },
+});
+
+/** What a type change needs of a ready row, with its store's config; `null` otherwise. */
+export const retypeTarget = internalQuery({
+  args: { id: v.id("objects") },
+  returns: v.union(
+    v.null(),
+    v.object({
+      store: v.string(),
+      key: v.string(),
+      tenant: v.optional(v.string()),
+      storeConfig: vStoreConfig,
+      credentialsHandle: v.string(),
+    }),
+  ),
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (row?.status !== "ready" || row.key === undefined) return null;
+    const found = await configForRow(ctx, row);
+    if (found === null) return null;
+    return {
+      store: row.store,
+      key: row.key,
+      ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
+      storeConfig: found.store.config,
+      credentialsHandle: found.config.credentialsHandle,
+    };
+  },
+});
+
+/** Copies the object onto itself with the new type (and the store's `cacheControl`). */
+export const retype = internalAction({
+  args: { id: v.id("objects"), contentType: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id, contentType }) => {
+    const job = await ctx.runQuery(internal.objects.retypeTarget, { id });
+    if (job === null) return null;
+    const { storeConfig, key } = job;
+    const adapter = adapterFor(storeConfig);
+    let secrets: string[] = [];
+    try {
+      const actx = await adapterContext(ctx, job, "copy", (c) => {
+        secrets = secretsOf(c);
+      });
+      const { cacheControl } = storeConfig;
+      const { etag } = await adapter.copy(actx, key, key, {
+        contentType,
+        ...(cacheControl === undefined ? {} : { cacheControl }),
+      });
+      await ctx.runMutation(internal.objects.retyped, {
+        id,
+        key,
+        contentType,
+        etag,
+      });
+      return null;
+    } catch (e) {
+      throw scrubError(e, secrets);
+    }
+  },
+});
+
+/** The copy succeeded: the row takes the new type and etag, if it still holds that key. */
+export const retyped = internalMutation({
+  args: {
+    id: v.id("objects"),
+    key: v.string(),
+    contentType: v.string(),
+    etag: v.string(),
+  },
+  returns: v.null(),
+  handler: async (ctx, { id, key, contentType, etag }) => {
+    const row = await ctx.db.get(id);
+    if (row?.status !== "ready" || row.key !== key) return null;
+    await ctx.db.patch(id, { contentType, etag, failure: undefined });
+    return null;
+  },
+});
+
+/** A type change whose retries ran out records why on the row; its type is unchanged. */
+export const retypeFinished = internalMutation({
+  args: vOnCompleteArgs(v.object({ id: v.id("objects") })),
+  returns: v.null(),
+  handler: async (ctx, { context, result }) => {
+    if (result.kind === "success") return null;
+    const row = await ctx.db.get(context.id);
+    if (row?.status !== "ready") return null;
+    const data =
+      result.kind === "failed"
+        ? (result.errorData as Partial<ObjectsErrorData> | undefined)
+        : undefined;
+    const why =
+      result.kind === "canceled"
+        ? "it was canceled"
+        : typeof data?.message === "string"
+          ? data.message
+          : result.error;
+    await ctx.db.patch(row._id, {
+      failure: `the content type change failed: ${why}`,
+    });
+    return null;
+  },
+});

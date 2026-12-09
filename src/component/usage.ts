@@ -124,3 +124,18 @@ export async function adjust(
     await write(ctx, store.name, s.scope, tenant, s.owner, next, row);
   }
 }
+
+/**
+ * The bytes a row holds against its store's quota: its real size once
+ * verified, else the declared one; while a replacement is open, the larger
+ * of the old and the new (both may be stored at once).
+ */
+export function heldBytes(row: {
+  size?: number;
+  declaredSize?: number;
+  replacing?: { declaredSize?: number };
+}): number {
+  const base = row.size ?? row.declaredSize ?? 0;
+  const next = row.replacing?.declaredSize;
+  return next === undefined ? base : Math.max(base, next);
+}

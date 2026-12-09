@@ -6,12 +6,14 @@ import { assertSafeKey, keyUnderPrefix } from "../shared/keys.js";
 import {
   MAX_BATCH,
   type ObjectId,
+  type ObjectRef,
   ObjectsError,
   type RuntimeConfig,
   type UploadTarget,
 } from "../shared/types.js";
 import {
   vCompletedParts,
+  vObjectRef,
   vRuntimeConfig,
   vUploadTarget,
 } from "../shared/validators.js";
@@ -30,9 +32,14 @@ import {
   storeOf,
 } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
-import { LIVE, rowsAtKey } from "./queries.js";
-import { reserve } from "./usage.js";
-import { type CompletedParts, enqueueVerify, essence } from "./verify.js";
+import { LIVE, resolveRef, rowsAtKey } from "./queries.js";
+import { adjust, heldBytes, reserve } from "./usage.js";
+import {
+  awaited,
+  type CompletedParts,
+  enqueueVerify,
+  essence,
+} from "./verify.js";
 
 function checkSize(store: NamedStore, size: number | undefined): void {
   if (size === undefined) return;
@@ -48,7 +55,7 @@ function checkSize(store: NamedStore, size: number | undefined): void {
   }
 }
 
-function checkType(store: NamedStore, contentType: string): void {
+export function checkType(store: NamedStore, contentType: string): void {
   const type = essence(contentType);
   if (!/^[^\s/]+\/[^\s/]+$/.test(type)) {
     throw new ObjectsError(
@@ -208,6 +215,7 @@ export async function insertPending(
       : { contentDisposition: input.contentDisposition }),
     ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
     ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+    ...(input.key === undefined ? { componentKey: true } : {}),
   });
   let key = input.key;
   // Every S3 store keys by `keyPrefix + id` by default (`appKeys: false` only
@@ -232,10 +240,10 @@ type Signer = (
     /**
      * No object should be at the key, so the PUT may carry `If-None-Match: *`
      * (where the store honours it) and the link can't overwrite once used.
-     * Only `insertPending`'s `fresh` may set it. Task 9's `replace`: with an
-     * app key it overwrites the same key and must pass `false`; with a
-     * component key it writes a fresh key and may pass `true`. Server-side
-     * writes (put, copy, restore) never sign the condition.
+     * Only `insertPending`'s `fresh` may set it, and `replace` to a
+     * component key's fresh key; `replace` to an app key overwrites the
+     * same key and passes `false`. Server-side writes (put, copy, restore)
+     * never sign the condition.
      */
     fresh: boolean;
   },
@@ -405,6 +413,135 @@ export const createBatch = mutation({
   },
 });
 
+const describeRef = (ref: ObjectRef | string) =>
+  typeof ref === "string"
+    ? `id ${ref}`
+    : `key "${ref.key}" in store "${ref.store}"`;
+
+/**
+ * A key no version of `row` has used: `keyPrefix + id + "." + time`, so a
+ * component key stays under the prefix and tied to its row.
+ */
+function freshKey(store: NamedStore, row: Doc<"objects">, now: number) {
+  const base = `${store.config.keyPrefix}${row._id}.${now.toString(36)}`;
+  const used = new Set([row.key, ...(row.strays ?? [])]);
+  let key = base;
+  for (let n = 2; used.has(key); n++) key = `${base}-${n}`;
+  return key;
+}
+
+/**
+ * Starts replacing a `ready` object, keeping its id (spec "Replacing an
+ * object"), and returns where the new version goes: a single PUT (S3, for
+ * the store's `uploadTtl`) or an upload URL (Convex). Report it sent with
+ * `complete` and the row's id (the sweep settles it otherwise, after the
+ * store's `pendingTtl`). Until the new version is verified the row serves
+ * the old one.
+ *
+ * A component-chosen key (and every Convex object) gets the new version at
+ * a fresh key, signed `If-None-Match: *` where the store honours it; on
+ * verification the row moves to it and the old key is deleted, so a failed
+ * replace leaves the old version intact. An app-chosen key is overwritten in
+ * place (never conditional): the row is `replacing`, and if verification
+ * fails it is `failed`, its previous version overwritten.
+ *
+ * Refused on an `immutable` store (`IMMUTABLE`), and while a replacement is
+ * being verified (`NOT_READY`); one not yet reported is superseded, to the
+ * same key. The quota holds the larger of the old and new sizes until the
+ * new one is verified. Uploads past the multipart threshold start from an
+ * action, which `replace` is not (`CAPABILITY`).
+ */
+export const replace = mutation({
+  args: {
+    config: vRuntimeConfig,
+    ref: vObjectRef,
+    contentType: v.string(),
+    size: v.number(),
+    expiresAt: v.optional(v.number()),
+  },
+  returns: v.object({ id: v.string(), target: vUploadTarget }),
+  handler: async (ctx, { config, ref, contentType, size, expiresAt }) => {
+    await recordConfig(ctx, config);
+    const row = await resolveRef(ctx, ref);
+    if (row === null) {
+      throw new ObjectsError("NOT_FOUND", `no object at ${describeRef(ref)}`);
+    }
+    const found = await configForRow(ctx, row);
+    if (found === null) {
+      throw new Error(
+        `object ${row._id}: the config it was created under is missing`,
+      );
+    }
+    const { store } = found;
+    if (store.config.immutable) {
+      throw new ObjectsError(
+        "IMMUTABLE",
+        `store "${store.name}" is immutable: its objects can't be replaced`,
+      );
+    }
+    const open = row.replacing;
+    if (
+      (row.status !== "ready" && row.status !== "replacing") ||
+      open?.completedBy !== undefined
+    ) {
+      throw new ObjectsError(
+        "NOT_READY",
+        open?.completedBy !== undefined
+          ? `object ${row._id} is verifying its replacement`
+          : `object ${row._id} is ${row.status}: only a ready object can be replaced`,
+      );
+    }
+    checkSize(store, size);
+    checkType(store, contentType);
+    checkSinglePut(store, size);
+    const delta =
+      heldBytes({ ...row, replacing: { declaredSize: size } }) - heldBytes(row);
+    if (delta > 0) {
+      await reserve(ctx, store, row.tenant, row.owner, delta, 0, "bytes");
+    } else if (delta < 0) {
+      await adjust(ctx, store, row.tenant, row.owner, { bytes: delta });
+    }
+
+    const now = Date.now();
+    const convex = store.adapter.uploadUrl !== undefined;
+    const inPlace = !convex && row.componentKey !== true;
+    // A superseded replacement's key may already hold its bytes.
+    const key = convex
+      ? undefined
+      : inPlace
+        ? row.key
+        : (open?.key ?? freshKey(store, row, now));
+    const fresh = !inPlace && open === undefined;
+    const pendingExpiresAt = now + store.config.pendingTtl * 1000;
+    await ctx.db.patch(row._id, {
+      ...(inPlace ? { status: "replacing" as const } : {}),
+      failure: undefined,
+      replacing: {
+        declaredSize: size,
+        contentType,
+        startedAt: now,
+        pendingExpiresAt,
+        ...(key === undefined ? {} : { key }),
+        ...(expiresAt === undefined ? {} : { expiresAt }),
+      },
+    });
+    await ctx.scheduler.runAt(pendingExpiresAt, internal.housekeeping.due, {
+      id: row._id,
+    });
+    const sign = await signer(ctx, found.config, store, row.tenant);
+    const headers = {
+      contentType,
+      ...(row.contentDisposition === undefined
+        ? {}
+        : { contentDisposition: row.contentDisposition }),
+    };
+    return {
+      id: row._id as unknown as ObjectId,
+      target: await sign(key, headers, { size, fresh }),
+    };
+  },
+});
+
 /**
  * The part size and count for an upload of `size` bytes: the store's
  * `partSize`, raised to the provider's minimum and until the parts fit
@@ -540,8 +677,9 @@ export const startMultipart = action({
  * Reports uploads as sent and queues their verification on the `verify`
  * pool, one job per id (at most 500 per call). A multipart upload passes its
  * part etags and a Convex upload its storage id (which becomes its key),
- * each with one id only. Every id must name a `pending` row (`NOT_FOUND`
- * otherwise); one already reported is not queued again.
+ * each with one id only. Every id must name a `pending` row or one with an
+ * open replacement (`NOT_FOUND` otherwise); one already reported is not
+ * queued again.
  */
 export const complete = mutation({
   args: {
@@ -566,11 +704,15 @@ export const complete = mutation({
     for (const raw of unique) {
       const id = ctx.db.normalizeId("objects", raw);
       const row = id === null ? null : await ctx.db.get(id);
-      if (row === null || row.status !== "pending") {
-        throw new ObjectsError("NOT_FOUND", `no pending upload with id ${raw}`);
+      const upload = row === null ? null : awaited(row);
+      if (row === null || upload === null) {
+        throw new ObjectsError(
+          "NOT_FOUND",
+          `no pending upload or replacement with id ${raw}`,
+        );
       }
       // Already reported (a worker's retry): its verification is queued.
-      if (row.completedBy !== undefined) continue;
+      if (upload.completedBy !== undefined) continue;
       const found = await configForRow(ctx, row);
       if (found === null) {
         throw new Error(
@@ -578,13 +720,31 @@ export const complete = mutation({
         );
       }
       const { store } = found;
-      const patch: Partial<Doc<"objects">> = { completedBy: "app" };
-      if (store.adapter.uploadUrl) {
-        patch.key = await checkStorageId(ctx, row, storageId);
-      } else if (storageId !== undefined) {
+      if (storageId !== undefined && !store.adapter.uploadUrl) {
         throw new Error(
           `upload ${raw} is in S3 store "${row.store}": a storageId is only for Convex stores`,
         );
+      }
+      if (row.replacing !== undefined && upload.replacement) {
+        if (parts !== undefined) {
+          throw new Error(`upload ${raw} is not multipart: it takes no parts`);
+        }
+        const key = store.adapter.uploadUrl
+          ? await checkStorageId(ctx, row, storageId, row.replacing.startedAt)
+          : row.replacing.key;
+        await ctx.db.patch(row._id, {
+          replacing: {
+            ...row.replacing,
+            completedBy: "app",
+            ...(key === undefined ? {} : { key }),
+          },
+        });
+        jobs.push({ id: row._id });
+        continue;
+      }
+      const patch: Partial<Doc<"objects">> = { completedBy: "app" };
+      if (store.adapter.uploadUrl) {
+        patch.key = await checkStorageId(ctx, row, storageId, row.createdAt);
       }
       if (row.uploadId !== undefined && parts === undefined) {
         throw new Error(
@@ -604,14 +764,15 @@ export const complete = mutation({
 
 /**
  * The storage id a Convex upload reports, checked to be a file of this
- * component that was stored after the upload was created and that no live
- * row in any Convex store holds: a caller can't claim a file another upload
- * stored, or one that predates its own.
+ * component that was stored after the upload was created (`since`) and that
+ * no live row in any Convex store holds: a caller can't claim a file another
+ * upload stored, or one that predates its own.
  */
 async function checkStorageId(
   ctx: MutationCtx,
   row: Doc<"objects">,
   storageId: string | undefined,
+  since: number,
 ): Promise<string> {
   if (storageId === undefined) {
     throw new Error(
@@ -623,7 +784,7 @@ async function checkStorageId(
   if (file === null) {
     throw new ObjectsError("NOT_FOUND", `no Convex file with id ${storageId}`);
   }
-  if (file._creationTime < row.createdAt) {
+  if (file._creationTime < since) {
     throw new ObjectsError(
       "KEY_INVALID",
       `Convex file ${storageId} was stored before upload ${row._id} was created`,

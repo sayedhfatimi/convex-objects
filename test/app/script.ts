@@ -18,14 +18,18 @@ export const script: {
   respond: (call: CredentialsCall) => unknown;
   /** Every event the test app's `onUploaded` hook received, in order. */
   uploaded: Record<string, unknown>[];
+  /** Every event the test app's `onDeleted` hook received, in order. */
+  deleted: Record<string, unknown>[];
 } = {
   calls: [],
   respond: () => TEST_CREDENTIALS,
   uploaded: [],
+  deleted: [],
 };
 
 export function resetScript() {
   script.calls = [];
   script.respond = () => TEST_CREDENTIALS;
   script.uploaded = [];
+  script.deleted = [];
 }
