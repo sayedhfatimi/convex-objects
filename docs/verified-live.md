@@ -1,0 +1,77 @@
+# Verified live, and what is not yet
+
+This page lists what has been checked against real providers and a real Convex backend, what has not yet, and how the live probes that settle it are run.
+
+Every preset is **experimental** until its live probe passes; [Capabilities](providers/README.md) marks each one, and only a preset whose every probe passed is marked supported.
+
+## Checked so far
+
+Against real MinIO and MaxIO servers (the local containers `scripts/s3-up.sh` starts), by the provider integration suite (`bun run test:integration`):
+
+- signed `PUT` and `GET`, keys with spaces, `+`, `=` and Unicode round-tripping exactly, multipart uploads through part links, server-side copies and part copies, ranged reads, list paging and batch deletes;
+- each capability the two presets claim: on MinIO a signed `Content-Type`, `content-length` and `If-None-Match: *` are each enforced (a body of another length gets 403, a second `PUT` 412), download file names are honoured and stored headers kept; on MaxIO a presigned `PUT` signing any header but `host` is refused, so none of those is claimed, and a `cacheControl` store is refused;
+- the bucket check's results on a bucket without CORS, with a wrong secret (scrubbed from the error) and with a missing bucket.
+
+On a self-hosted Convex backend (the signing spike, `convex` 1.51.1):
+
+- upload links signed inside a component mutation and download links inside a component query work, and the app's `credentials` query is callable from both;
+- two calls in one five-minute bucket sign the identical URL, and a subscribed query is not re-run when the bucket rolls over (hence `useTimeBucket()`);
+- a 300 MiB object streams from one bucket into another through a component action with flat memory, and 200 MiB streams into Convex file storage;
+- `convex export --include-file-storage` and `convex import` carry the component's tables and files ([Self-hosting](self-hosting.md#export-and-import)).
+
+On the example app with a local deployment: single and multipart browser uploads to MinIO through `useUpload`, download links, a move to Convex storage keeping the id, and delete.
+
+## Not yet verified live
+
+- **Amazon S3, Cloudflare R2 and Backblaze B2**: no probe has run against them yet. Their capabilities come from their documentation; `conditionalPut` on S3 and R2 in particular is documented, not proven.
+- **DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage** and `custom` stores: not probed, and not planned before 0.1.0.
+- **Convex's cloud**: transactional signing has run on a self-hosted backend only.
+- **Convex storage's upload size limit**: `maxSinglePut` is a 2 GiB placeholder.
+- **MaxIO CORS**: MaxIO answered the example page's CORS preflight with 403, so browser uploads to it are unverified.
+
+## Running the live probes
+
+The probes run on the example app ([`example/convex/probes.ts`](../example/convex/probes.ts) and the page in [`example/web`](../example/web)) on a **cloud** Convex dev deployment, which also covers transactional signing on Convex's cloud. Each S3 store needs a bucket, a key limited to it, and a CORS rule for the example page's origin, `http://localhost:5173`:
+
+- `AllowedMethods`: `PUT`, `GET`.
+- `AllowedHeaders`: `content-type` and `if-none-match`.
+- `ExposeHeaders`: `ETag`.
+
+One bucket is left without CORS on purpose, so the bucket check's failure and its fix can be seen.
+
+| Store                    | Where                                                                        | Bucket                               | Key scope                                                                                                                                                                              | Example app env vars                                                     |
+| ------------------------ | ---------------------------------------------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `s3`                     | a throwaway bucket and IAM user in Plutarc's AWS account, deleted afterwards | a new bucket, Block Public Access on | an IAM user whose only policy is `s3:ListBucket` and `s3:GetBucketCORS` on the bucket, and `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload` on its objects | `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`     |
+| `r2`                     | the maintainer's own Cloudflare account                                      | a new bucket                         | an API token with Object Read & Write on that bucket only                                                                                                                              | `R2_BUCKET`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` |
+| `b2`                     | the maintainer's own Backblaze account                                       | a new private bucket                 | an application key restricted to that bucket, read and write                                                                                                                           | `B2_BUCKET`, `B2_REGION`, `B2_KEY_ID`, `B2_APPLICATION_KEY`              |
+| `local` (MinIO), `maxio` | local containers                                                             | `co-test`, created by the script     | the containers' throwaway root user                                                                                                                                                    | printed by `scripts/probes-up.sh`                                        |
+| `convex`                 | the dev deployment's own file storage                                        | none                                 | none                                                                                                                                                                                   | none                                                                     |
+
+[Buckets](get-started/buckets.md) has each provider's CORS rule and key in detail; on B2, set the rule with B2's own operation names (`s3_put`, `s3_get`, `s3_head`). MinIO and MaxIO start with one command, which also prints their env lines and the page's sign-in key:
+
+```sh
+scripts/probes-up.sh | while IFS='=' read -r name value; do
+  bunx convex env set "$name" "$value"
+done
+```
+
+Then, per store:
+
+1. `bunx convex run probes:checkAll '{"origins":["http://localhost:5173"]}'`: green on each configured bucket, and red with the right fix on the one without CORS.
+2. On the page (`bun run dev:web`): a single and a multipart upload (from 16 MiB), a download, a download with a file name where the provider has `responseOverrides`, and a delete.
+3. `bunx convex run probes:putListCopyDelete '{"store":"r2"}'`: a server-side put to an awkward key, a listing, a copy read back byte for byte.
+4. `bunx convex run probes:crossProviderMove '{"from":"r2","to":"b2"}'` and back, and from `convex` to `r2`: the id unchanged and the bytes equal.
+
+A preset is marked supported only when all of these pass on it; a capability a probe disproves is changed, with a test, before release. The results are recorded on this page.
+
+### Cleaning up the AWS probe
+
+The S3 bucket and IAM user exist only for the probe. Afterwards, in the same account:
+
+1. Empty the bucket: `aws s3 rm s3://BUCKET --recursive`.
+2. Abort any multipart upload left open: `aws s3api list-multipart-uploads --bucket BUCKET`, then `aws s3api abort-multipart-upload --bucket BUCKET --key KEY --upload-id ID` for each.
+3. Delete the bucket: `aws s3api delete-bucket --bucket BUCKET`.
+4. Delete the IAM user's access keys: `aws iam list-access-keys --user-name USER`, then `aws iam delete-access-key --user-name USER --access-key-id ID`.
+5. Delete its inline policy (`aws iam delete-user-policy --user-name USER --policy-name POLICY`), or detach any managed one, then the user: `aws iam delete-user --user-name USER`.
+6. Remove the four `S3_*` variables from the dev deployment (`bunx convex env remove S3_BUCKET`, and so on) and from any local file they were copied into.
+7. Check nothing else was created: no other bucket, user, role or policy from the session.

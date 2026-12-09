@@ -1,0 +1,96 @@
+# Housekeeping
+
+This page covers what happens to objects over time: expiry, deletes and their tombstones, uploads nobody finished, and deleting everything under a prefix.
+
+None of it needs a cron of yours. Each object schedules its own next check (when its upload runs out, when it expires, when its tombstone is due for purging), so nothing scans the register.
+
+## Expiry
+
+An object can carry an `expiresAt` (milliseconds since the epoch), and a store can give every new object one with `expireAfter`. When it comes, the object is deleted exactly as `delete` would delete it: its bytes go, it becomes a tombstone and `onDeleted` runs.
+
+```ts
+/** Short-lived files: each is deleted a week after its upload. */
+export const scratch: StoreInput = {
+  provider: "r2",
+  accountId: "your-cloudflare-account-id",
+  bucket: "my-app-scratch",
+  keyPrefix: "tmp/",
+  expireAfter: "7d",
+};
+```
+
+An upload's own `expiresAt` wins over the store's `expireAfter`:
+
+```ts
+/** A scratch upload that lives a day, not the store's week. */
+export const startScratchUpload = mutation({
+  args: { contentType: v.string(), size: v.number() },
+  handler: async (
+    ctx,
+    { contentType, size },
+  ): Promise<{ id: ObjectId; target: UploadTarget }> => {
+    const owner = await ownerOf(ctx);
+    return await objects.createUpload(ctx, {
+      store: "scratch",
+      owner,
+      contentType,
+      size,
+      expiresAt: Date.now() + 24 * 60 * 60_000,
+    });
+  },
+});
+```
+
+`expireAfter` counts from when the first upload is verified, and applies at the first upload only. A `replace` keeps the expiry the object had (or none) unless it passes its own `expiresAt`, which takes effect once the new version is verified. A move keeps the object's expiry too.
+
+## Deletes and tombstones
+
+`delete` (and `deleteMany`, 500 per transaction, split from an action) takes ids or `{ store, key, tenant? }` refs:
+
+```ts
+/** Deletes the caller's file: a tombstone once its bytes are gone. */
+export const deleteFile = mutation({
+  args: { id: v.string() },
+  handler: async (ctx, { id }): Promise<null> => {
+    await requireMine(ctx, id);
+    await objects.delete(ctx, id as ObjectId);
+    return null;
+  },
+});
+```
+
+The object becomes `deleting` at once, so it gets no more links, and the provider delete is queued. It is retried until it succeeds (after the retries run out, again an hour later, and so on). Then the object becomes a **tombstone** (`deleted`), its quota is released and `onDeleted` runs. An unknown ref, or an object already deleting or deleted, is left alone, so a repeated delete is harmless. A `pending` upload can be deleted too: its multipart upload, if any, is aborted.
+
+Tombstones stay listable for the store's `tombstoneRetention` (30 days by default), so your app can see what was removed and when, and are then purged. A failed upload is kept the same way once its stray bytes are cleaned up.
+
+## Uploads nobody finished
+
+A `pending` object whose `pendingTtl` (24 hours by default) runs out is swept: if valid bytes arrived, it completes as if `completeUpload` had been called (`completedBy: "sweep"`); otherwise any multipart upload is aborted, stray bytes are deleted and the object fails. An upload whose single-`PUT` link is still live waits until it expires first. Keep `pendingTtl` longer than your slowest upload plus its report.
+
+Convex storage has one more sweep, for files uploaded and never registered: [Convex file storage](get-started/convex-storage.md#files-nobody-finished).
+
+## Delete a prefix
+
+`deletePrefix` deletes every registered object under a prefix whose tenant is the one passed, as a job over the register (never the provider's listing), and returns its id:
+
+```ts
+/** Deletes everything the tenant has under one project, as a job. */
+export const deleteProject = mutation({
+  args: { project: v.string() },
+  handler: async (ctx, { project }): Promise<string> => {
+    const { tenant } = await memberOf(ctx);
+    if (project === "" || project.includes("/")) {
+      throw new Error("not a project name");
+    }
+    return await objects.deletePrefix(ctx, {
+      store: "team",
+      prefix: `${tenant}/projects/${project}/`,
+      tenant,
+    });
+  },
+});
+```
+
+Each object is deleted as `delete` deletes it, and keys go to the provider in batches of 1000 where it supports batch deletes. The job is **`done` only once every object it took is a tombstone**, so when it reports done the bytes are gone. A provider delete that keeps failing keeps the job `running`, retried hourly, with that object's item `queued`.
+
+It deletes only what is registered. Bytes nobody registered stay in the bucket; `reconcile` finds them ([Adoption](adoption.md#find-drift)).
