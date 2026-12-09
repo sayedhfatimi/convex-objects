@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Start (or reuse) local MinIO and MaxIO for the S3 integration tests, create a
+# test bucket on each and print one `S3_TEST_TARGETS=<json>` line for both (raw,
+# so CI can append it to $GITHUB_ENV as is):
+#
+#   export S3_TEST_TARGETS="$(scripts/s3-up.sh | sed -n 's/^S3_TEST_TARGETS=//p')"
+#   bun run test:integration
+#
+# The credentials are throwaway test values for these local containers only.
+# The containers keep running; remove them with `docker rm -f co-minio co-maxio`.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+ACCESS_KEY="co-test-admin"
+SECRET_KEY="co-test-secret-0123456789"
+BUCKET="co-test"
+MINIO_PORT="${CO_MINIO_PORT:-19100}"
+MAXIO_PORT="${CO_MAXIO_PORT:-19200}"
+
+start() { # name image port [args...]
+  local name="$1" image="$2" port="$3"
+  shift 3
+  if [ -n "$(docker ps -q --filter "name=^${name}$")" ]; then
+    echo "reusing ${name}" >&2
+    return
+  fi
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker run -d --name "$name" -p "127.0.0.1:${port}:9000" \
+    -e MINIO_ROOT_USER="$ACCESS_KEY" -e MINIO_ROOT_PASSWORD="$SECRET_KEY" \
+    "$image" "$@" >/dev/null
+  echo "started ${name} on 127.0.0.1:${port}" >&2
+}
+
+wait_up() { # port
+  for _ in $(seq 1 60); do
+    # Any HTTP reply (even 403) means the server is accepting requests.
+    if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1/")" != "000" ]; then
+      return
+    fi
+    sleep 0.5
+  done
+  echo "nothing answering on 127.0.0.1:$1" >&2
+  exit 1
+}
+
+start co-minio cgr.dev/chainguard/minio "$MINIO_PORT" server /data
+start co-maxio ghcr.io/coollabsio/maxio "$MAXIO_PORT"
+wait_up "$MINIO_PORT"
+wait_up "$MAXIO_PORT"
+
+# Create the bucket on each with a signed PUT (200 created, 409 already there).
+for port in "$MINIO_PORT" "$MAXIO_PORT"; do
+  S3_ENDPOINT="http://127.0.0.1:${port}" S3_BUCKET="$BUCKET" \
+    S3_ACCESS_KEY="$ACCESS_KEY" S3_SECRET_KEY="$SECRET_KEY" bun --eval '
+      import { AwsClient } from "aws4fetch";
+      const e = process.env;
+      const aws = new AwsClient({ accessKeyId: e.S3_ACCESS_KEY, secretAccessKey: e.S3_SECRET_KEY, service: "s3", region: "us-east-1", retries: 0 });
+      const res = await aws.fetch(`${e.S3_ENDPOINT}/${e.S3_BUCKET}`, { method: "PUT" });
+      if (res.status !== 200 && res.status !== 409) {
+        console.error(`bucket on ${e.S3_ENDPOINT}: HTTP ${res.status} ${await res.text()}`);
+        process.exit(1);
+      }
+    '
+done
+
+target() { # name preset port
+  printf '{"name":"%s","preset":"%s","endpoint":"http://127.0.0.1:%s","accessKeyId":"%s","secretAccessKey":"%s","bucket":"%s"}' \
+    "$1" "$2" "$3" "$ACCESS_KEY" "$SECRET_KEY" "$BUCKET"
+}
+
+echo "S3_TEST_TARGETS=[$(target minio minio "$MINIO_PORT"),$(target maxio maxio "$MAXIO_PORT")]"

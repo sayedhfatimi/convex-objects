@@ -1,25 +1,33 @@
 import type { StoreConfig } from "../shared/types.js";
-import { adapterKindOf } from "./presets.js";
+import { adapterKindOf, capabilitiesOf } from "./presets.js";
+import { createS3Adapter } from "./s3/index.js";
 import type { ObjectAdapter } from "./types.js";
 
 export { capabilitiesOf } from "./presets.js";
 
 export type AdapterKind = "s3" | "convex";
 
-const adapters = new Map<AdapterKind, ObjectAdapter>();
+/** Built-in adapters, made per store (an S3 store's capabilities shape its adapter). */
+const builtIn: Partial<
+  Record<AdapterKind, (store: StoreConfig) => ObjectAdapter>
+> = {
+  s3: (store) => createS3Adapter(capabilitiesOf(store)),
+};
 
-/** Tasks 4 and 5 plug the S3 and Convex adapters in here. */
+const registered = new Map<AdapterKind, ObjectAdapter>();
+
+/** Replaces the adapter of a kind for every store (tests plug the fake in here; Task 5 the Convex adapter). */
 export function registerAdapter(
   kind: AdapterKind,
   adapter: ObjectAdapter,
 ): void {
-  adapters.set(kind, adapter);
+  registered.set(kind, adapter);
 }
 
 /** Convex file storage has its own adapter; every other provider speaks S3. */
 export function adapterFor(store: StoreConfig): ObjectAdapter {
   const kind: AdapterKind = adapterKindOf(store);
-  const adapter = adapters.get(kind);
+  const adapter = registered.get(kind) ?? builtIn[kind]?.(store);
   if (!adapter) throw new Error(`no ${kind} adapter registered`);
   return adapter;
 }
