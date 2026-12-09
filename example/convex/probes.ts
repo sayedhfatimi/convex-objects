@@ -5,7 +5,8 @@
  *
  * - `putListCopyDelete { store }`: a server-side put to an awkward key
  *   (space, `+`, unicode, `=`), a provider listing, a copy read back byte
- *   for byte, then both deleted. Needs an S3 store (`appKeys`, `list`).
+ *   for byte, then both deleted. S3 stores only (`appKeys`, `list`): on
+ *   `convex` it refuses up front.
  * - `crossProviderMove { from, to, bytes? }`: puts `bytes` (default 1 MiB, at
  *   most 5 MiB) on `from`, moves it to `to`, checks the id is unchanged and
  *   the bytes read back equal, then deletes it. `from` may be `convex`.
@@ -27,7 +28,7 @@ import type {
   ObjectInfo,
 } from "../../src/client/index.js";
 import { type ActionCtx, internalAction } from "./_generated/server";
-import { objects, storeNames } from "./objects";
+import { objects, providerOf, storeNames } from "./objects";
 
 const OWNER = "probes";
 const MiB = 1024 ** 2;
@@ -78,6 +79,14 @@ export const putListCopyDelete = internalAction({
     listed: string[];
     copy: { job: JobStatus; key?: string; bytesEqual: boolean };
   }> => {
+    // App-chosen keys and the provider listing: S3 stores have both.
+    const provider = providerOf(store);
+    if (provider === undefined) throw new Error(`no store "${store}"`);
+    if (provider === "convex") {
+      throw new Error(
+        `putListCopyDelete is for S3 stores only (it writes an app-chosen key and lists the bucket): "${store}" is Convex storage`,
+      );
+    }
     const prefix = `probes/${Date.now()}/`;
     const key = `${prefix}venue=a b+ü.txt`;
     const body = new TextEncoder().encode(

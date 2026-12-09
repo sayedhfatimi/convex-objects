@@ -6,7 +6,7 @@ import type {
   UploadTarget,
 } from "../../src/client/index.js";
 import { action, mutation, type QueryCtx, query } from "./_generated/server";
-import { objects, storeNames } from "./objects";
+import { fileNameStoreNames, objects, storeNames } from "./objects";
 
 /**
  * What the example page calls. Every function takes the owner from
@@ -45,6 +45,12 @@ async function requireOwn(
 export const stores = query({
   args: {},
   handler: async (): Promise<string[]> => storeNames,
+});
+
+/** The declared stores whose download links can carry a file name (`responseOverrides`). */
+export const fileNameStores = query({
+  args: {},
+  handler: async (): Promise<string[]> => fileNameStoreNames,
 });
 
 /**

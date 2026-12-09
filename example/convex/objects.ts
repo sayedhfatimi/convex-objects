@@ -6,6 +6,7 @@ import {
 } from "../../src/client/index.js";
 import { components, internal } from "./_generated/api";
 import { internalQuery } from "./_generated/server";
+import { FILE_NAME_PROVIDERS } from "./fileNames";
 
 const env = process.env;
 
@@ -82,6 +83,15 @@ const stores: Record<string, StoreInput> = {
 
 /** The stores this deployment declares, in declaration order. */
 export const storeNames: string[] = Object.keys(stores);
+
+/** A declared store's provider, or `undefined` for a name not declared. */
+export const providerOf = (name: string): string | undefined =>
+  stores[name]?.provider;
+
+/** The declared stores whose download links can carry a file name. */
+export const fileNameStoreNames: string[] = storeNames.filter((name) =>
+  FILE_NAME_PROVIDERS.has(stores[name]?.provider ?? ""),
+);
 
 export const objects = new Objects(components.objects, {
   credentials: internal.objects.credentials,

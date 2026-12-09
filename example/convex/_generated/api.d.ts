@@ -10,6 +10,7 @@
 
 import type * as auth from "../auth.js";
 import type * as backendProbes from "../backendProbes.js";
+import type * as fileNames from "../fileNames.js";
 import type * as guides_profilePictures from "../guides/profilePictures.js";
 import type * as guides_videoUploads from "../guides/videoUploads.js";
 import type * as guides_workerOutputs from "../guides/workerOutputs.js";
@@ -31,6 +32,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   backendProbes: typeof backendProbes;
+  fileNames: typeof fileNames;
   "guides/profilePictures": typeof guides_profilePictures;
   "guides/videoUploads": typeof guides_videoUploads;
   "guides/workerOutputs": typeof guides_workerOutputs;
