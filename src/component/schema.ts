@@ -117,6 +117,12 @@ export default defineSchema({
     ),
     /** When a tombstone or a cleaned-up failure is purged from the register. */
     purgeAt: v.optional(v.number()),
+    /**
+     * The row a move left at the old store and key, being deleted: the
+     * object (this id) it was moved to. The app never sees such a row (not
+     * by id, key or owner); it is purged once its strays are cleaned.
+     */
+    movedTo: v.optional(v.id("objects")),
   })
     // Point lookups and prefix ranges; the few rows per key (a live one plus
     // tombstones and failures) are filtered by status after the read.
@@ -207,6 +213,8 @@ export default defineSchema({
       ),
     ),
     partSize: v.optional(v.number()),
+    /** A restore's replacement attempt (`objects.replacing.attempt`), so a failure settles only its own. */
+    attempt: v.optional(v.string()),
   }).index("by_job_status", ["jobId", "status"]),
 
   /** Every distinct config the app has passed; the newest is the current one. */

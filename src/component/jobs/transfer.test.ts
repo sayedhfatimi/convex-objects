@@ -40,7 +40,45 @@ function twoProviders(other: Record<string, unknown> = {}) {
     if (obj) obj.size = size;
     return made;
   };
-  return { ...h, far, big };
+  /**
+   * Makes part `n` of the far side's multipart uploads fail once, and
+   * returns a runner that drives the job until it has, stopping short of
+   * the retry (at least half a second away).
+   */
+  const failPartOnce = (n: number) => {
+    let failed = false;
+    const uploadPart = far.uploadPart.bind(far);
+    far.uploadPart = async (ctx, key, uploadId, part, body, length) => {
+      if (part === n && !failed) {
+        failed = true;
+        throw new ObjectsError(
+          "PROVIDER",
+          "InternalError (HTTP 500)",
+          undefined,
+          { status: 500 },
+        );
+      }
+      return uploadPart(ctx, key, uploadId, part, body, length);
+    };
+    return async () => {
+      for (let i = 0; i < 1000 && !failed; i++) {
+        await h.settle(10);
+        vi.advanceTimersByTime(10);
+      }
+      await h.settle(100);
+    };
+  };
+  /** The far side's joins report the size the source stands for. */
+  const joinAs = (size: number) => {
+    const complete = far.completeMultipart.bind(far);
+    far.completeMultipart = async (ctx, key, uploadId, parts) => {
+      const r = await complete(ctx, key, uploadId, parts);
+      const obj = far.objects.get(key);
+      if (obj) obj.size = size;
+      return r;
+    };
+  };
+  return { ...h, far, big, failPartOnce, joinAs };
 }
 
 describe("streamCopy", () => {
@@ -200,5 +238,134 @@ describe("streamCopy", () => {
       status: "done",
       progress: { objects: 1, bytes: 20 * MiB, failed: 0 },
     });
+  });
+
+  test("a same-provider copy keeps the store's cacheControl and the object's disposition", async () => {
+    const h = setup({
+      files: { ...minio, keyPrefix: "a/" },
+      backup: {
+        ...minio,
+        bucket: "bkt2",
+        keyPrefix: "b/",
+        cacheControl: "public, max-age=60",
+      },
+    });
+    const { id } = await h.ready(
+      { contentDisposition: 'attachment; filename="cat.png"' },
+      "hello",
+    );
+    const copy = vi.spyOn(h.fake, "copy");
+    await h.t.run((ctx) =>
+      h.objects.copy(ctx, { from: id, to: { store: "backup" } }),
+    );
+    await h.settle();
+    expect(copy).toHaveBeenCalledTimes(1);
+    const dest = (await h.rows("objects")).find((r) => r._id !== id);
+    expect(dest).toMatchObject({ status: "ready" });
+    expect(h.fake.objects.get(dest?.key as string)).toMatchObject({
+      contentType: "image/png",
+      cacheControl: "public, max-age=60",
+      contentDisposition: 'attachment; filename="cat.png"',
+    });
+  });
+
+  test("a source replaced between parts fails the copy, and the destination is cleaned", async () => {
+    const { t, fake, far, objects, big, rows, settle, joinAs } = twoProviders({
+      streamCopyMax: "5 MiB",
+      partSize: "5 MiB",
+    });
+    const { id, key } = await big(20 * MiB);
+    joinAs(20 * MiB);
+    // The source is overwritten in place once part 2 has landed.
+    const uploadPart = far.uploadPart.bind(far);
+    far.uploadPart = async (ctx, k, uploadId, n, body, length) => {
+      const etag = await uploadPart(ctx, k, uploadId, n, body, length);
+      const src = fake.objects.get(key);
+      if (n === 2 && src) {
+        fake.objects.set(key, {
+          ...src,
+          body: new Uint8Array(3),
+          etag: '"v2"',
+        });
+      }
+      return etag;
+    };
+    const jobId = await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "other" } }),
+    );
+    await settle();
+    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+      status: "failed",
+      error: expect.stringMatching(/source changed during the copy/),
+      progress: { objects: 0, failed: 1 },
+    });
+    const dest = (await rows("objects")).find((r) => r._id !== id);
+    expect(dest).toMatchObject({ status: "failed" });
+    // The open multipart was aborted and nothing was joined.
+    expect(far.uploads.size).toBe(0);
+    expect([...far.objects.keys()]).toEqual([]);
+  });
+
+  test("a copy whose destination key another object took is failed, not done", async () => {
+    const { t, objects, big, rows, settle, inComponent, failPartOnce, joinAs } =
+      twoProviders({ streamCopyMax: "5 MiB", partSize: "5 MiB" });
+    const { id } = await big(20 * MiB);
+    joinAs(20 * MiB);
+    const runToFailure = failPartOnce(3);
+    const jobId = await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "other" } }),
+    );
+    await runToFailure();
+    const dest = (await rows("objects")).find(
+      (r) => r._id !== id && r.store === "other",
+    );
+    await inComponent(async (ctx) => {
+      const db = ctx.db as unknown as {
+        insert(table: string, doc: Record<string, unknown>): Promise<string>;
+      };
+      const { _id, _creationTime, ...doc } = dest as Record<string, unknown>;
+      await db.insert("objects", { ...doc, status: "ready", size: 1 });
+    });
+    await settle();
+    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
+      status: "failed",
+      progress: { objects: 0, failed: 1 },
+    });
+    expect(await rows("jobItems")).toMatchObject([
+      { status: "failed", error: expect.stringMatching(/held by another/) },
+    ]);
+  });
+
+  test("a move whose source changed between its first and last step is not repointed", async () => {
+    for (const change of ["etag", "replacement"] as const) {
+      resetAdapters();
+      const h = twoProviders({ streamCopyMax: "5 MiB", partSize: "5 MiB" });
+      const { id, key } = await h.big(20 * MiB);
+      h.joinAs(20 * MiB);
+      const runToFailure = h.failPartOnce(3);
+      await h.t.run((ctx) =>
+        h.objects.move(ctx, { from: id, to: { store: "other" } }),
+      );
+      await runToFailure();
+      if (change === "etag") {
+        await h.inComponent((ctx) => ctx.db.patch(id, { etag: '"other"' }));
+      } else {
+        await h.t.run((ctx) =>
+          h.objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+        );
+      }
+      await h.settle();
+      expect(await h.rows("jobItems")).toMatchObject([
+        {
+          status: "failed",
+          error: "the object changed while it was moved",
+        },
+      ]);
+      expect(await h.row(id)).toMatchObject({ store: "files", key });
+      expect(h.fake.objects.has(key)).toBe(true);
+      const dest = (await h.rows("objects")).find((r) => r.store === "other");
+      expect(dest).toMatchObject({ status: "failed" });
+      expect([...h.far.objects.keys()]).toEqual([]);
+    }
   });
 });

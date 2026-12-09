@@ -1,76 +1,258 @@
 import { v } from "convex/values";
+import { adapterKindOf } from "../../providers/presets.js";
 import { ObjectsError } from "../../shared/types.js";
 import { vObjectRef, vRuntimeConfig } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
-import type { Doc, Id } from "../_generated/dataModel.js";
+import type { Id } from "../_generated/dataModel.js";
 import {
   type ActionCtx,
+  action,
   internalMutation,
   type MutationCtx,
-  mutation,
 } from "../_generated/server.js";
 import { configForRow, recordConfig, storeOf } from "../config.js";
+import { scrubError } from "../credentials.js";
+import { failReplacement } from "../replace.js";
 import { addStray, scheduleStrays, syncStrayKeys } from "../strays.js";
 import { checkSize } from "../uploadChecks.js";
 import { insertPending } from "../uploads.js";
-import { adjust, reserve } from "../usage.js";
+import { adjust, heldBytes, reserve, versionBytes } from "../usage.js";
+import { acceptUpload, rejectUpload } from "../verify.js";
 import { readyRow } from "./copy.js";
-import { createJob, enqueueStep, insertItem } from "./jobs.js";
-import { running } from "./sides.js";
-import type { Side } from "./transfer.js";
+import { createJob, insertItem, settleItem } from "./jobs.js";
+import { mismatch, running, side, sideOf, vSide } from "./sides.js";
+import { getFromUrl, putToUrl, urlSecrets } from "./transfer.js";
+import { checkUrl, type UrlPolicy } from "./urlGuard.js";
 
 /**
  * URL transfers (`copyToUrl`, `restoreFromUrl`, `createFromUrl`): one
- * object streamed to or from a URL in one request.
+ * object streamed to or from a URL the app passes, in one request, inline
+ * in the caller's action (a single URL can't resume, so one action's run
+ * time bounds it anyway). The URL and its headers are only ever arguments
+ * of that action: never in a job row, a pool's work or an error. Every URL
+ * goes through the SSRF guard (`urlGuard.ts`) unless the call opts out
+ * with `allowPrivateNetwork`. Each transfer has a job row (its status and
+ * progress); one whose action dies without reporting is failed, and what
+ * it wrote cleaned up, once `URL_DEADLINE_MS` has passed.
  */
 
-export type UrlParams = { url: string; headers?: Record<string, string> };
+/** After this, an inline transfer that never reported is failed: an action runs 10 minutes at most. */
+export const URL_DEADLINE_MS = 15 * 60_000;
+
+const vPolicy = { allowPrivateNetwork: v.optional(v.boolean()) };
+
+/** Starts an inline transfer's job, with its one item `running`, and its deadline. */
+async function startJob(
+  ctx: MutationCtx,
+  kind: "copyToUrl" | "restore" | "createFromUrl",
+  configHash: string,
+  params: Record<string, unknown>,
+  item: Parameters<typeof insertItem>[2],
+): Promise<{ jobId: Id<"jobs">; item: Id<"jobItems"> }> {
+  const jobId = await createJob(ctx, kind, configHash, params);
+  const id = await insertItem(ctx, jobId, { ...item, status: "running" });
+  await ctx.scheduler.runAfter(URL_DEADLINE_MS, internal.jobs.urls.expire, {
+    item: id,
+  });
+  return { jobId, item: id };
+}
+
+/**
+ * Fails an inline transfer's item and cleans up what it wrote: a created
+ * object still pending fails (its quota released, its bytes deleted); a
+ * restore's open replacement fails as a replace's would (in place, the
+ * object is `failed`, its previous version overwritten; on Convex the new
+ * file is deleted and the object keeps its old one). An item already
+ * settled is left alone, so usage is released once.
+ */
+async function failUrlItem(
+  ctx: MutationCtx,
+  id: Id<"jobItems">,
+  reason: string,
+): Promise<void> {
+  const live = await running(ctx, id);
+  if (live === null) return;
+  const { item, job } = live;
+  if (job.kind === "createFromUrl" && item.destId !== undefined) {
+    const dest = await ctx.db.get(item.destId);
+    if (dest?.status === "pending") {
+      await rejectUpload(ctx, { id: dest._id, reason, uploadOpen: true });
+    }
+  } else if (job.kind === "restore" && item.objectId !== undefined) {
+    const row = await ctx.db.get(item.objectId);
+    if (
+      row !== null &&
+      item.attempt !== undefined &&
+      row.replacing?.attempt === item.attempt
+    ) {
+      await failReplacement(ctx, row, reason, false);
+    }
+  }
+  await settleItem(ctx, id, { status: "failed", error: reason });
+}
+
+/** An inline transfer failed in its action: the item fails, its writes cleaned up. */
+export const fail = internalMutation({
+  args: { item: v.id("jobItems"), reason: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { item, reason }) => {
+    await failUrlItem(ctx, item, reason);
+    return null;
+  },
+});
+
+/** The deadline: an item still running has an action that died without reporting. */
+export const expire = internalMutation({
+  args: { item: v.id("jobItems") },
+  returns: v.null(),
+  handler: async (ctx, { item }) => {
+    await failUrlItem(
+      ctx,
+      item,
+      "the transfer did not finish within an action's run time",
+    );
+    return null;
+  },
+});
+
+/** A URL copy landed: the item is done. */
+export const done = internalMutation({
+  args: { item: v.id("jobItems"), bytes: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { item, bytes }) => {
+    if ((await running(ctx, item)) === null) return null;
+    await settleItem(ctx, item, { status: "done", bytes });
+    return null;
+  },
+});
+
+/** Fails the item with the scrubbed error, which the action then throws. */
+async function failed(
+  ctx: ActionCtx,
+  item: Id<"jobItems">,
+  e: unknown,
+  secrets: string[],
+): Promise<ObjectsError> {
+  const error = scrubError(e, secrets);
+  await ctx.runMutation(internal.jobs.urls.fail, {
+    item,
+    reason: error.data.message,
+  });
+  return error;
+}
+
+/** `copyToUrl`'s transaction: the object must be ready; its job starts. */
+export const startCopyToUrl = internalMutation({
+  args: { config: vRuntimeConfig, ref: vObjectRef },
+  returns: v.object({
+    jobId: v.id("jobs"),
+    item: v.id("jobItems"),
+    key: v.string(),
+    size: v.number(),
+    srcEtag: v.optional(v.string()),
+    source: vSide,
+  }),
+  handler: async (ctx, { config, ref }) => {
+    await recordConfig(ctx, config);
+    const row = await readyRow(ctx, ref);
+    const found = await configForRow(ctx, row);
+    const source = sideOf(found?.config ?? null, row.store, row.tenant);
+    if (source === undefined) {
+      throw new Error(`object ${row._id}: its config is missing`);
+    }
+    const size = row.size ?? 0;
+    const { jobId, item } = await startJob(
+      ctx,
+      "copyToUrl",
+      config.hash,
+      {},
+      {
+        key: row.key,
+        objectId: row._id,
+        size,
+        srcStore: row.store,
+        ...(row.etag === undefined ? {} : { srcEtag: row.etag }),
+      },
+    );
+    return {
+      jobId,
+      item,
+      key: row.key,
+      size,
+      source,
+      ...(row.etag === undefined ? {} : { srcEtag: row.etag }),
+    };
+  },
+});
 
 /**
  * Streams a registered object to a URL someone else signed (Publish's
  * backups: the instance never holds a backup credential), in one PUT with
- * `headers` and `content-length`, as a job; returns its id. One request
- * can't resume, so the object must stream within one action's run time.
- * The URL and headers are dropped from the job once it finishes.
+ * `headers` and `content-length`, inline; returns the job's id once it is
+ * done, or throws (the job then `failed`). Each read of an S3 source is
+ * conditional on the etag it had at the start, so a redirect's second
+ * read can't send another version.
  */
-export const copyToUrl = mutation({
+export const copyToUrl = action({
   args: {
     config: vRuntimeConfig,
     ref: vObjectRef,
     url: v.string(),
     headers: v.optional(v.record(v.string(), v.string())),
+    ...vPolicy,
   },
   returns: v.string(),
-  handler: async (ctx, { config, ref, url, headers }) => {
-    await recordConfig(ctx, config);
-    const row = await readyRow(ctx, ref);
-    const params: UrlParams = {
-      url,
-      ...(headers === undefined ? {} : { headers }),
-    };
-    const jobId = await createJob(ctx, "copyToUrl", config.hash, params);
-    const item = await insertItem(ctx, jobId, {
-      key: row.key,
-      objectId: row._id,
+  handler: async (
+    ctx,
+    { config, ref, url, headers, ...policy },
+  ): Promise<string> => {
+    checkUrl(url, policy);
+    const s = await ctx.runMutation(internal.jobs.urls.startCopyToUrl, {
+      config,
+      ref,
     });
-    await enqueueStep(ctx, item);
-    return jobId;
+    const secrets = urlSecrets(url, headers);
+    try {
+      const src = await side(ctx, s.source, (x) => secrets.push(...x), "read");
+      const ifMatch =
+        s.srcEtag === undefined || adapterKindOf(src.config) === "convex"
+          ? {}
+          : { ifMatch: s.srcEtag };
+      const open = async () => {
+        const res = await src.adapter.get(src.actx, s.key, ifMatch);
+        const declared = res.headers.get("content-length");
+        if (declared !== null && Number(declared) !== s.size) {
+          await res.body?.cancel();
+          throw new ObjectsError(
+            "PROVIDER",
+            `the source answered ${declared} bytes, ${s.size} expected`,
+          );
+        }
+        return res.body ?? new Blob([]).stream();
+      };
+      await putToUrl(url, headers ?? {}, open, s.size, policy);
+      await ctx.runMutation(internal.jobs.urls.done, {
+        item: s.item,
+        bytes: s.size,
+      });
+      return s.jobId;
+    } catch (e) {
+      throw await failed(ctx, s.item, e, secrets);
+    }
   },
 });
 
-/**
- * Refills a registered object's bytes from a URL (a signed GET on a
- * backup), keeping its id, as a job; returns its id. The body streams into
- * the object's own key (a new storage id on a Convex store, the old one
- * deleted), then is verified (its length and type, the store's `maxSize`)
- * and the row takes the new size and etag. The URL must answer with
- * `content-length`, else the item fails with "source has no length". No
- * hook runs: the object is the same object.
- */
-export const restoreFromUrl = mutation({
-  args: { config: vRuntimeConfig, ref: vObjectRef, url: v.string() },
-  returns: v.string(),
-  handler: async (ctx, { config, ref, url }) => {
+/** `restoreFromUrl`'s first transaction: the object must be ready, with no replacement open. */
+export const startRestore = internalMutation({
+  args: { config: vRuntimeConfig, ref: vObjectRef },
+  returns: v.object({
+    jobId: v.id("jobs"),
+    item: v.id("jobItems"),
+    contentType: v.optional(v.string()),
+    contentDisposition: v.optional(v.string()),
+    dest: vSide,
+  }),
+  handler: async (ctx, { config, ref }) => {
     await recordConfig(ctx, config);
     const row = await readyRow(ctx, ref);
     if (row.replacing !== undefined) {
@@ -79,75 +261,342 @@ export const restoreFromUrl = mutation({
         `object ${row._id} is being replaced`,
       );
     }
-    const jobId = await createJob(ctx, "restore", config.hash, { url });
-    const item = await insertItem(ctx, jobId, {
-      key: row.key,
-      objectId: row._id,
-    });
-    await enqueueStep(ctx, item);
-    return jobId;
+    const found = await configForRow(ctx, row);
+    const dest = sideOf(found?.config ?? null, row.store, row.tenant);
+    if (dest === undefined) {
+      throw new Error(`object ${row._id}: its config is missing`);
+    }
+    const { jobId, item } = await startJob(
+      ctx,
+      "restore",
+      config.hash,
+      {},
+      {
+        key: row.key,
+        objectId: row._id,
+        srcStore: row.store,
+      },
+    );
+    return {
+      jobId,
+      item,
+      dest,
+      ...(row.contentType === undefined
+        ? {}
+        : { contentType: row.contentType }),
+      ...(row.contentDisposition === undefined
+        ? {}
+        : { contentDisposition: row.contentDisposition }),
+    };
   },
 });
 
 /**
- * Registers a new object as `pending` (`origin: "url"`, checked as an
- * upload is) and fills it from a URL in one streamed request, as a job;
- * returns the job and the object's id. The URL must answer with
- * `content-length` ("source has no length" otherwise); its length is
- * checked against `maxSize` and the quota before a byte is written. Once
- * verified the object is `ready` and `onUploaded` runs; if the transfer
- * fails the object is `failed` with the reason.
+ * The URL's length is known: the restore is opened as a replace is, before
+ * a byte is written. The size is checked against `maxSize` and the
+ * provider's single write, and what it adds is reserved in the quota
+ * (`QUOTA` refuses it, the object untouched). On S3 the bytes overwrite
+ * the object's own key: it is `replacing` meanwhile (in place). On Convex
+ * they go to a new file: the object keeps serving its old one. The
+ * replacement is held by the transfer (`completedBy: "app"`), so neither a
+ * replace nor the sweep can take it over.
  */
-export const createFromUrl = mutation({
+export const openRestore = internalMutation({
+  args: { item: v.id("jobItems"), size: v.number() },
+  returns: v.object({ key: v.optional(v.string()) }),
+  handler: async (ctx, { item: id, size }) => {
+    const live = await running(ctx, id);
+    if (live === null) throw new Error("the restore is no longer running");
+    const { item } = live;
+    const row =
+      item.objectId === undefined ? null : await ctx.db.get(item.objectId);
+    if (
+      row === null ||
+      row.status !== "ready" ||
+      row.replacing !== undefined ||
+      row.key !== item.key
+    ) {
+      throw new ObjectsError(
+        "NOT_READY",
+        "the object changed while it was restored",
+      );
+    }
+    const found = await configForRow(ctx, row);
+    if (found === null) {
+      throw new Error(`object ${row._id}: its config is missing`);
+    }
+    const { store } = found;
+    checkSize(store, size);
+    if (size > store.caps.maxSinglePut) {
+      throw new ObjectsError(
+        "TOO_LARGE",
+        `${size} bytes is over store "${store.name}"'s single-upload limit of ${store.caps.maxSinglePut}`,
+      );
+    }
+    const delta =
+      heldBytes({ ...row, replacing: { declaredSize: size } }) - heldBytes(row);
+    if (delta > 0) {
+      await reserve(ctx, store, row.tenant, row.owner, delta, 0, "bytes");
+    }
+    const convex = store.adapter.uploadUrl !== undefined;
+    const now = Date.now();
+    const pendingExpiresAt = now + store.config.pendingTtl * 1000;
+    const attempt = `${now.toString(36)}.${Math.random().toString(36).slice(2, 10)}`;
+    await ctx.db.patch(row._id, {
+      ...(convex ? {} : { status: "replacing" as const }),
+      failure: undefined,
+      replacing: {
+        declaredSize: size,
+        startedAt: now,
+        pendingExpiresAt,
+        attempt,
+        completedBy: "app",
+        ...(row.contentType === undefined
+          ? {}
+          : { contentType: row.contentType }),
+        ...(convex ? {} : { key: row.key }),
+      },
+    });
+    await ctx.scheduler.runAt(pendingExpiresAt, internal.housekeeping.due, {
+      id: row._id,
+    });
+    await ctx.db.patch(id, { size, attempt });
+    return convex ? {} : { key: row.key };
+  },
+});
+
+/** A Convex restore's new file: recorded on the replacement, so a failure deletes it. */
+export const restoreKey = internalMutation({
+  args: { item: v.id("jobItems"), key: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { item: id, key }) => {
+    const live = await running(ctx, id);
+    if (live === null) return false;
+    const { item } = live;
+    const row =
+      item.objectId === undefined ? null : await ctx.db.get(item.objectId);
+    const r = row?.replacing;
+    if (row === null || r === undefined || r.attempt !== item.attempt) {
+      return false;
+    }
+    if (r.key !== undefined) return false;
+    await ctx.db.patch(row._id, { replacing: { ...r, key } });
+    return true;
+  },
+});
+
+/**
+ * A restore's bytes are verified at `key`: the object takes them (its
+ * size and etag, `ready`), releasing what the replacement held beyond them
+ * (the quota was checked when it opened). On Convex `key` is a new file:
+ * the object moves to it and its old file becomes a stray. No hook runs:
+ * the object is the same object, and keeps its expiry. Returns why it
+ * can't, for the action to fail it.
+ */
+export const restored = internalMutation({
+  args: {
+    item: v.id("jobItems"),
+    key: v.string(),
+    size: v.number(),
+    etag: v.string(),
+  },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, { item: id, key, size, etag }) => {
+    const live = await running(ctx, id);
+    if (live === null) return "the restore is no longer running";
+    const { item } = live;
+    const row =
+      item.objectId === undefined ? null : await ctx.db.get(item.objectId);
+    const r = row?.replacing;
+    if (
+      row === null ||
+      r === undefined ||
+      r.attempt !== item.attempt ||
+      r.key !== key
+    ) {
+      return "the object changed while it was restored";
+    }
+    const found = await configForRow(ctx, row);
+    const release = size - versionBytes(row);
+    if (found !== null && release !== 0) {
+      await adjust(ctx, found.store, row.tenant, row.owner, {
+        bytes: release,
+      });
+    }
+    const old = row.key !== undefined && row.key !== key ? row.key : undefined;
+    await ctx.db.patch(row._id, {
+      status: "ready",
+      replacing: undefined,
+      key,
+      size,
+      etag,
+      failure: undefined,
+      ...(old === undefined
+        ? {}
+        : { strays: addStray(row.strays, { key: old }) }),
+    });
+    if (old !== undefined) {
+      await syncStrayKeys(ctx, row._id);
+      await scheduleStrays(ctx, row._id, [{ key: old }], Date.now());
+    }
+    await settleItem(ctx, id, { status: "done", bytes: size });
+    return null;
+  },
+});
+
+/**
+ * Refills a registered object's bytes from a URL (a signed GET on a
+ * backup), keeping its id, inline; returns the job's id once done, or
+ * throws (the job then `failed`). The URL must answer with
+ * `content-length` ("source has no length"). The restore is opened as a
+ * replace (`openRestore`: limits and quota checked first), the body
+ * streamed into the object's key (a new file on Convex), verified (length,
+ * type, `maxSize`) and taken (`restored`). If verification fails in place,
+ * the object is `failed`, its previous version overwritten.
+ */
+export const restoreFromUrl = action({
+  args: {
+    config: vRuntimeConfig,
+    ref: vObjectRef,
+    url: v.string(),
+    ...vPolicy,
+  },
+  returns: v.string(),
+  handler: async (ctx, { config, ref, url, ...policy }): Promise<string> => {
+    checkUrl(url, policy);
+    const s = await ctx.runMutation(internal.jobs.urls.startRestore, {
+      config,
+      ref,
+    });
+    const secrets = urlSecrets(url);
+    try {
+      const dst = await side(ctx, s.dest, (x) => secrets.push(...x), "write");
+      const { body, size } = await getFromUrl(url, policy);
+      let target: { key?: string };
+      try {
+        target = await ctx.runMutation(internal.jobs.urls.openRestore, {
+          item: s.item,
+          size,
+        });
+      } catch (e) {
+        await body.cancel();
+        throw e;
+      }
+      const { cacheControl } = dst.config;
+      const { etag } = await dst.adapter.put(dst.actx, target.key ?? "", body, {
+        contentLength: size,
+        ...(s.contentType === undefined ? {} : { contentType: s.contentType }),
+        ...(cacheControl === undefined ? {} : { cacheControl }),
+        ...(s.contentDisposition === undefined
+          ? {}
+          : { contentDisposition: s.contentDisposition }),
+      });
+      // A Convex write allocates the key: its storage id comes back as the etag.
+      const key = target.key ?? etag;
+      if (
+        target.key === undefined &&
+        !(await ctx.runMutation(internal.jobs.urls.restoreKey, {
+          item: s.item,
+          key,
+        }))
+      ) {
+        await dst.adapter.delete(dst.actx, key);
+        throw new ObjectsError(
+          "NOT_READY",
+          "the object changed while it was restored",
+        );
+      }
+      const meta = await dst.adapter.head(dst.actx, key);
+      const wrong = mismatch(dst.config, dst.name, meta, size, s.contentType);
+      if (wrong !== null || meta === null) {
+        throw new ObjectsError(
+          "PROVIDER",
+          wrong ?? "nothing was found at the destination",
+        );
+      }
+      const reason = await ctx.runMutation(internal.jobs.urls.restored, {
+        item: s.item,
+        key,
+        size: meta.size,
+        etag: meta.etag,
+      });
+      if (reason !== null) throw new ObjectsError("NOT_READY", reason);
+      return s.jobId;
+    } catch (e) {
+      throw await failed(ctx, s.item, e, secrets);
+    }
+  },
+});
+
+/** `createFromUrl`'s first transaction: the pending object (checked as an upload is) and its job. */
+export const startCreate = internalMutation({
   args: {
     config: vRuntimeConfig,
     store: v.string(),
     owner: v.string(),
     tenant: v.optional(v.string()),
     key: v.optional(v.string()),
-    url: v.string(),
     contentType: v.string(),
   },
-  returns: v.object({ jobId: v.string(), id: v.string() }),
-  handler: async (ctx, { config, store: name, url, ...input }) => {
+  returns: v.object({
+    jobId: v.id("jobs"),
+    item: v.id("jobItems"),
+    id: v.id("objects"),
+    key: v.optional(v.string()),
+    dest: vSide,
+  }),
+  handler: async (ctx, { config, store: name, ...input }) => {
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
     const { id, key } = await insertPending(ctx, config.hash, store, input);
     await reserve(ctx, store, input.tenant, input.owner, 0, 1);
+    // Held by the transfer: an app's completeUpload and the sweep leave it be.
     await ctx.db.patch(id, { origin: "url", completedBy: "app" });
-    const jobId = await createJob(ctx, "createFromUrl", config.hash, {
-      url,
-      store: name,
-    });
-    const item = await insertItem(ctx, jobId, {
-      key: key ?? "",
-      objectId: id,
-      destId: id,
-      ...(key === undefined ? {} : { destKey: key }),
-    });
-    await enqueueStep(ctx, item);
-    return { jobId, id };
+    const dest = sideOf(config, name, input.tenant);
+    if (dest === undefined) throw new Error(`unknown store "${name}"`);
+    const { jobId, item } = await startJob(
+      ctx,
+      "createFromUrl",
+      config.hash,
+      { store: name },
+      {
+        key: key ?? "",
+        objectId: id,
+        destId: id,
+        ...(key === undefined ? {} : { destKey: key }),
+      },
+    );
+    return { jobId, item, id, dest, ...(key === undefined ? {} : { key }) };
   },
 });
 
 /**
- * A URL's length is known (`createFromUrl`): it is checked against the
- * store's `maxSize` and reserved in the quota before a byte is written.
+ * The URL's length is known (`createFromUrl`): it is checked against the
+ * store's `maxSize` and single write, and reserved in the quota, before a
+ * byte is written.
  */
 export const sized = internalMutation({
   args: { item: v.id("jobItems"), size: v.number() },
-  returns: v.boolean(),
+  returns: v.null(),
   handler: async (ctx, { item: id, size }) => {
     const live = await running(ctx, id);
-    if (live === null) return false;
+    if (live === null) throw new Error("the transfer is no longer running");
     const { destId } = live.item;
     const dest = destId === undefined ? null : await ctx.db.get(destId);
-    if (dest?.status !== "pending") return false;
+    if (dest?.status !== "pending") {
+      throw new ObjectsError("NOT_FOUND", "the object is no longer pending");
+    }
     const found = await configForRow(ctx, dest);
     if (found === null) {
       throw new Error(`object ${dest._id}: its config is missing`);
     }
     checkSize(found.store, size);
+    if (size > found.store.caps.maxSinglePut) {
+      throw new ObjectsError(
+        "TOO_LARGE",
+        `${size} bytes is over store "${found.store.name}"'s single-upload limit of ${found.store.caps.maxSinglePut}`,
+      );
+    }
     const held = dest.declaredSize ?? 0;
     await reserve(
       ctx,
@@ -160,86 +609,136 @@ export const sized = internalMutation({
     );
     await ctx.db.patch(dest._id, { declaredSize: size });
     await ctx.db.patch(id, { size });
+    return null;
+  },
+});
+
+/** A Convex destination chose the new object's storage id: it becomes the object's key. */
+export const createdKey = internalMutation({
+  args: { item: v.id("jobItems"), key: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { item: id, key }) => {
+    const live = await running(ctx, id);
+    if (live === null) return false;
+    const { destId } = live.item;
+    const dest = destId === undefined ? null : await ctx.db.get(destId);
+    if (dest?.status !== "pending" || dest.key !== undefined) return false;
+    await ctx.db.patch(dest._id, { key });
+    await ctx.db.patch(id, { key, destKey: key });
     return true;
   },
 });
 
 /**
- * A restore's bytes are verified at `key`: the object takes their size
- * (the quota adjusted, unchecked: the object already counted) and etag.
- * On a Convex store `key` is a new storage id: the object moves to it and
- * its old file becomes a stray. The object must still be ready at its key.
+ * The created object's bytes are verified at `key`: it is accepted as an
+ * upload is (`ready`, expiry, `onUploaded`) and the item is done. Returns
+ * why it can't be, for the action to fail it.
  */
-export async function restored(
-  ctx: MutationCtx,
-  item: Doc<"jobItems">,
-  key: string,
-  size: number,
-  etag: string,
-): Promise<string | null> {
-  const row =
-    item.objectId === undefined ? null : await ctx.db.get(item.objectId);
-  const moved = item.destKey !== undefined && item.destKey === key;
-  if (
-    row === null ||
-    row.status !== "ready" ||
-    row.replacing !== undefined ||
-    row.key !== item.key ||
-    (!moved && row.key !== key)
-  ) {
-    return "the object changed while it was restored";
-  }
-  const found = await configForRow(ctx, row);
-  if (found !== null && size !== row.size) {
-    await adjust(ctx, found.store, row.tenant, row.owner, {
-      bytes: size - (row.size ?? 0),
-    });
-  }
-  const old = { key: item.key };
-  await ctx.db.patch(row._id, {
-    key,
-    size,
-    etag,
-    failure: undefined,
-    ...(moved ? { strays: addStray(row.strays, old) } : {}),
-  });
-  await ctx.db.patch(item._id, { destKey: undefined });
-  if (moved) {
-    await syncStrayKeys(ctx, row._id);
-    await scheduleStrays(ctx, row._id, [old], Date.now());
-  }
-  return null;
-}
-
-/** Writes a URL's body (`size` bytes) to `dst`'s key, or a new Convex file; returns the key written. */
-export async function writeFromUrl(
-  ctx: ActionCtx,
-  item: Id<"jobItems">,
-  dst: Side,
-  key: string | undefined,
-  body: ReadableStream,
-  size: number,
-  headers: { contentType?: string; contentDisposition?: string },
-): Promise<string | null> {
-  if (size > dst.caps.maxSinglePut) {
-    await body.cancel();
-    throw new ObjectsError(
-      "TOO_LARGE",
-      `${size} bytes is over store "${dst.name}"'s single-upload limit of ${dst.caps.maxSinglePut}`,
-    );
-  }
-  const { cacheControl } = dst.config;
-  const { etag } = await dst.adapter.put(dst.actx, key ?? "", body, {
-    contentLength: size,
-    ...headers,
-    ...(cacheControl === undefined ? {} : { cacheControl }),
-  });
-  if (key !== undefined) return key;
-  if (
-    !(await ctx.runMutation(internal.jobs.steps.recordKey, { item, key: etag }))
-  ) {
-    await dst.adapter.delete(dst.actx, etag);
+export const created = internalMutation({
+  args: {
+    item: v.id("jobItems"),
+    key: v.string(),
+    size: v.number(),
+    etag: v.string(),
+  },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, { item: id, key, size, etag }) => {
+    const live = await running(ctx, id);
+    if (live === null) return "the transfer is no longer running";
+    const { destId } = live.item;
+    if (destId === undefined) return "the item has no destination";
+    const reason = await acceptUpload(ctx, { id: destId, key, size, etag });
+    if (reason !== null) return reason;
+    const dest = await ctx.db.get(destId);
+    if (dest?.status !== "ready" || dest.key !== key) {
+      return dest?.failure ?? "the object was removed while it was written";
+    }
+    await settleItem(ctx, id, { status: "done", bytes: size });
     return null;
-  }
-  return etag;
-}
+  },
+});
+
+/**
+ * Registers a new object as `pending` (`origin: "url"`, checked as an
+ * upload is) and fills it from a URL in one streamed request, inline;
+ * returns the job's and the object's ids once it is `ready` (and
+ * `onUploaded` queued), or throws (the object `failed`, the job too). The
+ * URL must answer with `content-length` ("source has no length"); its
+ * length is checked against `maxSize` and the quota before a byte is
+ * written.
+ */
+export const createFromUrl = action({
+  args: {
+    config: vRuntimeConfig,
+    store: v.string(),
+    owner: v.string(),
+    tenant: v.optional(v.string()),
+    key: v.optional(v.string()),
+    url: v.string(),
+    contentType: v.string(),
+    ...vPolicy,
+  },
+  returns: v.object({ jobId: v.string(), id: v.string() }),
+  handler: async (
+    ctx,
+    { url, allowPrivateNetwork, ...args },
+  ): Promise<{ jobId: string; id: string }> => {
+    const policy: UrlPolicy =
+      allowPrivateNetwork === undefined ? {} : { allowPrivateNetwork };
+    checkUrl(url, policy);
+    const s = await ctx.runMutation(internal.jobs.urls.startCreate, args);
+    const secrets = urlSecrets(url);
+    try {
+      const dst = await side(ctx, s.dest, (x) => secrets.push(...x), "write");
+      const { body, size } = await getFromUrl(url, policy);
+      try {
+        await ctx.runMutation(internal.jobs.urls.sized, { item: s.item, size });
+      } catch (e) {
+        await body.cancel();
+        throw e;
+      }
+      const { cacheControl } = dst.config;
+      const { etag } = await dst.adapter.put(dst.actx, s.key ?? "", body, {
+        contentLength: size,
+        contentType: args.contentType,
+        ...(cacheControl === undefined ? {} : { cacheControl }),
+      });
+      // A Convex write allocates the key: its storage id comes back as the etag.
+      const key = s.key ?? etag;
+      if (
+        s.key === undefined &&
+        !(await ctx.runMutation(internal.jobs.urls.createdKey, {
+          item: s.item,
+          key,
+        }))
+      ) {
+        await dst.adapter.delete(dst.actx, key);
+        throw new ObjectsError("NOT_FOUND", "the object is no longer pending");
+      }
+      const meta = await dst.adapter.head(dst.actx, key);
+      const wrong = mismatch(
+        dst.config,
+        dst.name,
+        meta,
+        size,
+        args.contentType,
+      );
+      if (wrong !== null || meta === null) {
+        throw new ObjectsError(
+          "PROVIDER",
+          wrong ?? "nothing was found at the destination",
+        );
+      }
+      const reason = await ctx.runMutation(internal.jobs.urls.created, {
+        item: s.item,
+        key,
+        size: meta.size,
+        etag: meta.etag,
+      });
+      if (reason !== null) throw new ObjectsError("PROVIDER", reason);
+      return { jobId: s.jobId, id: s.id };
+    } catch (e) {
+      throw await failed(ctx, s.item, e, secrets);
+    }
+  },
+});

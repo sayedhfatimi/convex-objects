@@ -4,7 +4,7 @@ import { adapterKindOf } from "../../providers/presets.js";
 import { ObjectsError, type ObjectsErrorData } from "../../shared/types.js";
 import { vJobKind } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
-import type { Id } from "../_generated/dataModel.js";
+import type { Doc, Id } from "../_generated/dataModel.js";
 import {
   internalAction,
   internalMutation,
@@ -27,11 +27,11 @@ import {
   type SideInfo,
   side,
   sideOf,
+  sourceUnchanged,
   vMethod,
   vSide,
 } from "./sides.js";
-import { getFromUrl, putToUrl, streamCopy, urlSecrets } from "./transfer.js";
-import { restored, type UrlParams, writeFromUrl } from "./urls.js";
+import { streamCopy } from "./transfer.js";
 
 /**
  * A job's pool steps on the `transfer` pool and their settlement: loading
@@ -40,10 +40,10 @@ import { restored, type UrlParams, writeFromUrl } from "./urls.js";
  */
 
 /**
- * What a step needs: the item's state, its job's URL (if any), the object's
- * type and disposition, and both sides' stores (the source from the config
- * its row was created under, the destination from the job's). `null` once
- * the item has settled or its job has finished.
+ * What a copy or move step needs: the item's state, the object's type and
+ * disposition, and both sides' stores (the source from the config its row
+ * was created under, the destination from the job's). `null` once the item
+ * has settled or its job has finished.
  */
 export const load = internalQuery({
   args: { item: v.id("jobItems") },
@@ -60,8 +60,7 @@ export const load = internalQuery({
       uploadId: v.optional(v.string()),
       nextPart: v.optional(v.number()),
       etags: v.array(v.string()),
-      url: v.optional(v.string()),
-      headers: v.optional(v.record(v.string(), v.string())),
+      srcEtag: v.optional(v.string()),
       contentType: v.optional(v.string()),
       contentDisposition: v.optional(v.string()),
       source: v.optional(vSide),
@@ -75,23 +74,18 @@ export const load = internalQuery({
     const job = await ctx.db.get(item.jobId);
     if (job?.status !== "running") return null;
     const config = await jobConfig(ctx, job);
-    const params = job.params as Partial<CopyParams & UrlParams>;
+    const params = job.params as Partial<CopyParams>;
     const object =
       item.objectId === undefined ? null : await ctx.db.get(item.objectId);
     const own = object === null ? null : await configForRow(ctx, object);
     let source: SideInfo | undefined;
     let dest: SideInfo | undefined;
-    if (object !== null && job.kind !== "createFromUrl") {
+    if (object !== null) {
       source = sideOf(own?.config ?? null, object.store, object.tenant);
     }
-    if ((job.kind === "copy" || job.kind === "move") && params.to) {
-      dest = sideOf(config, params.to.store, object?.tenant);
-    } else if (job.kind === "restore") {
-      dest = source;
-    } else if (job.kind === "createFromUrl" && object !== null) {
-      dest = sideOf(own?.config ?? null, object.store, object.tenant);
-    }
-    const { size, destKey, method, partSize, uploadId, nextPart } = item;
+    if (params.to) dest = sideOf(config, params.to.store, object?.tenant);
+    const { size, destKey, method, partSize, uploadId, nextPart, srcEtag } =
+      item;
     return {
       kind: job.kind,
       status: item.status,
@@ -103,8 +97,7 @@ export const load = internalQuery({
       ...(partSize === undefined ? {} : { partSize }),
       ...(uploadId === undefined ? {} : { uploadId }),
       ...(nextPart === undefined ? {} : { nextPart }),
-      ...(params.url === undefined ? {} : { url: params.url }),
-      ...(params.headers === undefined ? {} : { headers: params.headers }),
+      ...(srcEtag === undefined ? {} : { srcEtag }),
       ...(object?.contentType === undefined
         ? {}
         : { contentType: object.contentType }),
@@ -119,12 +112,14 @@ export const load = internalQuery({
 
 /**
  * An item's first step: checks its object and registers what it writes,
- * then marks it `running`. A copy or move inserts the destination row as a
- * pending upload would be (the destination's limits, types, key rules and
- * quota; the source's size, type and disposition), held by the job
+ * then marks it `running`. The destination row is inserted as a pending
+ * upload would be (the destination's limits, types, key rules and quota;
+ * the source's size, type and disposition), held by the job
  * (`completedBy: "app"`) so the sweep leaves it to the job. An object gone
- * meanwhile settles the item as `missing`; anything the destination
- * refuses throws (nothing is written), for the step to fail the item.
+ * meanwhile settles the item as `missing`. One being replaced, or anything
+ * the destination refuses, throws (nothing is written): the step then
+ * fails the item at once (`NOT_READY`, `KEY_TAKEN`, `QUOTA` and the rest
+ * are permanent).
  */
 export const begin = internalMutation({
   args: { item: v.id("jobItems") },
@@ -136,17 +131,6 @@ export const begin = internalMutation({
     if (job?.status !== "running") return null;
     const row =
       item.objectId === undefined ? null : await ctx.db.get(item.objectId);
-    if (job.kind === "createFromUrl") {
-      if (row?.status !== "pending") {
-        await settleItem(ctx, id, {
-          status: "missing",
-          error: "the object is no longer pending",
-        });
-        return null;
-      }
-      await ctx.db.patch(id, { status: "running" });
-      return null;
-    }
     if (
       row === null ||
       row.key === undefined ||
@@ -158,13 +142,9 @@ export const begin = internalMutation({
       });
       return null;
     }
-    // An in-place overwrite is in progress: its bytes are neither version.
-    // A move or restore also waits for any open replacement to settle.
-    if (
-      row.status === "replacing" ||
-      ((job.kind === "move" || job.kind === "restore") &&
-        row.replacing !== undefined)
-    ) {
+    // A replacement is open (in place, its bytes are neither version):
+    // the transfer waits for it to settle, as `finish` would refuse it.
+    if (row.status === "replacing" || row.replacing !== undefined) {
       throw new ObjectsError(
         "NOT_READY",
         `object ${row._id} is being replaced`,
@@ -177,10 +157,6 @@ export const begin = internalMutation({
       ...(row.etag === undefined ? {} : { srcEtag: row.etag }),
       ...(row.size === undefined ? {} : { size: row.size }),
     };
-    if (job.kind !== "copy" && job.kind !== "move") {
-      await ctx.db.patch(id, base);
-      return null;
-    }
     const config = await jobConfig(ctx, job);
     if (config === null) {
       throw new Error(
@@ -293,8 +269,7 @@ export const partDone = internalMutation({
 
 /**
  * A Convex destination chose the storage id the bytes went to: recorded on
- * the destination row (a copy, move or created object; as its key) or on
- * the item (a restore, until it is verified), so a failure cleans it up.
+ * the destination row as its key, so a failure cleans it up.
  */
 export const recordKey = internalMutation({
   args: { item: v.id("jobItems"), key: v.string() },
@@ -302,19 +277,12 @@ export const recordKey = internalMutation({
   handler: async (ctx, { item: id, key }) => {
     const live = await running(ctx, id);
     if (live === null) return false;
-    const { item, job } = live;
-    if (job.kind === "restore") {
-      await ctx.db.patch(id, { destKey: key });
-      return true;
-    }
+    const { item } = live;
     const dest =
       item.destId === undefined ? null : await ctx.db.get(item.destId);
     if (dest?.status !== "pending" || dest.key !== undefined) return false;
     await ctx.db.patch(dest._id, { key });
-    await ctx.db.patch(id, {
-      destKey: key,
-      ...(job.kind === "createFromUrl" ? { key } : {}),
-    });
+    await ctx.db.patch(id, { destKey: key });
     return true;
   },
 });
@@ -323,8 +291,7 @@ export const recordKey = internalMutation({
  * Cleans up what a failing item wrote: a destination row still pending
  * fails (its quota released, its bytes deleted and any open multipart
  * aborted by its cleanup, now); one deleted meanwhile gets the written key
- * as a stray. A restore's unrecorded Convex file becomes a stray of the
- * object. Then the item settles as `failed`.
+ * as a stray. Then the item settles as `failed`.
  */
 async function failItem(
   ctx: MutationCtx,
@@ -338,15 +305,6 @@ async function failItem(
   ) {
     return;
   }
-  const job = await ctx.db.get(item.jobId);
-  const stray = async (rowId: Id<"objects">, key: string) => {
-    const row = await ctx.db.get(rowId);
-    if (row === null) return;
-    const s = { key };
-    await ctx.db.patch(rowId, { strays: addStray(row.strays, s) });
-    await syncStrayKeys(ctx, rowId);
-    await scheduleStrays(ctx, rowId, [s], Date.now());
-  };
   if (item.destId !== undefined) {
     const dest = await ctx.db.get(item.destId);
     if (dest?.status === "pending") {
@@ -356,14 +314,11 @@ async function failItem(
       item.destKey !== undefined &&
       item.destKey !== dest.key
     ) {
-      await stray(dest._id, item.destKey);
+      const s = { key: item.destKey };
+      await ctx.db.patch(dest._id, { strays: addStray(dest.strays, s) });
+      await syncStrayKeys(ctx, dest._id);
+      await scheduleStrays(ctx, dest._id, [s], Date.now());
     }
-  } else if (
-    job?.kind === "restore" &&
-    item.objectId !== undefined &&
-    item.destKey !== undefined
-  ) {
-    await stray(item.objectId, item.destKey);
   }
   await settleItem(ctx, id, { status: "failed", error: reason });
 }
@@ -400,11 +355,12 @@ export const stepFinished = internalMutation({
 
 /**
  * The item's bytes are at the destination and verified (`key`, with the
- * real size and etag). A copy or created object is accepted as an upload
- * is (`ready`, expiry, `onUploaded`; or refused on the quota, and failed).
- * A move repoints the object to the destination, then deletes the source
- * (`repoint`). A restore takes the new size and etag (and, on Convex, the
- * new storage id). A URL copy has nothing to record. Then the item is done.
+ * real size and etag), from a source unchanged since the item began. A
+ * copy is accepted as an upload is (`ready`, expiry, `onUploaded`); a move
+ * repoints the object to the destination, then deletes the source
+ * (`repoint`). Then the item is done; if the destination is refused
+ * (quota, a key another object now holds) or the source changed, it fails
+ * and the destination is cleaned up.
  */
 export const finish = internalMutation({
   args: {
@@ -419,14 +375,10 @@ export const finish = internalMutation({
     if (live === null) return null;
     const { item, job } = live;
     let reason: string | null = null;
-    if (job.kind === "copy" || job.kind === "createFromUrl") {
-      if (item.destId === undefined) reason = "the item has no destination";
-      else
-        reason = await acceptUpload(ctx, { id: item.destId, key, size, etag });
-    } else if (job.kind === "move") {
+    if (job.kind === "move") {
       reason = await repoint(ctx, item, key, size, etag);
-    } else if (job.kind === "restore") {
-      reason = await restored(ctx, item, key, size, etag);
+    } else {
+      reason = await accepted(ctx, item, key, size, etag);
     }
     if (reason !== null) await failItem(ctx, id, reason);
     else await settleItem(ctx, id, { status: "done", bytes: size });
@@ -435,13 +387,37 @@ export const finish = internalMutation({
 });
 
 /**
- * One pool step of an item: its first registers what it writes (`begin`);
- * then, by the job's kind, a copy or move moves its bytes (`streamCopy`:
- * the whole object, or one multipart part), a URL copy streams the object
- * to its URL, and a restore or created object streams the URL's body into
- * its key. Once the bytes are all there they are verified by a HEAD and
- * the item finishes (`finish`). A failure retrying won't fix fails the item
- * at once; any other throws, scrubbed of every credential and of the URL,
+ * A copy's destination accepted as an upload is, if its source is
+ * unchanged since the item began; the reason otherwise, including a
+ * refusal `acceptUpload` settled itself (another object holds the key).
+ */
+async function accepted(
+  ctx: MutationCtx,
+  item: Doc<"jobItems">,
+  key: string,
+  size: number,
+  etag: string,
+): Promise<string | null> {
+  if (item.destId === undefined) return "the item has no destination";
+  const object =
+    item.objectId === undefined ? null : await ctx.db.get(item.objectId);
+  if (object === null || !sourceUnchanged(object, item)) {
+    return "the source changed during the copy";
+  }
+  const reason = await acceptUpload(ctx, { id: item.destId, key, size, etag });
+  if (reason !== null) return reason;
+  const dest = await ctx.db.get(item.destId);
+  if (dest?.status === "ready" && dest.key === key) return null;
+  return dest?.failure ?? "the destination was removed while it was written";
+}
+
+/**
+ * One pool step of a copy or move item: its first registers what it writes
+ * (`begin`); then its bytes move (`streamCopy`: the whole object, or one
+ * multipart part), every read of an S3 source conditional on the etag it
+ * had when the item began. Once the bytes are all there they are verified
+ * by a HEAD and the item finishes (`finish`). A failure retrying won't fix
+ * fails the item at once; any other throws, scrubbed of every credential,
  * for the pool to retry.
  */
 export const step = internalAction({
@@ -450,8 +426,7 @@ export const step = internalAction({
   handler: async (ctx, { item }) => {
     let job = await ctx.runQuery(internal.jobs.steps.load, { item });
     if (job === null) return null;
-    const secrets: string[] =
-      job.url === undefined ? [] : urlSecrets(job.url, job.headers);
+    const secrets: string[] = [];
     const remember = (s: string[]) => {
       secrets.push(...s);
     };
@@ -461,157 +436,82 @@ export const step = internalAction({
         job = await ctx.runQuery(internal.jobs.steps.load, { item });
         if (job?.status !== "running") return null;
       }
-      const finish = (key: string, meta: { size: number; etag: string }) =>
-        ctx.runMutation(internal.jobs.steps.finish, {
-          item,
-          key,
-          size: meta.size,
-          etag: meta.etag,
-        });
-      const fail = (reason: string) =>
-        ctx.runMutation(internal.jobs.steps.fail, { item, reason });
-
-      if (job.kind === "copy" || job.kind === "move") {
-        const src = await side(ctx, job.source, remember);
-        const dst = await side(ctx, job.dest, remember);
-        const size = job.size ?? 0;
-        const contentType = job.contentType ?? "application/octet-stream";
-        const { cacheControl } = dst.config;
-        const outcome = await streamCopy(
-          src,
-          dst,
-          {
-            fromKey: job.key,
-            ...(job.destKey === undefined ? {} : { toKey: job.destKey }),
-            size,
-            headers: {
-              contentType,
-              ...(cacheControl === undefined ? {} : { cacheControl }),
-              ...(job.contentDisposition === undefined
-                ? {}
-                : { contentDisposition: job.contentDisposition }),
-            },
-            // A REPLACE would drop the object's own Content-Disposition:
-            // then the source's metadata is copied as it is.
-            ...(cacheControl !== undefined &&
-            job.contentDisposition === undefined
-              ? { copyHeaders: { contentType, cacheControl } }
-              : {}),
-          },
-          {
-            ...(job.method === undefined ? {} : { method: job.method }),
-            ...(job.partSize === undefined ? {} : { partSize: job.partSize }),
-            ...(job.uploadId === undefined ? {} : { uploadId: job.uploadId }),
-            ...(job.nextPart === undefined ? {} : { nextPart: job.nextPart }),
-            etags: job.etags,
-          },
-          {
-            chose: (method, partSize) =>
-              ctx.runMutation(internal.jobs.steps.chose, {
-                item,
-                method,
-                ...(partSize === undefined ? {} : { partSize }),
-              }),
-            started: (uploadId) =>
-              ctx.runMutation(internal.jobs.steps.started, { item, uploadId }),
-            part: (partNumber, etag, bytes, last) =>
-              ctx.runMutation(internal.jobs.steps.partDone, {
-                item,
-                partNumber,
-                etag,
-                bytes,
-                last,
-              }),
-            written: (key) =>
-              ctx.runMutation(internal.jobs.steps.recordKey, { item, key }),
-          },
-        );
-        if (outcome.kind === "continue") return null;
-        const wrong = mismatch(
-          dst.config,
-          dst.name,
-          outcome.meta,
-          size,
-          undefined,
-        );
-        if (wrong !== null || outcome.meta === null) {
-          await fail(wrong ?? "nothing was found at the destination");
-          return null;
-        }
-        await finish(outcome.key, outcome.meta);
-        return null;
-      }
-
-      if (job.kind === "copyToUrl") {
-        if (job.url === undefined) throw new Error("the job has no URL");
-        const src = await side(ctx, job.source, remember);
-        const size = job.size ?? 0;
-        const res = await src.adapter.get(src.actx, job.key);
-        const declared = res.headers.get("content-length");
-        if (declared !== null && Number(declared) !== size) {
-          await res.body?.cancel();
-          throw new ObjectsError(
-            "PROVIDER",
-            `the source answered ${declared} bytes, ${size} expected`,
-          );
-        }
-        await putToUrl(
-          job.url,
-          job.headers ?? {},
-          res.body ?? new Blob([]).stream(),
-          size,
-        );
-        await finish(job.key, { size, etag: "" });
-        return null;
-      }
-
-      // restore and createFromUrl: the URL's body into the object's key.
-      if (job.url === undefined) throw new Error("the job has no URL");
+      const src = await side(ctx, job.source, remember);
       const dst = await side(ctx, job.dest, remember);
-      const { body, size } = await getFromUrl(job.url);
-      const convex = adapterKindOf(dst.config) === "convex";
-      if (job.kind === "createFromUrl") {
-        try {
-          await ctx.runMutation(internal.jobs.urls.sized, { item, size });
-        } catch (e) {
-          await body.cancel();
-          throw e;
-        }
-      } else if (
-        dst.config.maxSize !== undefined &&
-        size > dst.config.maxSize
-      ) {
-        await body.cancel();
-        throw new ObjectsError(
-          "TOO_LARGE",
-          `${size} bytes is over store "${dst.name}"'s limit of ${dst.config.maxSize}`,
-        );
-      }
-      const target = convex
-        ? undefined
-        : job.kind === "restore"
-          ? job.key
-          : job.destKey;
-      if (!convex && target === undefined) {
-        await body.cancel();
-        throw new Error("the object has no key to write to");
-      }
-      const key = await writeFromUrl(ctx, item, dst, target, body, size, {
-        ...(job.contentType === undefined
-          ? {}
-          : { contentType: job.contentType }),
+      const size = job.size ?? 0;
+      const contentType = job.contentType ?? "application/octet-stream";
+      const { cacheControl } = dst.config;
+      const headers = {
+        contentType,
+        ...(cacheControl === undefined ? {} : { cacheControl }),
         ...(job.contentDisposition === undefined
           ? {}
           : { contentDisposition: job.contentDisposition }),
-      });
-      if (key === null) return null;
-      const meta = await dst.adapter.head(dst.actx, key);
-      const wrong = mismatch(dst.config, dst.name, meta, size, job.contentType);
-      if (wrong !== null || meta === null) {
-        await fail(wrong ?? "nothing was found at the destination");
+      };
+      const outcome = await streamCopy(
+        src,
+        dst,
+        {
+          fromKey: job.key,
+          ...(job.destKey === undefined ? {} : { toKey: job.destKey }),
+          size,
+          headers,
+          copyHeaders: headers,
+          // A Convex file never changes under its id (its etag is a sha256).
+          ...(job.srcEtag === undefined ||
+          adapterKindOf(src.config) === "convex"
+            ? {}
+            : { ifMatch: job.srcEtag }),
+        },
+        {
+          ...(job.method === undefined ? {} : { method: job.method }),
+          ...(job.partSize === undefined ? {} : { partSize: job.partSize }),
+          ...(job.uploadId === undefined ? {} : { uploadId: job.uploadId }),
+          ...(job.nextPart === undefined ? {} : { nextPart: job.nextPart }),
+          etags: job.etags,
+        },
+        {
+          chose: (method, partSize) =>
+            ctx.runMutation(internal.jobs.steps.chose, {
+              item,
+              method,
+              ...(partSize === undefined ? {} : { partSize }),
+            }),
+          started: (uploadId) =>
+            ctx.runMutation(internal.jobs.steps.started, { item, uploadId }),
+          part: (partNumber, etag, bytes, last) =>
+            ctx.runMutation(internal.jobs.steps.partDone, {
+              item,
+              partNumber,
+              etag,
+              bytes,
+              last,
+            }),
+          written: (key) =>
+            ctx.runMutation(internal.jobs.steps.recordKey, { item, key }),
+        },
+      );
+      if (outcome.kind === "continue") return null;
+      const wrong = mismatch(
+        dst.config,
+        dst.name,
+        outcome.meta,
+        size,
+        undefined,
+      );
+      if (wrong !== null || outcome.meta === null) {
+        await ctx.runMutation(internal.jobs.steps.fail, {
+          item,
+          reason: wrong ?? "nothing was found at the destination",
+        });
         return null;
       }
-      await finish(key, meta);
+      await ctx.runMutation(internal.jobs.steps.finish, {
+        item,
+        key: outcome.key,
+        size: outcome.meta.size,
+        etag: outcome.meta.etag,
+      });
       return null;
     } catch (e) {
       const error = scrubError(e, secrets);

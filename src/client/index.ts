@@ -264,6 +264,14 @@ export type CopyInput = {
   owner?: string;
 };
 
+/**
+ * A URL the app passes for a transfer. It must be https and not resolve
+ * literally to a loopback, private, link-local or unique-local address
+ * (redirects, at most 5, are checked the same way). `allowPrivateNetwork`
+ * lifts the https and address rules for this call only.
+ */
+export type UrlTarget = { url: string; allowPrivateNetwork?: boolean };
+
 export type CreateFromUrlInput = {
   store: string;
   /** From the app's own authorisation, never from client arguments. */
@@ -272,6 +280,7 @@ export type CreateFromUrlInput = {
   key?: string;
   /** A GET that answers with `content-length`. */
   url: string;
+  allowPrivateNetwork?: boolean;
   contentType: string;
 };
 
@@ -889,45 +898,52 @@ export class Objects {
 
   /**
    * Streams an object to a write URL someone else signed (a backup), with
-   * `headers`, as a job; returns its id. One request, bounded by one
-   * action's run time.
+   * `headers`, in one PUT from this action; returns the job's id once done,
+   * or throws (the job then `failed`). Bounded by one action's run time.
+   * The URL must be https and not a private, loopback or link-local
+   * address, also after each redirect (at most 5); `allowPrivateNetwork`
+   * lifts that for one call (a backup target on your own network).
    */
   async copyToUrl(
-    ctx: RunMutationCtx,
+    ctx: ActionCtx,
     ref: ObjectRef,
-    target: { url: string; headers?: Record<string, string> },
+    target: UrlTarget & { headers?: Record<string, string> },
   ): Promise<string> {
-    return await asMutation(ctx).runMutation(
-      this.component.jobs.urls.copyToUrl,
-      { config: await this.config(), ref, ...target },
-    );
+    return await ctx.runAction(this.component.jobs.urls.copyToUrl, {
+      config: await this.config(),
+      ref,
+      ...target,
+    });
   }
 
   /**
    * Refills an object's bytes from a URL that answers with
-   * `content-length`, keeping its id, as a job; returns its id.
+   * `content-length`, keeping its id, from this action; returns the job's
+   * id once done, or throws. The URL is guarded as `copyToUrl`'s is.
    */
   async restoreFromUrl(
-    ctx: RunMutationCtx,
+    ctx: ActionCtx,
     ref: ObjectRef,
-    source: { url: string },
+    source: UrlTarget,
   ): Promise<string> {
-    return await asMutation(ctx).runMutation(
-      this.component.jobs.urls.restoreFromUrl,
-      { config: await this.config(), ref, ...source },
-    );
+    return await ctx.runAction(this.component.jobs.urls.restoreFromUrl, {
+      config: await this.config(),
+      ref,
+      ...source,
+    });
   }
 
   /**
    * Registers a new object and fills it from a URL that answers with
-   * `content-length`, as a job; returns the job's id and the object's (it is
-   * `ready`, and `onUploaded` runs, once verified).
+   * `content-length`, from this action; returns the job's and the object's
+   * ids once it is `ready` (`onUploaded` queued), or throws (the object then
+   * `failed`). The URL is guarded as `copyToUrl`'s is.
    */
   async createFromUrl(
-    ctx: RunMutationCtx,
+    ctx: ActionCtx,
     input: CreateFromUrlInput,
   ): Promise<{ jobId: string; id: ObjectId }> {
-    const { jobId, id } = await asMutation(ctx).runMutation(
+    const { jobId, id } = await ctx.runAction(
       this.component.jobs.urls.createFromUrl,
       { config: await this.config(), ...input },
     );

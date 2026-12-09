@@ -238,7 +238,9 @@ export type ErrorCode =
   | "CAPABILITY"
   | "IMMUTABLE"
   | "PROVIDER"
-  | "CREDENTIALS";
+  | "CREDENTIALS"
+  /** An app-passed URL the SSRF guard refuses (`urlGuard.ts`); the message names the rule. */
+  | "URL_REFUSED";
 
 export type ObjectsErrorData = {
   code: ErrorCode;

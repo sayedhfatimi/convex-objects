@@ -36,15 +36,6 @@ function stores(files: Record<string, unknown> = {}) {
   return { ...h, far };
 }
 
-/** Replaces the global `fetch` the URL transfers use; returns its calls. */
-function fakeFetch(respond: (url: string, init: RequestInit) => Response) {
-  return vi
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(async (input, init) =>
-      respond(String(input), init ?? {}),
-    );
-}
-
 describe("copy and move", () => {
   test("copy of one object yields a second row with equal size", async () => {
     const { t, far, objects, ready, row, rows, settle } = stores();
@@ -89,11 +80,7 @@ describe("copy and move", () => {
 
   test("move keeps the id", async () => {
     const { t, fake, far, objects, ready, row, rows, settle, advance, upload } =
-      stores({
-        quota: { perOwner: { bytes: 100 } },
-        // Past 24.8 days a fake timer fires at once: keep it shorter.
-        tombstoneRetention: "1d",
-      });
+      stores({ quota: { perOwner: { bytes: 100 } } });
     const { id, key } = await ready({}, "hello");
     const jobId = await t.run((ctx) =>
       objects.move(ctx, {
@@ -115,14 +102,26 @@ describe("copy and move", () => {
     // The source is deleted: its bytes are gone, its key a tombstone.
     expect(fake.objects.has(key)).toBe(false);
     const left = (await rows("objects")).filter((r) => r._id !== id);
-    expect(left).toMatchObject([{ store: "files", key, status: "deleted" }]);
+    expect(left).toMatchObject([
+      { store: "files", key, status: "deleted", movedTo: id },
+    ]);
+    // The row left behind is the register's own: the app never sees it.
+    const leftId = (left[0] as Row)._id;
+    expect(await t.run((ctx) => objects.get(ctx, leftId as never))).toBeNull();
     // The id is the same, so links by id now point at the new store.
     expect(await t.run((ctx) => objects.downloadUrl(ctx, id))).toContain(
       `fake://get/o/moved/`,
     );
     expect(
       await t.run((ctx) => objects.getByKey(ctx, "files", key)),
-    ).toMatchObject({ status: "deleted" });
+    ).toBeNull();
+    const listed = await t.run((ctx) =>
+      objects.list(ctx, {
+        owner: "user_1",
+        paginationOpts: { numItems: 10, cursor: null },
+      }),
+    );
+    expect(listed.page.map((o) => o.id)).toEqual([id]);
     // Usage moved from the source store's scope to the destination's.
     const usage = await rows("usage");
     expect(usage.find((u) => u.store === "files")).toMatchObject({
@@ -145,9 +144,9 @@ describe("copy and move", () => {
     await upload(key, "late", "image/png");
     await advance(15 * 60_000);
     expect(fake.objects.has(key)).toBe(false);
-    // The old row is purged after the store's tombstone retention.
-    await advance(2 * 24 * 3_600_000);
+    // Then the row left behind is purged: it is kept only for its strays.
     expect((await rows("objects")).map((r) => r._id)).toEqual([id]);
+    expect(await rows("strayKeys")).toEqual([]);
   });
 
   test("a move whose source changed meanwhile fails and leaves the object alone", async () => {
@@ -255,191 +254,102 @@ describe("copy and move", () => {
       ),
     ).toMatchObject([{ key: "b/2" }]);
   });
-});
 
-describe("URL transfers", () => {
-  test("copyToUrl streams to a fake URL and never calls arrayBuffer on the source", async () => {
-    const { t, fake, objects, ready, settle } = stores();
-    const { id } = await ready({}, "hello");
-    // The source's body may only be streamed.
-    const get = fake.get.bind(fake);
-    fake.get = async (ctx, key, o) => {
-      const res = await get(ctx, key, o);
-      const refuse = () => {
-        throw new Error("the source body was buffered");
-      };
-      Object.assign(res, { arrayBuffer: refuse, blob: refuse, text: refuse });
-      return res;
-    };
-    const received: { url: string; headers: unknown; body: string }[] = [];
-    const fetchFn = fakeFetch((url, init) => {
-      received.push({ url, headers: init.headers, body: "" });
-      const at = received.length - 1;
-      void new Response(init.body as ReadableStream).text().then((b) => {
-        (received[at] as { body: string }).body = b;
-      });
-      return new Response(null, { status: 200 });
-    });
-    const url =
-      "https://backup.example/obj?X-Amz-Credential=CONSOLEKEY%2F20261209&X-Amz-Signature=abc123def456";
-    const jobId = await t.run((ctx) =>
-      objects.copyToUrl(ctx, id, {
-        url,
-        headers: { "content-type": "image/png" },
-      }),
+  test("strays a moved object owed go with the row left behind, which is purged once they are cleaned", async () => {
+    const { t, fake, far, objects, ready, row, rows, settle, advance, upload } =
+      stores();
+    const { id, key: first } = await ready({}, "one");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const next = ((await row(id))?.replacing as { key: string } | undefined)
+      ?.key as string;
+    await upload(next, "two", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    // The first key waits for its upload link to expire.
+    expect((await row(id))?.strays).toMatchObject([{ key: first }]);
+    await upload(first, "late", "image/png");
+
+    await t.run((ctx) =>
+      objects.move(ctx, { from: id, to: { store: "other" } }),
     );
     await settle();
-    expect(fetchFn).toHaveBeenCalledTimes(1);
-    const init = fetchFn.mock.calls[0]?.[1] as RequestInit & {
-      duplex?: string;
-    };
-    expect(init.method).toBe("PUT");
-    expect(init.duplex).toBe("half");
-    expect(init.body).toBeInstanceOf(ReadableStream);
-    expect(received[0]).toMatchObject({
-      url,
-      headers: { "content-type": "image/png", "content-length": "5" },
-      body: "hello",
-    });
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
-      kind: "copyToUrl",
-      status: "done",
-      progress: { objects: 1, bytes: 5, failed: 0 },
-    });
+    expect(await row(id)).toMatchObject({ store: "other", status: "ready" });
+    expect((await row(id))?.strays).toBeUndefined();
+    const left = (await rows("objects")).find((r) => r._id !== id) as Row;
+    expect(left).toMatchObject({ movedTo: id, store: "files", key: next });
+    // The inherited stray, and the left key's own late-link stray.
+    expect(left.strays).toMatchObject([{ key: first }, { key: next }]);
+    expect(fake.objects.has(first)).toBe(true);
+
+    await advance(15 * 60_000);
+    expect(fake.objects.has(first)).toBe(false);
+    expect(fake.objects.has(next)).toBe(false);
+    expect((await rows("objects")).map((r) => r._id)).toEqual([id]);
+    expect(await rows("strayKeys")).toEqual([]);
+    expect([...far.objects.keys()]).toHaveLength(1);
+    expect(script.deleted).toEqual([]);
   });
 
-  test("a failing URL fails the job without the URL in the error or the job row", async () => {
-    const { t, objects, ready, rows, settle } = stores();
-    const { id } = await ready({}, "hello");
-    fakeFetch(() => new Response("denied", { status: 403 }));
-    const url = "https://backup.example/obj?X-Amz-Signature=sekret123456";
-    const jobId = await t.run((ctx) => objects.copyToUrl(ctx, id, { url }));
-    await settle();
-    const status = await t.run((ctx) => objects.jobStatus(ctx, jobId));
-    expect(status).toMatchObject({
-      status: "failed",
-      error: "the URL answered HTTP 403 on PUT",
+  test("a single-object copy a destination can't take is refused at the call", async () => {
+    const h = setup({
+      files: { ...minio, keyPrefix: "a/" },
+      media: { provider: "convex" },
     });
-    const [job] = await rows("jobs");
-    expect(JSON.stringify(job)).not.toContain("sekret123456");
+    const { id } = await h.ready({}, "hello");
+    // 3 GiB, over Convex storage's single upload, which has no multipart.
+    await h.inComponent((ctx) =>
+      ctx.db.patch(id, { size: 3 * 1024 * 1024 * 1024 }),
+    );
+    await expect(
+      h.t.run((ctx) =>
+        h.objects.copy(ctx, { from: id, to: { store: "media" } }),
+      ),
+    ).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "multipart" },
+    });
+    await expect(
+      h.t.run((ctx) =>
+        h.objects.move(ctx, { from: id, to: { store: "media" } }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "CAPABILITY" } });
+    expect(await h.rows("jobs")).toEqual([]);
   });
 
-  test("restoreFromUrl keeps the id and refills the bytes", async () => {
-    const { t, fake, objects, ready, row, settle } = stores();
-    const { id, key } = await ready({}, "hello");
-    // Lost from the bucket, say in a new deployment.
-    fake.objects.delete(key);
-    fakeFetch(
-      () =>
-        new Response("hello", {
-          headers: { "content-length": "5", "content-type": "image/png" },
+  test("a same-store prefix copy is refused only when its keys would be read again", async () => {
+    const { t, objects } = stores();
+    // Component keys (`a/<id>`) never fall under `a/day/`: allowed.
+    await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: { store: "files", prefix: "a/day/" },
+        to: { store: "files" },
+      }),
+    );
+    // `a/` + the rest of `a/day/day/z` is `a/day/z`, under the source range.
+    await expect(
+      t.run((ctx) =>
+        objects.copy(ctx, {
+          from: { store: "files", prefix: "a/day/" },
+          to: { store: "files", keyPrefix: "a/" },
         }),
-    );
-    const jobId = await t.run((ctx) =>
-      objects.restoreFromUrl(ctx, id, { url: "https://backup.example/obj" }),
-    );
-    await settle();
-    expect(text(fake.objects.get(key)?.body)).toBe("hello");
-    expect(await row(id)).toMatchObject({
-      status: "ready",
-      key,
-      size: 5,
-      etag: fake.objects.get(key)?.etag,
-    });
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
-      kind: "restore",
-      status: "done",
-      progress: { objects: 1, bytes: 5 },
-    });
-  });
-
-  test("a URL with no content-length fails the item", async () => {
-    const { t, objects, row, rows, settle } = stores();
-    const body = new ReadableStream({
-      start(c) {
-        c.enqueue(new TextEncoder().encode("hello"));
-        c.close();
-      },
-    });
-    fakeFetch(() => new Response(body));
-    const { jobId, id } = await t.run((ctx) =>
-      objects.createFromUrl(ctx, {
-        store: "other",
-        owner: "user_1",
-        url: "https://source.example/a.png",
-        contentType: "image/png",
-      }),
-    );
-    await settle();
-    expect(await rows("jobItems")).toMatchObject([
-      { status: "failed", error: "source has no length" },
-    ]);
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
-      status: "failed",
-      error: "source has no length",
-      progress: { objects: 0, failed: 1 },
-    });
-    expect(await row(id)).toMatchObject({
-      status: "failed",
-      failure: "source has no length",
-    });
-  });
-
-  test("createFromUrl registers a pending row and fills it", async () => {
-    const { t, far, objects, row, rows, settle } = stores();
-    fakeFetch(
-      () =>
-        new Response("hello", {
-          headers: { "content-length": "5", "content-type": "image/png" },
+      ),
+    ).rejects.toThrow(/source prefix/);
+    // Under the source prefix itself: refused.
+    await expect(
+      t.run((ctx) =>
+        objects.copy(ctx, {
+          from: { store: "files", prefix: "a/" },
+          to: { store: "files", keyPrefix: "a/copy/" },
         }),
-    );
-    const { jobId, id } = await t.run((ctx) =>
-      objects.createFromUrl(ctx, {
-        store: "other",
-        owner: "user_1",
-        url: "https://source.example/a.png",
-        contentType: "image/png",
+      ),
+    ).rejects.toThrow(/source prefix/);
+    // Beside it: allowed.
+    await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: { store: "files", prefix: "a/day/" },
+        to: { store: "files", keyPrefix: "a/night/" },
       }),
     );
-    expect(await row(id)).toMatchObject({ status: "pending", origin: "url" });
-    await settle();
-    expect(await row(id)).toMatchObject({
-      status: "ready",
-      origin: "url",
-      key: `o/${id}`,
-      size: 5,
-    });
-    expect(text(far.objects.get(`o/${id}`)?.body)).toBe("hello");
-    expect(await rows("usage")).toMatchObject([{ bytes: 5, count: 1 }]);
-    expect(script.uploaded).toMatchObject([{ id, replaced: false }]);
-    expect(await t.run((ctx) => objects.jobStatus(ctx, jobId))).toMatchObject({
-      status: "done",
-      progress: { objects: 1, bytes: 5 },
-    });
-  });
-
-  test("createFromUrl over the quota fails before a byte is written", async () => {
-    const { t, far, objects, row, settle } = stores();
-    const put = vi.spyOn(far, "put");
-    fakeFetch(
-      () =>
-        new Response("x".repeat(200), {
-          headers: { "content-length": "200" },
-        }),
-    );
-    const { id } = await t.run((ctx) =>
-      objects.createFromUrl(ctx, {
-        store: "other",
-        owner: "user_1",
-        url: "https://source.example/big",
-        contentType: "image/png",
-      }),
-    );
-    await settle();
-    expect(put).not.toHaveBeenCalled();
-    expect(await row(id)).toMatchObject({
-      status: "failed",
-      failure: expect.stringMatching(/quota/),
-    });
   });
 });

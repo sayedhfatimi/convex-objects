@@ -21,13 +21,17 @@ const byEndpoint = new Map<string, ObjectAdapter>();
 
 /**
  * Replaces the adapter of a kind for every store (tests plug the fake in
- * here); with `endpoint`, only for S3 stores declared at that endpoint (two
- * fakes stand in for two providers).
+ * here). `endpoint` is `@internal`, for tests only: the adapter then serves
+ * only S3 stores declared at that endpoint (two fakes stand in for two
+ * providers).
  */
 export function registerAdapter(
   kind: AdapterKind,
   adapter: ObjectAdapter,
-  o?: { endpoint?: string },
+  o?: {
+    /** @internal Tests only: serve just the S3 stores at this endpoint. */
+    endpoint?: string;
+  },
 ): void {
   if (o?.endpoint !== undefined) byEndpoint.set(o.endpoint, adapter);
   else registered.set(kind, adapter);
