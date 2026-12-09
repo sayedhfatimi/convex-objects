@@ -7,6 +7,7 @@ import {
   MAX_BATCH,
   type ObjectRef,
   type ObjectStatus,
+  ObjectsError,
   type RuntimeConfig,
 } from "../shared/types.js";
 import { vObjectRef, vRuntimeConfig } from "../shared/validators.js";
@@ -27,11 +28,21 @@ export const LINK_BUCKET_MS = 300_000;
 const SERVED: ReadonlySet<ObjectStatus> = new Set(["ready", "replacing"]);
 
 export type DownloadOptions = {
-  /** Seconds; default the store's `linkTtl`, capped at the provider's `maxLinkTtl`. */
+  /**
+   * Seconds; default the store's `linkTtl`. The link is signed for
+   * `min(maxLinkTtl, ttl + 300)`, so past `maxLinkTtl − 300` the cap wins and
+   * the link may be valid up to five minutes less than `ttl` from the end of
+   * its bucket.
+   */
   ttl?: number;
   filename?: string;
   disposition?: "inline" | "attachment";
-  /** The caller's coarse clock (ms), which picks the bucket; default the query's clock. */
+  /**
+   * The caller's coarse clock (ms), which picks the bucket; default the
+   * query's clock. Clamped to within one bucket (5 min) of the query's own
+   * clock, so a client can't shift a link's validity into the future or the
+   * past, and a skewed client clock is corrected.
+   */
   at?: number;
 };
 
@@ -43,6 +54,20 @@ const vDownloadOptions = {
   ),
   at: v.optional(v.number()),
 };
+
+/**
+ * The time a link is signed at: the start of the bucket `at` falls in, with
+ * `at` first clamped into `[now − 5 min, now + 5 min]`. A ticking page's
+ * query re-runs when its `at` changes, so `now` is current then and the
+ * clamp never holds a long-open page back.
+ */
+export function signingTime(at: number | undefined, now: number): number {
+  const clamped =
+    at === undefined
+      ? now
+      : Math.min(now + LINK_BUCKET_MS, Math.max(now - LINK_BUCKET_MS, at));
+  return bucketStart(clamped);
+}
 
 /** The start of the bucket `at` falls in. */
 export function bucketStart(at: number): number {
@@ -59,10 +84,11 @@ export function linkExpires(ttl: number, maxLinkTtl: number): number {
   return Math.min(maxLinkTtl, ttl + LINK_BUCKET_MS / 1000);
 }
 
+/** A link for a key, or `null` when the store no longer holds the object (Convex storage). */
 type Sign = (
   key: string,
   overrides: { filename?: string; disposition?: "inline" | "attachment" },
-) => Promise<string>;
+) => Promise<string | null>;
 
 /**
  * Whether a download can be served from this store as asked: throws
@@ -107,7 +133,9 @@ function overridesFor(
  * credentials come from the caller's config through its credentials handle
  * (purpose `"download"`), once: every link the call signs shares the client
  * and its derived key. A Convex store returns its serving URL, which doesn't
- * expire, so asking for a `ttl` there throws (`overridesFor`).
+ * expire, so asking for a `ttl` there throws (`overridesFor`). A ready row
+ * whose Convex file is gone gets `null` for that ref, so one vanished file
+ * doesn't fail a whole batch; any other error is rethrown.
  */
 async function signerFor(
   ctx: QueryCtx,
@@ -118,12 +146,20 @@ async function signerFor(
 ): Promise<Sign> {
   const ttl = linkExpires(o.ttl ?? store.config.linkTtl, store.caps.maxLinkTtl);
   if (adapterKindOf(store.config) === "convex") {
-    return (key) =>
-      store.adapter.presignGet({ storage: ctx.storage }, key, {
-        ttl,
-        signedAt: o.signedAt,
-        ...(o.ttl === undefined ? {} : { requireExpiry: true }),
-      });
+    return async (key) => {
+      try {
+        return await store.adapter.presignGet({ storage: ctx.storage }, key, {
+          ttl,
+          signedAt: o.signedAt,
+          ...(o.ttl === undefined ? {} : { requireExpiry: true }),
+        });
+      } catch (e) {
+        if (e instanceof ObjectsError && e.data.code === "NOT_FOUND") {
+          return null;
+        }
+        throw e;
+      }
+    };
   }
   const creds = await requireForStore(
     ctx,
@@ -162,8 +198,9 @@ async function linksFor(
     throw new Error(`at must be a time in ms, got ${o.at}`);
   }
   // A query's clock is frozen for its run, and a subscribed query isn't
-  // re-run as time passes: `at` is how a long-open page moves on.
-  const signedAt = bucketStart(o.at ?? Date.now());
+  // re-run as time passes: `at` is how a long-open page moves on. It comes
+  // from the client, so it is clamped to the query's own clock.
+  const signedAt = signingTime(o.at, Date.now());
   const stores = new Map<string, NamedStore>();
   const signers = new Map<string, Promise<Sign>>();
   const links: (string | null)[] = [];
@@ -197,8 +234,9 @@ async function linksFor(
 /**
  * A signed GET for a `ready` object (or a `replacing` one's old version),
  * by id or `{ store, key, tenant? }`; `null` for anything else. Signed for
- * the five-minute bucket `at` falls in (default the query's clock) and valid
- * for at least `ttl` from any moment in it.
+ * the five-minute bucket `at` falls in (default the query's clock; `at` is
+ * clamped to within five minutes of it) and valid for at least `ttl` from
+ * any moment in it, unless `ttl` is within five minutes of `maxLinkTtl`.
  */
 export const url = query({
   args: { config: vRuntimeConfig, ref: vObjectRef, ...vDownloadOptions },

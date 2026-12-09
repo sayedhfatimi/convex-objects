@@ -172,9 +172,11 @@ export type CompleteUploadInput =
 
 export type DownloadOptions = {
   /**
-   * How long the link must stay valid; default the store's `linkTtl`, capped
-   * at the provider's `maxLinkTtl` (7 days on SigV4). A Convex store's links
-   * don't expire, so a `ttl` there throws `CAPABILITY expiringLinks`.
+   * How long the link must stay valid; default the store's `linkTtl`. It is
+   * signed for `min(maxLinkTtl, ttl + 5 min)` (`maxLinkTtl` is 7 days on
+   * SigV4), so past `maxLinkTtl − 5 min` the cap wins and the link may be
+   * valid up to five minutes less than `ttl`. A Convex store's links don't
+   * expire, so a `ttl` there throws `CAPABILITY expiringLinks`.
    */
   ttl?: Duration;
   /** The download's file name; needs `responseOverrides`. */
@@ -187,7 +189,9 @@ export type DownloadOptions = {
    * `@sayedhfatimi/convex-objects/react` through your query's arguments: a
    * subscribed query is not re-run as time passes, so without `at` a link
    * is valid for `ttl` from when the query last ran, not from when the page
-   * reads it.
+   * reads it. `at` is clamped to within five minutes of the server's clock,
+   * so it can't move a link's validity window, and a skewed client clock is
+   * corrected.
    */
   at?: number;
 };
@@ -560,7 +564,8 @@ export class Objects {
    * from any moment in that bucket. A subscription is not re-run as time
    * passes: pass `useTimeBucket()` (from `./react`) as `at` through the
    * query's arguments, or the link is valid for `ttl` from when the query
-   * last ran. `filename` and `disposition` need `responseOverrides`;
+   * last ran (`at` is clamped to within five minutes of the server's clock).
+   * A ready Convex-storage object whose file is gone gets `null`. `filename` and `disposition` need `responseOverrides`;
    * elsewhere they throw `CAPABILITY`, unless they match the object's own
    * `Content-Disposition` set at upload, which is then served as is.
    */

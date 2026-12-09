@@ -28,7 +28,10 @@ type RowFields = {
 };
 type Ctx = {
   db: { insert(table: string, doc: Record<string, unknown>): Promise<string> };
-  storage: { store(blob: Blob): Promise<string> };
+  storage: {
+    store(blob: Blob): Promise<string>;
+    delete(id: string): Promise<void>;
+  };
 };
 type InComponent = {
   runInComponent<T>(path: string, fn: (ctx: Ctx) => Promise<T>): Promise<T>;
@@ -145,8 +148,9 @@ describe("downloadUrl", () => {
     const { t, objects, ready } = setup({ files: minio });
     const id = await ready("a.txt");
     const ttl = 900;
-    // A page passes its coarse clock `at`; the query's own clock is ignored.
-    vi.setSystemTime(NOW + 3 * 3600 * 1000);
+    // A page passes its coarse clock `at`, which picks the bucket over the
+    // query's own clock (within five minutes of it).
+    vi.setSystemTime(NOW + BUCKET / 2);
     const urls: (string | null)[] = [];
     for (const at of [NOW, NOW + 1, NOW + BUCKET / 2, NOW + BUCKET - 1]) {
       const url = await t.run((ctx) =>
@@ -175,6 +179,47 @@ describe("downloadUrl", () => {
     // Without `at`, the query's clock picks the bucket.
     vi.setSystemTime(NOW + BUCKET + 7);
     expect(await t.run((ctx) => objects.downloadUrl(ctx, id))).toBe(two);
+  });
+
+  test("an at far from the query's clock is clamped to within one bucket of it", async () => {
+    const { t, objects, ready } = setup({ files: minio });
+    const id = await ready("a.txt");
+    const now = NOW + 1234;
+    vi.setSystemTime(now);
+    const DAY = 24 * 3600 * 1000;
+    const ahead = await t.run((ctx) =>
+      objects.downloadUrl(ctx, id, { at: now + DAY }),
+    );
+    expect(signedAtOf(ahead)).toBe(
+      Math.floor((now + BUCKET) / BUCKET) * BUCKET,
+    );
+    const behind = await t.run((ctx) =>
+      objects.downloadUrl(ctx, id, { at: now - DAY }),
+    );
+    expect(signedAtOf(behind)).toBe(
+      Math.floor((now - BUCKET) / BUCKET) * BUCKET,
+    );
+    // An `at` in the current bucket is used as is.
+    const inBucket = await t.run((ctx) =>
+      objects.downloadUrl(ctx, id, { at: NOW + BUCKET - 1 }),
+    );
+    expect(inBucket).toBe(await t.run((ctx) => objects.downloadUrl(ctx, id)));
+    expect(signedAtOf(inBucket)).toBe(NOW);
+  });
+
+  test("at the maxLinkTtl cap the clamp wins: up to five minutes less than ttl from the bucket's end", async () => {
+    const { t, objects, ready } = setup({ files: minio });
+    const id = await ready("a.txt");
+    const at = NOW + BUCKET - 1;
+    vi.setSystemTime(at);
+    const url = await t.run((ctx) =>
+      objects.downloadUrl(ctx, id, { ttl: WEEK, at }),
+    );
+    expect(signedAtOf(url)).toBe(NOW);
+    expect(expiresOf(url)).toBe(WEEK);
+    // Read at the bucket's last moment, the link has WEEK − 300 s + 1 ms left.
+    const remaining = signedAtOf(url) + expiresOf(url) * 1000 - at;
+    expect(remaining).toBe(WEEK * 1000 - BUCKET + 1);
   });
 
   test("a 7-day ttl is capped at 604 800 and still signs", async () => {
@@ -365,6 +410,31 @@ describe("downloadUrl", () => {
     });
     // Convex storage needs no credentials.
     expect(script.calls).toEqual([]);
+  });
+  test("a ready Convex row whose file is gone gets null", async () => {
+    const { t, objects, inComponent, ready } = setup({
+      media: { provider: "convex" },
+    });
+    const [kept, gone] = await inComponent(async (ctx) => [
+      await ctx.storage.store(new Blob(["kept"])),
+      await ctx.storage.store(new Blob(["gone"])),
+    ]);
+    const keptId = await ready(kept as string, "media");
+    const goneId = await ready(gone as string, "media");
+    await inComponent((ctx) => ctx.storage.delete(gone as string));
+    expect(await t.run((ctx) => objects.downloadUrl(ctx, goneId))).toBeNull();
+    const urls = await t.run((ctx) =>
+      objects.downloadUrls(ctx, [keptId, goneId, keptId]),
+    );
+    expect(urls[0]).toEqual(expect.any(String));
+    expect(urls[1]).toBeNull();
+    expect(urls[2]).toBe(urls[0]);
+    // A capability error on the same row is still thrown.
+    await expect(
+      t.run((ctx) => objects.downloadUrl(ctx, goneId, { ttl: 60 })),
+    ).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "expiringLinks" },
+    });
   });
 });
 
