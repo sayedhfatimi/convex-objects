@@ -570,8 +570,8 @@ export class Objects {
   ): Promise<{ id: ObjectId; target: UploadTarget }> {
     const args = { config: await this.config(), ref, ...input };
     const { id, target } = isAction(ctx)
-      ? await ctx.runAction(this.component.uploads.replaceFromAction, args)
-      : await asMutation(ctx).runMutation(this.component.uploads.replace, args);
+      ? await ctx.runAction(this.component.replace.replaceFromAction, args)
+      : await asMutation(ctx).runMutation(this.component.replace.replace, args);
     return { id: id as ObjectId, target };
   }
 

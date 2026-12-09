@@ -7,7 +7,7 @@ import type { RuntimeConfig } from "../shared/types.js";
 import { ObjectsError } from "../shared/types.js";
 import type { Doc } from "./_generated/dataModel.js";
 import { storeOf } from "./config.js";
-import { freshKey } from "./uploads.js";
+import { freshKey } from "./replace.js";
 
 beforeEach(() => {
   vi.useFakeTimers();

@@ -30,6 +30,8 @@ import { configForRow } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { enqueueUploaded } from "./hooks.js";
 import { keyHeld } from "./queries.js";
+import { failReplacement } from "./replace.js";
+import { essence } from "./uploadChecks.js";
 import { adjust, heldBytes, reserve } from "./usage.js";
 
 /** 1 s, 2 s, 4 s, 8 s between attempts: a provider hiccup, not an outage. */
@@ -171,10 +173,6 @@ export const load = internalQuery({
   },
 });
 
-/** The lower-cased type without parameters: `Image/PNG; q=1` is `image/png`. */
-export const essence = (contentType: string) =>
-  (contentType.split(";")[0] ?? "").trim().toLowerCase();
-
 /** A provider error that retrying won't fix: a 4xx other than a timeout or throttling. */
 function isPermanent(data: ObjectsErrorData): boolean {
   const s = data.status;
@@ -296,7 +294,7 @@ export const run = internalAction({
         meta.etag === previous.etag &&
         essence(meta.contentType ?? "") === essence(previous.contentType ?? "")
       ) {
-        await ctx.runMutation(internal.verify.unchanged, { id });
+        await ctx.runMutation(internal.replace.unchanged, { id });
         return null;
       }
       let reason = refusal(storeConfig, name, meta, job.contentType ?? "");
@@ -576,53 +574,6 @@ async function fail(
 }
 
 /**
- * An open replacement failed. In place (an app key, status `replacing`) the
- * previous version was overwritten, so the row fails and releases all it
- * held; housekeeping later deletes what is at the key. To a fresh key the
- * previous version is intact: the row stays `ready`, serving it, with the
- * reason in `failure`, and releases what the replacement added. Unless
- * `bytesGone`, the replacement's key is queued for deletion.
- */
-async function failReplacement(
-  ctx: MutationCtx,
-  row: Doc<"objects">,
-  reason: string,
-  bytesGone: boolean,
-): Promise<void> {
-  const found = await configForRow(ctx, row);
-  const release = (delta: { bytes: number; count?: number }) =>
-    found === null
-      ? Promise.resolve()
-      : adjust(ctx, found.store, row.tenant, row.owner, delta);
-  if (row.status === "replacing") {
-    await ctx.db.patch(row._id, {
-      status: "failed",
-      failure: `${reason}; the previous version was overwritten`,
-      replacing: undefined,
-    });
-    await release({ bytes: -heldBytes(row), count: -1 });
-    return;
-  }
-  const r = row.replacing;
-  // An open multipart is aborted; joined or single-PUT bytes are deleted.
-  const stray =
-    bytesGone || r?.key === undefined
-      ? undefined
-      : r.uploadId === undefined
-        ? { key: r.key }
-        : { key: r.key, uploadId: r.uploadId };
-  await ctx.db.patch(row._id, {
-    replacing: undefined,
-    failure: `the replace failed: ${reason}`,
-    ...(stray === undefined ? {} : { strays: [...(row.strays ?? []), stray] }),
-  });
-  await release({ bytes: -(heldBytes(row) - (row.size ?? 0)) });
-  if (stray !== undefined) {
-    await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id: row._id });
-  }
-}
-
-/**
  * The upload failed: a pending row is `failed` with the reason and its quota
  * is released; an open replacement fails (`failReplacement`). Its bytes are
  * gone (deleted, or the multipart aborted) unless `uploadOpen` says the
@@ -684,30 +635,6 @@ export const discard = internalMutation({
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
     if (row !== null) await discardUpload(ctx, row);
-    return null;
-  },
-});
-
-/**
- * An in-place replacement's key still holds the previous version: nothing
- * new arrived, so the replace is dropped and the row is `ready` as before,
- * releasing what the replacement added. No hook runs.
- */
-export const unchanged = internalMutation({
-  args: { id: v.id("objects") },
-  returns: v.null(),
-  handler: async (ctx, { id }) => {
-    const row = await ctx.db.get(id);
-    if (row?.status !== "replacing" || row.replacing === undefined) {
-      return null;
-    }
-    const found = await configForRow(ctx, row);
-    await ctx.db.patch(id, { status: "ready", replacing: undefined });
-    if (found !== null) {
-      await adjust(ctx, found.store, row.tenant, row.owner, {
-        bytes: -(heldBytes(row) - (row.size ?? 0)),
-      });
-    }
     return null;
   },
 });
