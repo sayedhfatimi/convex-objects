@@ -7,15 +7,17 @@
 
 <p align="center"><strong>Objects for Convex, any store.</strong></p>
 
+<p align="center"><a href="https://www.convex.dev/components/sayedhfatimi/convex-objects"><img alt="Convex Component" src="https://www.convex.dev/components/badge/sayedhfatimi/convex-objects"></a></p>
+
 # @sayedhfatimi/convex-objects
 
 <!-- START: Include on https://convex.dev/components -->
 
-**[Docs](https://github.com/sayedhfatimi/convex-objects/tree/main/docs)** · **[API reference](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/reference/README.md)** · **[Guides](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/guides/README.md)** · **[npm](https://www.npmjs.com/package/@sayedhfatimi/convex-objects)** · **[Changelog](https://github.com/sayedhfatimi/convex-objects/blob/main/CHANGELOG.md)**
+**[Docs](https://convex-objects.dev)** · **[API reference](https://convex-objects.dev/reference/)** · **[Guides](https://convex-objects.dev/guides/)** · **[Live demo](https://demo.convex-objects.dev)** · **[npm](https://www.npmjs.com/package/@sayedhfatimi/convex-objects)** · **[Changelog](https://github.com/sayedhfatimi/convex-objects/blob/main/CHANGELOG.md)**
 
 Store files for your [Convex](https://convex.dev) app in any S3-compatible bucket (Amazon S3, Cloudflare R2, Backblaze B2, MinIO and more) or in Convex's own file storage, behind one register. One client class, `Objects`, registers every object with its owner, status and size, signs links only for objects it has registered, and moves them between providers without changing their ids.
 
-Guides: [profile pictures, large video uploads, and a worker writing many files](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/guides/README.md).
+Guides: [profile pictures, large video uploads, and a worker writing many files](https://convex-objects.dev/guides/).
 
 ## Why convex-objects
 
@@ -31,11 +33,31 @@ Guides: [profile pictures, large video uploads, and a worker writing many files]
 - **Tenants, quotas and expiry**, with tombstones and a sweep that completes uploads a worker never reported.
 - **Hooks**: `onUploaded` and `onDeleted` run your mutations.
 
-Your app supplies credentials from a query, per call; the component uses them in memory and never stores them.
-
-Status: pre-release (0.1.0). Amazon S3, R2, B2, MinIO and Convex storage are supported, their live probes passed; every other preset is experimental until its probe passes. What has been checked against real providers is under [Verified live, and what is not yet](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/verified-live.md).
+Status: released. Amazon S3, R2, B2, MinIO and Convex storage are supported, their live probes passed; every other preset is experimental until its probe passes. What has been checked against real providers is under [Verified live, and what is not yet](https://convex-objects.dev/verified-live/).
 
 The component runs entirely in Convex's default runtime. Components can't contain `"use node"` files, so signing uses Web Crypto ([aws4fetch](https://github.com/mhart/aws4fetch)) and bodies stream rather than being held in memory.
+
+## Credentials stay in your app
+
+The component never stores a key. Your app supplies credentials from a `credentials` query of its own, which the component calls each time it signs a link or calls a provider, with `{ store, tenant, purpose }`. It uses the answer in memory for that one call and keeps nothing: no key, secret or session token is written to a table, a job, a log line or an error message. Keys can come from environment variables ([`envCredentials`](https://convex-objects.dev/reference/hooks/#envcredentials) builds that case from the variables' names), from your own tables, or per tenant:
+
+```ts
+/**
+ * The only place a secret is read. The component calls it each time it
+ * signs or calls a provider, from its queries, mutations and actions, uses
+ * the answer in memory and keeps nothing. It is a query, so it can't fetch.
+ */
+export const credentials = internalQuery({
+  args: credentialsArgs,
+  handler: async (ctx, args): Promise<S3Credentials | null> => {
+    if (args.store === "team") return tenantCredentials(args);
+    if (args.store === "records") return await cachedCredentials(ctx.db);
+    return await fromEnv(ctx, args);
+  },
+});
+```
+
+`fromEnv` and `tenantCredentials` are in [The credentials query](https://convex-objects.dev/what-your-app-writes/#the-credentials-query). Keys that need a network call (AWS STS, a KMS) are fetched by a scheduled action into your own table, which the query reads: `cachedCredentials` is in [Credentials that need network calls](https://convex-objects.dev/security/#credentials-that-need-network-calls). A store on Convex file storage needs no credentials.
 
 ## Install
 
@@ -125,20 +147,20 @@ export function FileLink({ id }: { id: string }) {
 ## Quickstart
 
 1. Install and mount the component, as above.
-2. Write `convex/objects.ts`: your `Objects` client, its stores and the `credentials` query ([Get started](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/get-started/README.md), [What your app writes](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/what-your-app-writes.md)).
-3. Set up a bucket, a scoped key and its CORS rule ([Buckets](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/get-started/buckets.md)), or start on [Convex file storage](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/get-started/convex-storage.md) with no bucket at all, and run the [bucket check](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/bucket-check.md).
-4. Upload with `createUpload` and `completeUpload` ([Uploads](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/uploads.md)), and serve with `downloadUrl` ([Downloads](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/downloads.md)).
+2. Write `convex/objects.ts`: your `Objects` client, its stores and the `credentials` query ([Get started](https://convex-objects.dev/get-started/), [What your app writes](https://convex-objects.dev/what-your-app-writes/)).
+3. Set up a bucket, a scoped key and its CORS rule ([Buckets](https://convex-objects.dev/get-started/buckets/)), or start on [Convex file storage](https://convex-objects.dev/get-started/convex-storage/) with no bucket at all, and run the [bucket check](https://convex-objects.dev/bucket-check/).
+4. Upload with `createUpload` and `completeUpload` ([Uploads](https://convex-objects.dev/uploads/)), and serve with `downloadUrl` ([Downloads](https://convex-objects.dev/downloads/)).
 
 ## Documentation
 
-The pages are in [`docs/`](https://github.com/sayedhfatimi/convex-objects/tree/main/docs), in reading order in [its index](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/README.md).
+The documentation is at [convex-objects.dev](https://convex-objects.dev), built from [`docs/`](https://github.com/sayedhfatimi/convex-objects/tree/main/docs) at each release.
 
-- [Get started](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/get-started/README.md): install, one store, a first upload and download; buckets on each provider; Convex file storage.
-- [Guides](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/guides/README.md): profile pictures, video uploads, and worker outputs.
-- [Uploads](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/uploads.md), [Downloads](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/downloads.md), [Server-side work](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/server-side.md), [Copy and move](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/copy-and-move.md), [Adoption](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/adoption.md), [Tenants and quotas](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/tenants-and-quotas.md), [Housekeeping](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/housekeeping.md).
-- [Capabilities](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/providers/README.md): every provider preset, and what each can do.
-- [Credentials and the security model](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/security.md).
-- [API reference](https://github.com/sayedhfatimi/convex-objects/blob/main/docs/reference/README.md): every public method, option and type, with its signature, arguments, return value and errors.
+- [Get started](https://convex-objects.dev/get-started/): install, one store, a first upload and download; buckets on each provider; Convex file storage.
+- [Guides](https://convex-objects.dev/guides/): profile pictures, video uploads, and worker outputs.
+- [Uploads](https://convex-objects.dev/uploads/), [Downloads](https://convex-objects.dev/downloads/), [Server-side work](https://convex-objects.dev/server-side/), [Copy and move](https://convex-objects.dev/copy-and-move/), [Adoption](https://convex-objects.dev/adoption/), [Tenants and quotas](https://convex-objects.dev/tenants-and-quotas/), [Housekeeping](https://convex-objects.dev/housekeeping/).
+- [Capabilities](https://convex-objects.dev/providers/): every provider preset, and what each can do.
+- [Credentials and the security model](https://convex-objects.dev/security/).
+- [API reference](https://convex-objects.dev/reference/): every public method, option and type, with its signature, arguments, return value and errors.
 
 <!-- END: Include on https://convex.dev/components -->
 
