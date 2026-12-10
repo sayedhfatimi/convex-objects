@@ -15,7 +15,7 @@ Check one store: its credentials, its bucket, a probe object written, read and d
 - `ctx` (`ActionCtx`), required.
 - `input` ([`CheckInput`](types.md#checkinput)), required. Its fields:
   - `store` (`string`), required. A store name from the `stores` option.
-  - `origins` (`string[]`), required. The origins your app's pages are served from, such as `https://app.example.com`. Each one's CORS is checked where the provider lets the API read it. With none, the `cors` step is skipped and passes.
+  - `origins` (`string[]`), required. The origins your app's pages are served from, such as `https://app.example.com` (a trailing `/` is ignored). Each one's CORS is checked where the provider lets the API read it. With none, the `cors` step is skipped and passes.
   - `tenant` (`string`), optional. The tenant your `credentials` query is asked for, for a store whose credentials differ per tenant.
 
 **Returns:** `Promise<CheckReport>`: the store's name, `ok` when every step passed, and one [`CheckResult`](types.md#checkresult) per step, in this order: `credentials`, `bucket`, `write`, `read`, `delete`, `clock`, `cors`. Each has a `detail` and, when it failed, a `fix` that says what to change. A step that could not run fails with a `detail` that starts `not run: `.
