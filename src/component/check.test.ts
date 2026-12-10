@@ -104,6 +104,27 @@ describe("bucket check", () => {
     expect(s.fake.objects.size).toBe(0);
   });
 
+  test("a bucket at another region or endpoint names the fix, and doesn't claim the key was verified", async () => {
+    for (const [code, status] of [
+      ["PermanentRedirect", 301],
+      ["AuthorizationHeaderMalformed", 400],
+      ["IllegalLocationConstraintException", 400],
+    ] as const) {
+      resetAdapters();
+      const s = setup({ files: minio });
+      s.fake.fail("list", 1, providerError(code, status));
+      const report = await check(s);
+      expect(named(report, "bucket")).toMatchObject({ ok: false });
+      expect(named(report, "bucket").fix).toMatch(/region and endpoint/);
+      // A provider may answer these before it checks the key.
+      expect(named(report, "credentials")).toMatchObject({
+        ok: true,
+        detail: expect.stringMatching(/^not verified/),
+      });
+      expect(named(report, "write").detail).toMatch(/^not run/);
+    }
+  });
+
   test("AccessDenied on the listing is a different fix, and the probe still runs", async () => {
     const s = setup({ files: minio });
     s.fake.fail("list", 1, providerError("AccessDenied", 403));
