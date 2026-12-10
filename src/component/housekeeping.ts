@@ -2,7 +2,12 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api.js";
 import { internalMutation } from "./_generated/server.js";
 import { configForRow } from "./config.js";
-import { enqueueClean, RETRY_LATER_MS, startDelete } from "./deletes.js";
+import {
+  cleanupPool,
+  enqueueClean,
+  RETRY_LATER_MS,
+  startDelete,
+} from "./deletes.js";
 import { linkExpiry, strayDue, syncStrayKeys } from "./strays.js";
 import { discardUpload, enqueueVerify } from "./verify.js";
 
@@ -108,12 +113,20 @@ export const due = internalMutation({
         if (straysDue) await enqueueClean(ctx, id);
         return null;
       }
+      // Retries after the pool's ran out (a provider outage, typically) go
+      // on the cleanup pool, so a large prefix delete's hourly retries never
+      // hold up upload verification.
       case "deleting":
         // Only after provider work ran out of retries (it records why).
-        if (row.failure !== undefined) await enqueueClean(ctx, id);
+        if (row.failure !== undefined) {
+          await enqueueClean(ctx, id, cleanupPool);
+        }
         return null;
       case "failed":
-        if (row.purgeAt === undefined || straysDue) await enqueueClean(ctx, id);
+        // A failure's cleanup that ran out of retries, or its late-link strays.
+        if (row.purgeAt === undefined || straysDue) {
+          await enqueueClean(ctx, id, cleanupPool);
+        }
         return null;
       case "deleted":
         if (straysDue) await enqueueClean(ctx, id);

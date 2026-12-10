@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { getFunctionName } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   resetScript,
@@ -8,6 +9,30 @@ import {
 import { HOUR, minio, NOW, setup } from "../../test/harness.js";
 import { resetAdapters } from "../providers/registry.js";
 import { type ObjectRef, ObjectsError } from "../shared/types.js";
+import { cleanupPool } from "./deletes.js";
+import { verifyPool } from "./verify.js";
+
+/** Counts each pool's `deletes.clean` jobs from now on. */
+function cleansByPool() {
+  const counts = { verify: 0, cleanup: 0 };
+  for (const [name, pool] of [
+    ["verify", verifyPool],
+    ["cleanup", cleanupPool],
+  ] as const) {
+    const enqueue = pool.enqueueAction.bind(pool);
+    vi.spyOn(pool, "enqueueAction").mockImplementation(async (...args) => {
+      if (getFunctionName(args[1]) === "deletes:clean") counts[name]++;
+      return await enqueue(...args);
+    });
+  }
+  return counts;
+}
+
+const outage = () =>
+  new ObjectsError("PROVIDER", "InternalError", undefined, {
+    providerCode: "InternalError",
+    status: 500,
+  });
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -16,7 +41,47 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   resetAdapters();
+});
+
+describe("deletes that ran out of retries", () => {
+  test("a delete's hourly retry goes on the cleanup pool, not verify", async () => {
+    const { t, fake, objects, row, settle, advance, ready } = setup({
+      files: minio,
+    });
+    const { id } = await ready();
+    const counts = cleansByPool();
+    fake.fail("delete", 5, outage());
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    // The app's own delete: on verify, as before.
+    expect(counts).toEqual({ verify: 1, cleanup: 0 });
+    expect((await row(id))?.failure).toMatch(/InternalError/);
+    await advance(HOUR);
+    expect(counts).toEqual({ verify: 1, cleanup: 1 });
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+  });
+
+  test("a failed upload whose verification ran out of retries is cleaned up on the cleanup pool", async () => {
+    const { t, fake, objects, row, settle, until, create, upload, dues } =
+      setup({ files: minio });
+    const { id, key } = await create({ size: 5 });
+    await upload(key, "hello", "text/html");
+    const counts = cleansByPool();
+    // The verification can't delete the refused bytes: its retries run out.
+    fake.fail("delete", 5, outage());
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "failed" });
+    expect(fake.objects.has(key)).toBe(true);
+    expect(counts).toEqual({ verify: 0, cleanup: 0 });
+    // Housekeeping cleans it up later, off the verify pool.
+    const due = (await dues(id))[0] as number;
+    await until(due);
+    expect(counts).toEqual({ verify: 0, cleanup: 1 });
+    expect(fake.objects.has(key)).toBe(false);
+  });
 });
 
 describe("delete", () => {

@@ -46,9 +46,11 @@ import {
  * pool that marks up to two register pages (500 rows each) `deleting` and
  * deletes their keys in one provider batch delete (`deleteMany`, 1000 keys:
  * S3's DeleteObjects limit). A store without `batchDelete`, and any row
- * whose cleanup is more than deleting its keys (an open multipart, a key
- * held by another row) or whose key the batch refused, is handed to the
- * per-object delete, which retries until it succeeds. An item is `done`
+ * whose cleanup is more than deleting its keys (an open multipart to
+ * abort) or whose key the batch refused, is handed to the per-object
+ * delete, which retries until it succeeds. A key now held by another row
+ * is never deleted: `workOf` drops it, and an open multipart there is only
+ * aborted (one by one, as above). An item is `done`
  * only once its row is a tombstone, so the job is `done` only once every
  * registered object under the prefix is deleted at the provider.
  */
@@ -315,7 +317,9 @@ export const settle = internalMutation({
       if (item?.status !== "running") continue;
       // Work owed beyond what the batch did (`finishClean` queues it) leaves
       // the row deleting: the item waits for it.
-      if (d.id !== undefined) await finishClean(ctx, d.id, d.work);
+      if (d.id !== undefined) {
+        await finishClean(ctx, d.id, d.work, cleanupPool);
+      }
       if (await waitFor(ctx, d.item)) settled++;
     }
     for (const id of handOver) {

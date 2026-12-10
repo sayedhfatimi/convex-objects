@@ -50,9 +50,11 @@ export const DELETABLE: ReadonlySet<Doc<"objects">["status"]> = new Set([
 ]);
 
 /**
- * Bulk cleanups (a prefix delete's per-object deletes on a store without
- * `batchDelete`): their own pool, so thousands of them never hold up
- * verifications on the `verify` pool.
+ * Bulk and background cleanups, on their own pool so they never hold up
+ * verifications on the `verify` pool: a prefix delete's per-object deletes
+ * (every row on a store without `batchDelete`, and the rows a batch hands
+ * over), what a prefix batch leaves owed, and every hourly retry of a
+ * delete or a failure's cleanup that ran out of retries (`housekeeping`).
  */
 export const cleanupPool = new Workpool(components.cleanup, {
   maxParallelism: 4,
@@ -337,11 +339,16 @@ export const cleaned = internalMutation({
   },
 });
 
-/** `cleaned`, in the caller's transaction (a prefix delete settles its batch's rows at once). */
+/**
+ * `cleaned`, in the caller's transaction (a prefix delete settles its
+ * batch's rows at once). Work still owed is queued on `pool`: a prefix
+ * batch passes `cleanupPool`.
+ */
 export async function finishClean(
   ctx: MutationCtx,
   id: Id<"objects">,
   work: Work[],
+  pool?: Workpool,
 ): Promise<void> {
   const row = await ctx.db.get(id);
   if (row === null) return;
@@ -400,7 +407,7 @@ export async function finishClean(
   if (owed.length > 0) {
     await ctx.db.patch(id, patch);
     await syncStrayKeys(ctx, id);
-    await enqueueClean(ctx, id);
+    await enqueueClean(ctx, id, pool);
     return;
   }
   // A row a move left behind is no tombstone the app keeps: it goes as
