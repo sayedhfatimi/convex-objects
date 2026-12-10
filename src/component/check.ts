@@ -266,7 +266,11 @@ export async function checkStore(
               : `In the provider's dashboard or IAM policy, grant this key list access on bucket "${bucket}" (s3:ListBucket), and check the bucket belongs to the account the key is from`,
           );
         } else if (WRONG_PLACE.has(code)) {
-          record("credentials", true, "not rejected by the provider");
+          record(
+            "credentials",
+            true,
+            `not verified: the provider may answer ${code} before it checks the key`,
+          );
           record(
             "bucket",
             false,
