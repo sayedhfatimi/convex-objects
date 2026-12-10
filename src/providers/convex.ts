@@ -100,6 +100,17 @@ export const convexAdapter: ObjectAdapter = {
         { status: res.status },
       );
     }
+    // A serving endpoint that ignored `Range` answers the whole file (200):
+    // never hand that back as the range.
+    if (o?.range && res.status !== 206) {
+      await res.body?.cancel();
+      throw new ObjectsError(
+        "PROVIDER",
+        `Convex storage answered HTTP ${res.status} to a range read, not 206`,
+        undefined,
+        { status: res.status },
+      );
+    }
     return res;
   },
 
