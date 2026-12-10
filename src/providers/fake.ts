@@ -11,7 +11,7 @@ import type {
 
 export type FakeObject = {
   body: Uint8Array;
-  /** The size `head` reports in place of `body.length`: stands in for an object too big to hold. */
+  /** The size `head` reports, and a ranged `get` is checked against, in place of `body.length`: stands in for an object too big to hold. */
   size?: number;
   etag: string;
   contentType?: string;
@@ -28,7 +28,8 @@ export type FakeUpload = {
 
 async function bytesOf(body: PutBody): Promise<Uint8Array> {
   if (typeof body === "string") return new TextEncoder().encode(body);
-  if (body instanceof Uint8Array) return body;
+  // A copy, as a provider keeps: the caller may reuse its buffer.
+  if (body instanceof Uint8Array) return body.slice();
   return new Uint8Array(await new Response(body).arrayBuffer());
 }
 
@@ -60,13 +61,23 @@ const fakeUrl = (
  * on presigned PUTs, writes, copies and multipart starts); and which upload
  * conditions a presigned PUT returns (`signedContentLength`, `conditionalPut`).
  */
+/** The adapter methods whose calls `fail` can script. */
+export type FakeMethod = {
+  [K in keyof ObjectAdapter]-?: NonNullable<ObjectAdapter[K]> extends (
+    ...args: never[]
+  ) => unknown
+    ? K
+    : never;
+}[keyof ObjectAdapter];
+
 export function createFakeAdapter(opts?: {
   capabilities?: Partial<Capabilities>;
 }): ObjectAdapter & {
   objects: Map<string, FakeObject>;
   /** Open multipart uploads by upload id. */
   uploads: Map<string, FakeUpload>;
-  fail(method: string, times: number, error: ObjectsError): void;
+  /** The next `times` calls of `method` throw `error`. */
+  fail(method: FakeMethod, times: number, error: ObjectsError): void;
   /** The rules `getCors` answers (`null`: the bucket has none; the default). */
   setCors(rules: CorsRule[] | null): void;
   /** The `Date` (ms since the epoch) every reply reports to `ctx.onReply`; none by default. */
@@ -78,13 +89,16 @@ export function createFakeAdapter(opts?: {
   };
   const objects = new Map<string, FakeObject>();
   const uploads = new Map<string, FakeUpload>();
-  const failures = new Map<string, { times: number; error: ObjectsError }>();
+  const failures = new Map<
+    FakeMethod,
+    { times: number; error: ObjectsError }
+  >();
   let uploadSeq = 0;
   let clock = 0;
   let cors: CorsRule[] | null = null;
   let serverDate: number | undefined;
 
-  const guard = (method: string, ctx?: AdapterContext) => {
+  const guard = (method: FakeMethod, ctx?: AdapterContext) => {
     if (serverDate !== undefined) {
       ctx?.onReply?.(new Headers({ date: new Date(serverDate).toUTCString() }));
     }
@@ -170,8 +184,15 @@ export function createFakeAdapter(opts?: {
     async presignPut(_ctx, key, o) {
       guard("presignPut");
       checkStoredHeaders(capabilities, o);
+      // As the S3 adapter: every write header the uploader must send.
       const headers: Record<string, string> = {};
       if (o.contentType) headers["content-type"] = o.contentType;
+      if (o.cacheControl !== undefined) {
+        headers["cache-control"] = o.cacheControl;
+      }
+      if (o.contentDisposition !== undefined) {
+        headers["content-disposition"] = o.contentDisposition;
+      }
       if (o.contentLength !== undefined && capabilities.signedContentLength) {
         headers["content-length"] = String(o.contentLength);
       }
@@ -199,6 +220,7 @@ export function createFakeAdapter(opts?: {
       };
       if (o.filename !== undefined) q.filename = o.filename;
       if (o.disposition !== undefined) q.disposition = o.disposition;
+      if (o.contentType !== undefined) q.contentType = o.contentType;
       return fakeUrl("get", key, q);
     },
     async presignPart(_ctx, key, uploadId, partNumber, o) {
@@ -229,6 +251,16 @@ export function createFakeAdapter(opts?: {
       if (obj.contentType) headers["content-type"] = obj.contentType;
       if (o?.range) {
         const [from, to] = o.range;
+        // As S3: a range starting past the end is unsatisfiable. The end is
+        // the size the fake reports (a test may set `size` past the body).
+        if (from >= (obj.size ?? obj.body.length)) {
+          throw new ObjectsError(
+            "PROVIDER",
+            "InvalidRange (HTTP 416)",
+            undefined,
+            { providerCode: "InvalidRange", status: 416 },
+          );
+        }
         const slice = obj.body.slice(from, to + 1);
         headers["content-range"] =
           `bytes ${from}-${from + slice.length - 1}/${obj.body.length}`;
