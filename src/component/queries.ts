@@ -129,6 +129,11 @@ export function toInfo(row: Doc<"objects">): ObjectInfo {
       (info as Record<string, unknown>)[field] = row[field];
     }
   }
+  // The row keeps `declaredSize` after verification, failure and deletion:
+  // the app sees it only while the object is pending.
+  if (row.status === "pending" && row.declaredSize !== undefined) {
+    info.declaredSize = row.declaredSize;
+  }
   return info;
 }
 
