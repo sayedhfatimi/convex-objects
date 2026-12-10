@@ -1133,6 +1133,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null | {
           contentType?: string;
           createdAt: number;
+          declaredSize?: number;
           deletedAt?: number;
           etag?: string;
           expiresAt?: number;
@@ -1178,6 +1179,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           page: Array<{
             contentType?: string;
             createdAt: number;
+            declaredSize?: number;
             deletedAt?: number;
             etag?: string;
             expiresAt?: number;

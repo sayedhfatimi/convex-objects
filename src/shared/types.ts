@@ -171,6 +171,8 @@ export type ObjectInfo = {
   owner: string;
   status: ObjectStatus;
   size?: number;
+  /** The size the object was registered with, while it is `pending`; `size` is the real size once verified. */
+  declaredSize?: number;
   contentType?: string;
   etag?: string;
   metadata?: Record<string, unknown>;

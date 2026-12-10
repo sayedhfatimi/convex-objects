@@ -152,6 +152,7 @@ export const vObjectInfo = v.object({
   owner: v.string(),
   status: vObjectStatus,
   size: v.optional(v.number()),
+  declaredSize: v.optional(v.number()),
   contentType: v.optional(v.string()),
   etag: v.optional(v.string()),
   metadata: v.optional(v.record(v.string(), v.any())),

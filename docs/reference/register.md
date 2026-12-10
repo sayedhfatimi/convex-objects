@@ -25,6 +25,7 @@ One object, as the register holds it. It works from a query, a mutation or an ac
 - An id that is not an object id gives `null`, as an unknown one does.
 - The row a move leaves behind at its source is never returned: the object is the one at its new place, under the same id.
 - Use it to check that the caller may touch an object before you pass its id on: `owner` and `tenant` are as your app gave them.
+- A `pending` object has no `size` yet; its `declaredSize` is the size it was registered with, such as the size its upload declared, so a progress bar or a listing can show it before verification.
 
 **Example:**
 

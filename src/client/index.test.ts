@@ -252,6 +252,7 @@ describe("reads", () => {
       tenant: "org_1",
       owner: "alice",
       status: "pending",
+      declaredSize: 3,
       contentType: "text/plain",
       metadata: { title: "A" },
       origin: "upload",

@@ -39,6 +39,8 @@ export type ObjectInfo = {
   owner: string;
   status: ObjectStatus;
   size?: number;
+  /** The size the object was registered with, while it is `pending`; `size` is the real size once verified. */
+  declaredSize?: number;
   contentType?: string;
   etag?: string;
   metadata?: Record<string, unknown>;
@@ -56,6 +58,7 @@ An object as the register holds it, never with a link. [`get`](register.md#get),
 - `key` is absent on a Convex-storage object until its upload reports its storage id, which becomes its key.
 - `owner` and `tenant` are as your app gave them.
 - `size` and `etag` are the provider's, set once the bytes are verified; a pending upload has neither.
+- `declaredSize` is the size the object was registered with, present only while it is `pending`: the size an upload declared, a `put`'s body length, a copy's source size. It is absent for an [`uploadLinks`](uploads.md#uploadlinks) item given no `size`, and for a [`createFromUrl`](jobs.md#createfromurl) object until the URL's length is known.
 - `contentType` is the declared type; an object [`adopt`](jobs.md#adopt) registered has none.
 - `metadata` is your own data, from the upload or [`updateMetadata`](register.md#updatemetadata).
 - `createdAt`, `readyAt`, `expiresAt` and `deletedAt` are epoch milliseconds: when it was registered, when its current version was verified (for an adopted object, the listing's last-modified time), when it expires, and when it became a tombstone.
@@ -1006,6 +1009,7 @@ export const vObjectInfo = v.object({
   owner: v.string(),
   status: vObjectStatus,
   size: v.optional(v.number()),
+  declaredSize: v.optional(v.number()),
   contentType: v.optional(v.string()),
   etag: v.optional(v.string()),
   metadata: v.optional(v.record(v.string(), v.any())),
