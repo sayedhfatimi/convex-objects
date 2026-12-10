@@ -237,6 +237,7 @@ Start a new version of a `ready` object, keeping its id, and return where the ne
 - `only a ready object can be replaced`: the object is not `ready` (nor `replacing`). The code is `NOT_READY`; the message reads `object <id> is <status>: only a ready object can be replaced`.
 - `is verifying its replacement`: an earlier replacement was reported and is being verified. The code is `NOT_READY`.
 - `the previous replacement is still being checked; retry later`: an earlier replacement's verification ran out of retries, and the sweep has yet to settle it. The code is `NOT_READY`.
+- `a content type change is in progress`: a type change through [`updateMetadata`](register.md#updatemetadata) is still queued or running. The code is `NOT_READY`.
 - `has too many replacements in flight; retry after the upload link expires`: four superseded replacements still have live upload links. The code is `QUOTA`.
 - `size must be a whole number of bytes, got`: as for `createUpload`. A plain `Error`.
 - `bytes is over store "`: the new version is over the store's `maxSize` or the provider's limit. The code is `TOO_LARGE`.

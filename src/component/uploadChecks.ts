@@ -7,7 +7,7 @@ import {
   type UploadTarget,
 } from "../shared/types.js";
 import { internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import type { ActionCtx, MutationCtx } from "./_generated/server.js";
 import type { NamedStore } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
@@ -35,6 +35,22 @@ export function checkTypeLength(contentType: string): void {
 /** The lower-cased type without parameters: `Image/PNG; q=1` is `image/png`. */
 export const essence = (contentType: string) =>
   (contentType.split(";")[0] ?? "").trim().toLowerCase();
+
+/**
+ * Throws `NOT_READY` while a content type change is queued or running on
+ * the object (`retyping`): a replace, restore, copy or move started then
+ * could record bytes or a type that are neither version.
+ */
+export function refuseWhileRetyping(
+  row: Pick<Doc<"objects">, "_id" | "retyping">,
+): void {
+  if (row.retyping !== undefined) {
+    throw new ObjectsError(
+      "NOT_READY",
+      `object ${row._id}: a content type change is in progress; retry once it has finished`,
+    );
+  }
+}
 
 export function checkSize(store: NamedStore, size: number | undefined): void {
   if (size === undefined) return;

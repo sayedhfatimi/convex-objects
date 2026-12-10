@@ -14,6 +14,7 @@ import {
 import { configForRow, storeOf } from "../config.js";
 import { scrubError } from "../credentials.js";
 import { addStray, scheduleStrays, syncStrayKeys } from "../strays.js";
+import { refuseWhileRetyping } from "../uploadChecks.js";
 import { insertPending, type PendingInput } from "../uploads.js";
 import { reserve } from "../usage.js";
 import { acceptUpload, rejectUpload } from "../verify.js";
@@ -150,6 +151,7 @@ export const begin = internalMutation({
         `object ${row._id} is being replaced`,
       );
     }
+    refuseWhileRetyping(row);
     const base = {
       status: "running" as const,
       key: row.key,

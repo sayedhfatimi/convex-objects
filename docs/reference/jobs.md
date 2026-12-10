@@ -38,7 +38,7 @@ Start copying one object, or every registered object under a prefix, to a store,
 **Behaviour:**
 
 - Each copy is a new object (`origin: "copy"`) in the source's tenant, with the source's type and metadata, owned by `owner` or the source's owner. It is checked against the destination's limits, types and quota as an upload is, and becomes `ready`, with [`onUploaded`](hooks.md#onuploaded), once its bytes there are verified. The source is untouched.
-- A prefix copy reads the register under the prefix, 100 objects a page, and copies each `ready` one of its tenant. An item that fails (over a limit, a refused type, a source replaced mid-copy) is recorded in [`jobItems`](#jobitems) and the job carries on.
+- A prefix copy reads the register under the prefix, 100 objects a page, and copies each `ready` one of its tenant. An item that fails (over a limit, a refused type, a source replaced mid-copy or having its content type changed) is recorded in [`jobItems`](#jobitems) and the job carries on.
 - Same provider and same access key: the provider copies server-side, with no bytes through Convex. Otherwise the bytes stream through an action, never held in memory: in one `PUT` up to the destination store's [`streamCopyMax`](stores.md#storesstreamcopymax), past it as a multipart upload, one part per step, resuming after a failure without re-sending finished parts.
 - Every copy pins its source with `If-Match` on the ETag it started from, so a source replaced while it is copied fails that item rather than mixing two versions.
 - Convex storage works as a source and as a destination. On a self-hosted backend this needs `CONVEX_CLOUD_ORIGIN` reachable from inside the backend.
@@ -177,6 +177,7 @@ Refill an object's bytes from a URL, such as a backup's signed `GET`, keeping it
 - `no object at`: `ref` names no registered object. The code is `NOT_FOUND`.
 - `only a ready object can be transferred`: the object is not `ready`. The code is `NOT_READY`.
 - `is being replaced`: the object has a replacement open. The code is `NOT_READY`.
+- `a content type change is in progress`: a type change through [`updateMetadata`](register.md#updatemetadata) is still queued or running. The code is `NOT_READY`.
 - `source has no length`: the URL's answer has no `content-length`. The code is `PROVIDER`, with `data.status` 411.
 - `the URL answered HTTP`: the URL answered with an error status. The code is `PROVIDER`.
 - `could not be reached on`: the request failed before an answer. The code is `PROVIDER`.

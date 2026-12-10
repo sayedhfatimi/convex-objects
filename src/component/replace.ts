@@ -41,6 +41,7 @@ import {
   checkType,
   needsMultipart,
   partPlan,
+  refuseWhileRetyping,
   signer,
   signParts,
 } from "./uploadChecks.js";
@@ -160,6 +161,7 @@ export async function openReplacement(
         : `object ${row._id} is ${row.status}: only a ready object can be replaced`,
     );
   }
+  refuseWhileRetyping(row);
   // A verification ran out of retries around the join: the key may hold
   // the new bytes or the previous version, and only the sweep can tell.
   // Superseding now would drop the upload the sweep must look at.

@@ -92,6 +92,21 @@ export default defineSchema({
       }),
     ),
     /**
+     * A content type change in progress: queued or running on the `verify`
+     * pool (`objects.retype`), until its `onComplete` (`retypeFinished`)
+     * clears it, whether the change succeeded, failed or was canceled.
+     * Meanwhile another type change, a replace, a restore and the start of
+     * a copy or move are refused (`NOT_READY`); a metadata-only update is not.
+     */
+    retyping: v.optional(
+      v.object({
+        /** The type being written. */
+        contentType: v.string(),
+        /** The pool's job, so only its own completion clears the marker. */
+        workId: v.string(),
+      }),
+    ),
+    /**
      * Keys this row no longer points at whose bytes still await a provider
      * delete: a component key's previous version after a replace, an
      * abandoned replacement's key (its open multipart aborted), and keys an

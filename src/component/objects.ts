@@ -18,7 +18,12 @@ import {
 import { configForRow, recordConfig } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { resolveRef } from "./queries.js";
-import { checkType, checkTypeLength, essence } from "./uploadChecks.js";
+import {
+  checkType,
+  checkTypeLength,
+  essence,
+  refuseWhileRetyping,
+} from "./uploadChecks.js";
 import { adapterContext, RETRY, verifyPool } from "./verify.js";
 
 /**
@@ -31,6 +36,10 @@ import { adapterContext, RETRY, verifyPool } from "./verify.js";
  * change needs `serverSideCopy` (Convex storage has none), is refused on an
  * `immutable` store (`IMMUTABLE`: a CDN may hold the old headers) and on an
  * object with its own `Content-Disposition` (a `REPLACE` would drop it).
+ * While one type change is queued or running (`retyping`), another is
+ * refused (`NOT_READY`), so two copies never race to leave the row with
+ * one type and the provider with the other; passing the type already on
+ * its way is no change, and a metadata-only update goes ahead.
  */
 export const updateMetadata = mutation({
   args: {
@@ -60,9 +69,11 @@ export const updateMetadata = mutation({
       );
     }
     const { store } = found;
+    // The type the row will have: the one on its way, if a change is queued.
+    const current = row.retyping?.contentType ?? row.contentType ?? "";
     const retype =
-      contentType !== undefined &&
-      essence(contentType) !== essence(row.contentType ?? "");
+      contentType !== undefined && essence(contentType) !== essence(current);
+    if (retype) refuseWhileRetyping(row);
     if (retype) {
       if (store.config.immutable) {
         throw new ObjectsError(
@@ -82,7 +93,7 @@ export const updateMetadata = mutation({
         );
       }
       checkType(store, contentType);
-      await verifyPool.enqueueAction(
+      const workId = await verifyPool.enqueueAction(
         ctx,
         internal.objects.retype,
         { id: row._id, contentType },
@@ -92,6 +103,7 @@ export const updateMetadata = mutation({
           context: { id: row._id },
         },
       );
+      await ctx.db.patch(row._id, { retyping: { contentType, workId } });
     }
     if (metadata !== undefined) await ctx.db.patch(row._id, { metadata });
     return null;
@@ -184,14 +196,22 @@ export const retyped = internalMutation({
   },
 });
 
-/** A type change whose retries ran out records why on the row; its type is unchanged. */
+/**
+ * A type change ended, whatever the outcome: the row's `retyping` marker
+ * clears (if it is still this job's), so another change may start. One
+ * whose retries ran out, or that was canceled, records why on a ready
+ * row; its type is unchanged.
+ */
 export const retypeFinished = internalMutation({
   args: vOnCompleteArgs(v.object({ id: v.id("objects") })),
   returns: v.null(),
-  handler: async (ctx, { context, result }) => {
-    if (result.kind === "success") return null;
+  handler: async (ctx, { workId, context, result }) => {
     const row = await ctx.db.get(context.id);
-    if (row?.status !== "ready") return null;
+    if (row === null) return null;
+    if (row.retyping?.workId === workId) {
+      await ctx.db.patch(row._id, { retyping: undefined });
+    }
+    if (result.kind === "success" || row.status !== "ready") return null;
     const data =
       result.kind === "failed"
         ? (result.errorData as Partial<ObjectsErrorData> | undefined)
