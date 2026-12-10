@@ -1,6 +1,6 @@
 import type { Doc } from "../_generated/dataModel.js";
 import type { MutationCtx } from "../_generated/server.js";
-import { startDelete } from "../deletes.js";
+import { cleanupPool, startDelete } from "../deletes.js";
 import { scheduleStrays, syncStrayKeys } from "../strays.js";
 import { sourceUnchanged } from "./sides.js";
 
@@ -74,6 +74,7 @@ export async function repoint(
   // The strays' cleanups were scheduled for the object's id: again for this one.
   await scheduleStrays(ctx, dest._id, object.strays ?? [], Date.now());
   const left = await ctx.db.get(dest._id);
-  if (left !== null) await startDelete(ctx, left);
+  // A background delete, not one the app asked for.
+  if (left !== null) await startDelete(ctx, left, cleanupPool);
   return null;
 }

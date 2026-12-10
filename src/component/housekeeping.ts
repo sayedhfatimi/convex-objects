@@ -110,12 +110,14 @@ export const due = internalMutation({
           await later();
           return null;
         }
-        if (straysDue) await enqueueClean(ctx, id);
+        if (straysDue) await enqueueClean(ctx, id, cleanupPool);
         return null;
       }
-      // Retries after the pool's ran out (a provider outage, typically) go
-      // on the cleanup pool, so a large prefix delete's hourly retries never
-      // hold up upload verification.
+      // Everything housekeeping cleans runs in the background, so it goes on
+      // the cleanup pool (`cleanupPool`): strays, retries of deletes that ran
+      // out of retries, a failure's cleanup. Only verification (the sweep,
+      // above) and the expiry the store asked for (`startDelete`) go on
+      // `verify`.
       case "deleting":
         // Only after provider work ran out of retries (it records why).
         if (row.failure !== undefined) {
@@ -129,7 +131,7 @@ export const due = internalMutation({
         }
         return null;
       case "deleted":
-        if (straysDue) await enqueueClean(ctx, id);
+        if (straysDue) await enqueueClean(ctx, id, cleanupPool);
         return null;
     }
   },
