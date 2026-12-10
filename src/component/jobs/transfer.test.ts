@@ -336,6 +336,57 @@ describe("streamCopy", () => {
     ]);
   });
 
+  for (const kind of ["move", "copy"] as const) {
+    test(`a ${kind} during which a content type change completes fails its item, the type unmixed`, async () => {
+      const h = twoProviders();
+      const { t, fake, far, objects, ready, row, rows, settle } = h;
+      const { id, key } = await ready({ contentType: "image/png" }, "hello");
+      // The destination's HEAD after the write fails once: the item waits
+      // on its retry while the type change runs to the end.
+      far.fail(
+        "head",
+        1,
+        new ObjectsError("PROVIDER", "InternalError (HTTP 500)", undefined, {
+          status: 500,
+        }),
+      );
+      const heads = vi.spyOn(far, "head");
+      const jobId = await t.run((ctx) =>
+        kind === "move"
+          ? objects.move(ctx, { from: id, to: { store: "other" } })
+          : objects.copy(ctx, { from: id, to: { store: "other" } }),
+      );
+      for (let i = 0; i < 1000 && heads.mock.calls.length === 0; i++) {
+        await settle(10);
+        vi.advanceTimersByTime(10);
+      }
+      await t.run((ctx) =>
+        objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+      );
+      await settle();
+      // The change completed: same bytes, so the same etag, and no marker.
+      const src = await row(id);
+      expect(src).toMatchObject({ contentType: "image/webp", store: "files" });
+      expect(src?.retyping).toBeUndefined();
+      expect(fake.objects.get(key)?.contentType).toBe("image/webp");
+      expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+        status: "failed",
+        progress: { objects: 0, failed: 1 },
+      });
+      expect(await rows("jobItems")).toMatchObject([
+        {
+          status: "failed",
+          error:
+            kind === "move"
+              ? "the object changed while it was moved"
+              : "the source changed during the copy",
+        },
+      ]);
+      const dest = (await rows("objects")).find((r) => r.store === "other");
+      expect(dest).toMatchObject({ status: "failed" });
+    });
+  }
+
   test("a move whose source changed between its first and last step is not repointed", async () => {
     for (const change of ["etag", "replacement", "type"] as const) {
       resetAdapters();
