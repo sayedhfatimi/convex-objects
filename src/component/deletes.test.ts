@@ -84,6 +84,57 @@ describe("deletes that ran out of retries", () => {
   });
 });
 
+describe("background cleanups go on the cleanup pool", () => {
+  test("a replaced object's previous version is deleted on the cleanup pool", async () => {
+    const { t, objects, row, settle, ready, upload } = setup({ files: minio });
+    const { id, key } = await ready();
+    const counts = cleansByPool();
+    const { target } = await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const next = (await row(id))?.replacing as { key: string };
+    if (target.kind !== "put") throw new Error("expected a put target");
+    await upload(next.key, "new", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "ready", key: next.key });
+    expect(key).not.toBe(next.key);
+    expect(counts).toEqual({ verify: 0, cleanup: 1 });
+  });
+
+  test("a tombstone's late-link stray is deleted on the cleanup pool; the app's delete stays on verify", async () => {
+    const { t, fake, objects, settle, advance, ready, upload } = setup({
+      files: minio,
+    });
+    const { id, key } = await ready();
+    const counts = cleansByPool();
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect(counts).toEqual({ verify: 1, cleanup: 0 });
+    // A PUT through the upload link after the delete.
+    await upload(key, "late", "image/png");
+    await advance(15 * 60_000);
+    expect(fake.objects.has(key)).toBe(false);
+    expect(counts).toEqual({ verify: 1, cleanup: 1 });
+  });
+
+  test("a move's source bytes are deleted on the cleanup pool", async () => {
+    const { t, fake, objects, settle, ready } = setup({
+      files: minio,
+      backup: { ...minio, bucket: "bkt2", keyPrefix: "b/" },
+    });
+    const { id, key } = await ready();
+    const counts = cleansByPool();
+    await t.run((ctx) =>
+      objects.move(ctx, { from: id, to: { store: "backup" } }),
+    );
+    await settle();
+    expect((await t.run((ctx) => objects.get(ctx, id)))?.store).toBe("backup");
+    expect(fake.objects.has(key)).toBe(false);
+    expect(counts).toEqual({ verify: 0, cleanup: 1 });
+  });
+});
+
 describe("delete", () => {
   test("delete → deleting → deleted, with onDeleted once and the object gone", async () => {
     const { t, fake, objects, row, rows, settle, ready, dues } = setup({

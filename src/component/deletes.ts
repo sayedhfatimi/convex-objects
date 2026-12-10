@@ -50,20 +50,22 @@ export const DELETABLE: ReadonlySet<Doc<"objects">["status"]> = new Set([
 ]);
 
 /**
- * Bulk and background cleanups, on their own pool so they never hold up
- * verifications on the `verify` pool: a prefix delete's per-object deletes
- * (every row on a store without `batchDelete`, and the rows a batch hands
- * over), what a prefix batch leaves owed, and every hourly retry of a
- * delete or a failure's cleanup that ran out of retries (`housekeeping`).
+ * Every cleanup that runs in the background goes on this pool, so it never
+ * holds up upload verification: a prefix delete's per-object deletes, a
+ * move's source delete, late-link and previous-version strays, a failed
+ * upload's cleanup, work a clean left owed, and every hourly retry of a
+ * delete that ran out of retries. Only upload verification and the deletes
+ * the app asked for (`delete`, and expiry) run on the `verify` pool.
  */
 export const cleanupPool = new Workpool(components.cleanup, {
   maxParallelism: 4,
 });
 
 /**
- * Queues the provider work a row is owed (`work`) on the `verify` pool (or
- * `pool`: `cleanupPool` for bulk work), with retries; `finished`
- * re-schedules it an hour later if they run out.
+ * Queues the provider work a row is owed (`work`) on `pool`, with retries;
+ * `finished` re-schedules it an hour later if they run out. The default,
+ * `verify`, is only for the deletes the app asked for (`delete`, expiry);
+ * every background cleanup passes `cleanupPool`.
  */
 export async function enqueueClean(
   ctx: MutationCtx,
@@ -341,14 +343,13 @@ export const cleaned = internalMutation({
 
 /**
  * `cleaned`, in the caller's transaction (a prefix delete settles its
- * batch's rows at once). Work still owed is queued on `pool`: a prefix
- * batch passes `cleanupPool`.
+ * batch's rows at once). Work still owed (what appeared after the clean
+ * loaded its work) is queued on `cleanupPool`: the delete that ran is done.
  */
 export async function finishClean(
   ctx: MutationCtx,
   id: Id<"objects">,
   work: Work[],
-  pool?: Workpool,
 ): Promise<void> {
   const row = await ctx.db.get(id);
   if (row === null) return;
@@ -407,7 +408,7 @@ export async function finishClean(
   if (owed.length > 0) {
     await ctx.db.patch(id, patch);
     await syncStrayKeys(ctx, id);
-    await enqueueClean(ctx, id, pool);
+    await enqueueClean(ctx, id, cleanupPool);
     return;
   }
   // A row a move left behind is no tombstone the app keeps: it goes as

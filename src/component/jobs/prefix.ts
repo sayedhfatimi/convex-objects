@@ -317,9 +317,7 @@ export const settle = internalMutation({
       if (item?.status !== "running") continue;
       // Work owed beyond what the batch did (`finishClean` queues it) leaves
       // the row deleting: the item waits for it.
-      if (d.id !== undefined) {
-        await finishClean(ctx, d.id, d.work, cleanupPool);
-      }
+      if (d.id !== undefined) await finishClean(ctx, d.id, d.work);
       if (await waitFor(ctx, d.item)) settled++;
     }
     for (const id of handOver) {
