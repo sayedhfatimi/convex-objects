@@ -106,13 +106,17 @@ export function mismatch(
 
 /**
  * Whether a transfer's source is as it was when the item began (`begin`):
- * still ready, no replacement or content type change open, at the same store and key with the same
- * etag. A copy or move of anything else would record bytes that are
- * neither version.
+ * still ready, no replacement or content type change open, at the same
+ * store and key with the same etag, and of the type the destination was
+ * registered with (`destType`, pinned at `begin`). A copy or move of
+ * anything else would record bytes, or a type, that are neither version.
+ * The type is checked apart from the etag: a self-copy with a new type
+ * keeps a single-part object's etag (an MD5 of the same bytes).
  */
 export function sourceUnchanged(
   object: Doc<"objects">,
   item: Doc<"jobItems">,
+  destType: string | undefined,
 ): boolean {
   return (
     object.status === "ready" &&
@@ -120,6 +124,11 @@ export function sourceUnchanged(
     object.retyping === undefined &&
     object.store === item.srcStore &&
     object.key === item.key &&
-    object.etag === item.srcEtag
+    object.etag === item.srcEtag &&
+    (destType === undefined || typeOf(object) === destType)
   );
 }
+
+/** The type a transfer registers its destination with (`begin`). */
+export const typeOf = (object: Pick<Doc<"objects">, "contentType">) =>
+  object.contentType ?? "application/octet-stream";

@@ -32,7 +32,7 @@ export async function repoint(
   const object =
     item.objectId === undefined ? null : await ctx.db.get(item.objectId);
   const dest = item.destId === undefined ? null : await ctx.db.get(item.destId);
-  if (object === null || !sourceUnchanged(object, item)) {
+  if (object === null || !sourceUnchanged(object, item, dest?.contentType)) {
     return "the object changed while it was moved";
   }
   if (dest?.status !== "pending" || dest.key !== key) {

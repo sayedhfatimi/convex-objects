@@ -337,9 +337,14 @@ export const startRestore = internalMutation({
  * replace nor the sweep can take it over.
  */
 export const openRestore = internalMutation({
-  args: { item: v.id("jobItems"), size: v.number() },
+  args: {
+    item: v.id("jobItems"),
+    size: v.number(),
+    /** The type `startRestore` read, which the write sends and checks. */
+    contentType: v.optional(v.string()),
+  },
   returns: v.object({ key: v.optional(v.string()) }),
-  handler: async (ctx, { item: id, size }) => {
+  handler: async (ctx, { item: id, size, contentType }) => {
     const live = await running(ctx, id);
     if (live === null) throw new Error("the restore is no longer running");
     const { item } = live;
@@ -349,13 +354,17 @@ export const openRestore = internalMutation({
       row === null ||
       row.status !== "ready" ||
       row.replacing !== undefined ||
-      row.key !== item.key
+      row.key !== item.key ||
+      // A type change that completed since `startRestore` (same bytes, so
+      // the same etag): the write would carry the type it replaced.
+      row.contentType !== contentType
     ) {
       throw new ObjectsError(
         "NOT_READY",
         "the object changed while it was restored",
       );
     }
+    // One still queued or running.
     refuseWhileRetyping(row);
     const found = await configForRow(ctx, row);
     if (found === null) {
@@ -557,6 +566,9 @@ export const restoreFromUrl = action({
         target = await ctx.runMutation(internal.jobs.urls.openRestore, {
           item: s.item,
           size,
+          ...(s.contentType === undefined
+            ? {}
+            : { contentType: s.contentType }),
         });
         dst = await side(ctx, s.dest, (x) => secrets.push(...x), "write");
         await ctx.runMutation(internal.jobs.urls.writing, { item: s.item });

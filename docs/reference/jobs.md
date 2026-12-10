@@ -177,13 +177,13 @@ Refill an object's bytes from a URL, such as a backup's signed `GET`, keeping it
 - `no object at`: `ref` names no registered object. The code is `NOT_FOUND`.
 - `only a ready object can be transferred`: the object is not `ready`. The code is `NOT_READY`.
 - `is being replaced`: the object has a replacement open. The code is `NOT_READY`.
-- `a content type change is in progress`: a type change through [`updateMetadata`](register.md#updatemetadata) is still queued or running. The code is `NOT_READY`.
+- `a content type change is in progress`: a type change through [`updateMetadata`](register.md#updatemetadata) is still queued or running, when the restore starts or when it opens its write after reading the URL's length (a change made in between fails it there, before a byte is written). The code is `NOT_READY`.
 - `source has no length`: the URL's answer has no `content-length`. The code is `PROVIDER`, with `data.status` 411.
 - `the URL answered HTTP`: the URL answered with an error status. The code is `PROVIDER`.
 - `could not be reached on`: the request failed before an answer. The code is `PROVIDER`.
 - `bytes is over store "`: the length is over the store's `maxSize` or the provider's single-upload limit. The code is `TOO_LARGE`.
 - `'s quota of`: the new size would take the owner or the tenant over a quota. The code is `QUOTA`.
-- `the object changed while it was restored`: a replace started on the object during the restore. The code is `NOT_READY`.
+- `the object changed while it was restored`: a replace started on the object during the restore, or a type change completed between its start and its write. The code is `NOT_READY`.
 - `nothing was found at the destination`: after the write, the provider held nothing at the key. The code is `PROVIDER`. Bytes of another length or type fail the same way, with the reason as the message.
 
 **Behaviour:**

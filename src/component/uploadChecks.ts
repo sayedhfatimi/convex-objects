@@ -39,7 +39,9 @@ export const essence = (contentType: string) =>
 /**
  * Throws `NOT_READY` while a content type change is queued or running on
  * the object (`retyping`): a replace, restore, copy or move started then
- * could record bytes or a type that are neither version.
+ * could record bytes or a type that are neither version. A restore checks
+ * when it starts and again when it opens its write (`openRestore`), so a
+ * change made in between fails it there, before a byte is written.
  */
 export function refuseWhileRetyping(
   row: Pick<Doc<"objects">, "_id" | "retyping">,

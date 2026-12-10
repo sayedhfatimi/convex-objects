@@ -95,8 +95,13 @@ export default defineSchema({
      * A content type change in progress: queued or running on the `verify`
      * pool (`objects.retype`), until its `onComplete` (`retypeFinished`)
      * clears it, whether the change succeeded, failed or was canceled.
-     * Meanwhile another type change, a replace, a restore and the start of
-     * a copy or move are refused (`NOT_READY`); a metadata-only update is not.
+     * Meanwhile another type change, a replace and the start of a copy or
+     * move are refused (`NOT_READY`), and so is a restore, when it starts
+     * and again when it opens its write (`openRestore`), so a change made in
+     * between fails it before a byte is written; a metadata-only update is
+     * not. A change that completes during a copy, move or restore fails it
+     * too: they pin the type they began with (`sourceUnchanged`,
+     * `openRestore`).
      */
     retyping: v.optional(
       v.object({

@@ -393,6 +393,36 @@ describe("restoreFromUrl", () => {
     expect(script.uploaded).toHaveLength(1);
   });
 
+  test("a content type change completed after the restore began refuses it before a byte is written", async () => {
+    const { t, fake, objects, ready, row, rows, inComponent } = stores();
+    const { id, key } = await ready({ contentType: "image/png" }, "hello");
+    const put = vi.spyOn(fake, "put");
+    fakeFetch(async () => {
+      // While the URL is read, a type change runs to the end: the row has
+      // the new type, no marker, the same etag.
+      await inComponent((ctx) =>
+        ctx.db.patch(id, { contentType: "image/webp" }),
+      );
+      return body("hello!", { "content-type": "image/png" });
+    });
+    await expect(
+      t.action((ctx) =>
+        objects.restoreFromUrl(ctx, id, { url: "https://backup.example/obj" }),
+      ),
+    ).rejects.toMatchObject({
+      data: {
+        code: "NOT_READY",
+        message: "the object changed while it was restored",
+      },
+    });
+    expect(put).not.toHaveBeenCalled();
+    expect(text(fake.objects.get(key)?.body)).toBe("hello");
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "ready", contentType: "image/webp" });
+    expect(r?.replacing).toBeUndefined();
+    expect(await rows("jobItems")).toMatchObject([{ status: "failed" }]);
+  });
+
   test("a restore over the quota is refused before a byte is written", async () => {
     const { t, fake, objects, ready, row, rows } = stores({
       quota: { perOwner: { bytes: 8 } },

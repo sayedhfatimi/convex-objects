@@ -29,6 +29,7 @@ import {
   side,
   sideOf,
   sourceUnchanged,
+  typeOf,
   vMethod,
   vSide,
 } from "./sides.js";
@@ -78,6 +79,12 @@ export const load = internalQuery({
     const params = job.params as Partial<CopyParams>;
     const object =
       item.objectId === undefined ? null : await ctx.db.get(item.objectId);
+    // Once begun, every step writes the type the destination row was
+    // registered with, not the source's current one (a type change may
+    // complete meanwhile; `sourceUnchanged` then fails the item).
+    const destRow =
+      item.destId === undefined ? null : await ctx.db.get(item.destId);
+    const contentType = destRow?.contentType ?? object?.contentType;
     const own = object === null ? null : await configForRow(ctx, object);
     let source: SideInfo | undefined;
     let dest: SideInfo | undefined;
@@ -99,9 +106,7 @@ export const load = internalQuery({
       ...(uploadId === undefined ? {} : { uploadId }),
       ...(nextPart === undefined ? {} : { nextPart }),
       ...(srcEtag === undefined ? {} : { srcEtag }),
-      ...(object?.contentType === undefined
-        ? {}
-        : { contentType: object.contentType }),
+      ...(contentType === undefined ? {} : { contentType }),
       ...(object?.contentDisposition === undefined
         ? {}
         : { contentDisposition: object.contentDisposition }),
@@ -173,7 +178,7 @@ export const begin = internalMutation({
         : row.key;
     const input: PendingInput = {
       owner: job.kind === "copy" ? (owner ?? row.owner) : row.owner,
-      contentType: row.contentType ?? "application/octet-stream",
+      contentType: typeOf(row),
       ...(row.size === undefined ? {} : { size: row.size }),
       ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
       ...(to.keyPrefix === undefined ? {} : { key: to.keyPrefix + rest }),
@@ -403,7 +408,8 @@ async function accepted(
   if (item.destId === undefined) return "the item has no destination";
   const object =
     item.objectId === undefined ? null : await ctx.db.get(item.objectId);
-  if (object === null || !sourceUnchanged(object, item)) {
+  const pinned = await ctx.db.get(item.destId);
+  if (object === null || !sourceUnchanged(object, item, pinned?.contentType)) {
     return "the source changed during the copy";
   }
   const reason = await acceptUpload(ctx, { id: item.destId, key, size, etag });
