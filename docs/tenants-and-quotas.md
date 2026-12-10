@@ -106,3 +106,23 @@ A store may limit what each owner, and each tenant, holds: bytes, a count of obj
 - Deleting releases the object's share once its bytes are gone. Adopted objects count from the moment they are registered.
 
 Totals are counters the component keeps as objects change, never summed on read, so a quota check costs the same at ten objects or ten million.
+
+### Reading usage
+
+[`usage`](reference/register.md#usage) reads those counters: for one owner in a store, their own total where the store has `perOwner` and their tenant's where it has `perTenant`, each with its bytes, its count and the store's limits for it. It returns `null` for a store without a quota. It works from a query, so a usage bar in your app stays live as uploads come and go:
+
+```ts
+/** The caller's own usage and their tenant's, against the `team` store's quota. */
+export const teamUsage = query({
+  args: {},
+  handler: async (ctx): Promise<QuotaUsage | null> => {
+    const { owner, tenant } = await memberOf(ctx);
+    return await objects.usage(ctx, { store: "team", owner, tenant });
+  },
+});
+```
+
+- Pending uploads are in the totals at their declared size, as they are when the quota is checked, so the bar moves as soon as an upload is registered.
+- Without a `tenant`, the tenant total is the one all objects without a tenant share.
+- An object counts against the quota of the store declaration it was registered under. Objects registered before you added a quota (or a scope) to a store are not in its totals, while the limits reported are always the current ones: a known limit, with no recount.
+- `usage` reads whichever owner and tenant you pass, so take them from the caller's identity, as `memberOf` does here, never from an argument.

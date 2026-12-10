@@ -9,9 +9,16 @@ import type {
   ObjectRef,
   ObjectStatus,
 } from "../shared/types.js";
-import { vObjectInfo, vObjectRef } from "../shared/validators.js";
+import {
+  vObjectInfo,
+  vObjectRef,
+  vQuotaUsage,
+  vRuntimeConfig,
+} from "../shared/validators.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { type QueryCtx, query } from "./_generated/server.js";
+import { storeOf } from "./config.js";
+import { usageOf } from "./usage.js";
 
 export const ping = query({
   args: {},
@@ -171,4 +178,22 @@ export const list = query({
       .paginate(paginationOpts);
     return { ...result, page: result.page.map(toInfo) };
   },
+});
+
+/**
+ * An owner's quota totals in a store (and its tenant's), pending uploads
+ * included, with the limits of the config the caller passes; `null` for a
+ * store with no quota. Reads the counters, so it stays reactive and costs
+ * one index read per scope.
+ */
+export const usage = query({
+  args: {
+    config: vRuntimeConfig,
+    store: v.string(),
+    owner: v.string(),
+    tenant: v.optional(v.string()),
+  },
+  returns: vQuotaUsage,
+  handler: async (ctx, { config, store, owner, tenant }) =>
+    await usageOf(ctx, storeOf(config, store), tenant, owner),
 });

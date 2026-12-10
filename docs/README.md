@@ -43,7 +43,7 @@ These are the pages of the convex-objects documentation, in reading order. They 
 - [Mounting](reference/mounting.md): `convex.config` and `ComponentApi`.
 - [Uploads](reference/uploads.md): `createUpload`, `uploadLinks`, `completeUpload`, `replace`.
 - [Downloads](reference/downloads.md): `downloadUrl`, `downloadUrls`, `publicUrl`.
-- [The register](reference/register.md): `get`, `getByKey`, `list`, `updateMetadata`, `delete`, `deleteMany`.
+- [The register](reference/register.md): `get`, `getByKey`, `list`, `usage`, `updateMetadata`, `delete`, `deleteMany`.
 - [Server-side](reference/server-side.md): `put`, `read`, `head`, `listProvider`, `deletePrefix`.
 - [Jobs](reference/jobs.md): `copy`, `move`, `copyToUrl`, `restoreFromUrl`, `createFromUrl`, `adopt`, `reconcile`, `job`, `jobItems`.
 - [Bucket check](reference/check.md): `check`.

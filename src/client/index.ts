@@ -25,6 +25,7 @@ import {
   type ObjectId,
   type ObjectInfo,
   type ObjectRef,
+  type QuotaUsage,
   type RuntimeConfig,
   type S3Credentials,
   type StoreConfig,
@@ -46,6 +47,7 @@ export type {
   JobItemStatus,
   JobKind,
   JobStatus,
+  Limits,
   ObjectId,
   ObjectInfo,
   ObjectOrigin,
@@ -53,7 +55,9 @@ export type {
   ObjectStatus,
   ObjectsErrorData,
   ProviderName,
+  QuotaUsage,
   S3Credentials,
+  ScopeUsage,
   StoreConfig,
   UploadedEvent,
   UploadTarget,
@@ -1131,6 +1135,27 @@ export class Objects {
       this.component.queries.list,
       args,
     )) as PaginationResult<ObjectInfo>;
+  }
+
+  /**
+   * An owner's quota usage in `store`: `owner` where the store has
+   * `quota.perOwner`, `tenant` (the owner's tenant's total, or with no
+   * `tenant` the total all tenantless objects share) where it has
+   * `quota.perTenant`, each with its `bytes`, `count` and this instance's
+   * `limits`; `null` for a store with no quota. Pending uploads count at
+   * their declared size until verified, as they do against the quota.
+   * Objects registered before the store declared its quota aren't counted.
+   * Decide first whether the caller may see that owner's or tenant's usage.
+   * Reactive in a query; one index read per scope.
+   */
+  async usage(
+    ctx: RunQueryCtx,
+    args: { store: string; owner: string; tenant?: string },
+  ): Promise<QuotaUsage | null> {
+    return await asQuery(ctx).runQuery(this.component.queries.usage, {
+      config: await this.config(),
+      ...args,
+    });
   }
 }
 
