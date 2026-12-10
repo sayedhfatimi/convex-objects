@@ -93,7 +93,11 @@ describe("bucket check", () => {
     expect(report.ok).toBe(false);
     expect(named(report, "bucket")).toMatchObject({ ok: false });
     expect(named(report, "bucket").fix).toMatch(/Create the bucket "bkt"/);
-    expect(named(report, "credentials").ok).toBe(true);
+    // A provider may answer NoSuchBucket before it looks at the key.
+    expect(named(report, "credentials")).toMatchObject({
+      ok: true,
+      detail: expect.stringMatching(/^not verified/),
+    });
     for (const n of ["write", "read", "delete"]) {
       expect(named(report, n).detail).toMatch(/^not run/);
     }
@@ -145,6 +149,17 @@ describe("bucket check", () => {
       TEST_CREDENTIALS.secretAccessKey,
     );
     expect(named(report, "write").detail).toMatch(/^not run/);
+  });
+
+  test("with no usable credentials, the bucket step says why it did not run", async () => {
+    const s = setup({ files: minio });
+    script.respond = () => {
+      throw new Error("no key here");
+    };
+    const report = await check(s);
+    expect(named(report, "bucket").detail).toBe(
+      "not run: no usable credentials",
+    );
   });
 
   describe("clock", () => {
@@ -294,6 +309,27 @@ describe("bucket check", () => {
         },
       ]);
       expect(named(await check(s), "cors")).toMatchObject({ ok: true });
+    });
+
+    test("ExposeHeaders takes no wildcards: a pattern such as e* does not expose ETag", async () => {
+      const s = setup({ files: minio });
+      s.fake.setCors([{ ...goodRule, expose: ["e*"] }]);
+      const cors = named(await check(s), "cors");
+      expect(cors.ok).toBe(false);
+      expect(cors.detail).toMatch(/does not expose ETag/);
+    });
+
+    test("a bare * in AllowedOrigins matches every origin", async () => {
+      const s = setup({ files: minio });
+      s.fake.setCors([{ ...goodRule, origins: ["*"] }]);
+      expect(named(await check(s), "cors")).toMatchObject({ ok: true });
+    });
+
+    test("an origin given with a trailing slash is matched without it", async () => {
+      const s = setup({ files: minio });
+      s.fake.setCors([goodRule]);
+      const cors = named(await check(s, { origins: [`${ORIGIN}/`] }), "cors");
+      expect(cors).toMatchObject({ ok: true });
     });
 
     test("a second rule can carry what the first lacks", async () => {

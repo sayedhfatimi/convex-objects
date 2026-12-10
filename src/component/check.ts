@@ -84,7 +84,10 @@ export function corsProblems(
         `a PUT from ${origin} is refused: AllowedHeaders lacks ${missing.join(", ")}`,
       );
       fixes.push(`add ${missing.join(", ")} to AllowedHeaders`);
-    } else if (!whole.expose.some((h) => h === "*" || wild(h, "etag"))) {
+    } else if (
+      // ExposeHeaders takes no wildcards: an entry is a header name.
+      !whole.expose.some((h) => h === "*" || h.toLowerCase() === "etag")
+    ) {
       problems.push(
         `the rule for ${origin} does not expose ETag, which multipart uploads read from each part's reply`,
       );
@@ -126,12 +129,15 @@ const WRONG_PLACE = new Set([
 export async function checkStore(
   store: NamedStore,
   name: string,
-  origins: string[],
+  given: string[],
   open: (
     onCredentials: (creds: S3Credentials) => void,
   ) => Promise<AdapterContext>,
 ): Promise<CheckReport> {
   const { adapter, caps } = store;
+  // A browser's Origin never ends in "/": `https://app.example.com/` is
+  // that origin.
+  const origins = given.map((o) => o.replace(/\/+$/, ""));
   const convex = adapterKindOf(store.config) === "convex";
   // An R2 API token scoped to one bucket with object read and write (what
   // the docs prescribe) gets AccessDenied for a bucket that doesn't exist,
@@ -189,6 +195,7 @@ export async function checkStore(
       "Make the app's credentials function return this store's access key id and secret, and fix the store's bucket, endpoint and region",
     );
     blocked = "no usable credentials";
+    notRun("bucket", blocked);
   }
 
   // Credentials accepted and bucket reachable: a one-key listing.
@@ -234,7 +241,11 @@ export async function checkStore(
           notRun("bucket", "the credentials were rejected");
           blocked = "the credentials were rejected";
         } else if (code === "NoSuchBucket") {
-          record("credentials", true, "not rejected by the provider");
+          record(
+            "credentials",
+            true,
+            "not verified: the provider may answer NoSuchBucket before it checks the key",
+          );
           record(
             "bucket",
             false,

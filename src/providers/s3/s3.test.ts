@@ -376,6 +376,17 @@ describe("errors", () => {
     );
     expect(await adapter.head(ctx, "nope")).toBeNull();
   });
+
+  test("an onReply observer that throws does not fail the request", async () => {
+    const { adapter, ctx } = setup(
+      "minio",
+      () => new Response(null, { status: 404 }),
+    );
+    ctx.onReply = () => {
+      throw new Error("observer broke");
+    };
+    expect(await adapter.head(ctx, "nope")).toBeNull();
+  });
 });
 
 describe("getCors", () => {

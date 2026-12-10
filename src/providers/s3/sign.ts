@@ -116,6 +116,10 @@ export async function send(
     if (init.body instanceof ReadableStream) request.duplex = "half";
   }
   const res = await (ctx.fetch ?? fetch)(signed.url, request);
-  ctx.onReply?.(res.headers);
+  try {
+    ctx.onReply?.(res.headers);
+  } catch {
+    // An observer (the bucket check's clock) never fails the request.
+  }
   return res;
 }
