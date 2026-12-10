@@ -150,3 +150,159 @@ describe("updateMetadata", () => {
     });
   });
 });
+
+describe("a type change in progress", () => {
+  const inProgress = { data: { code: "NOT_READY" } };
+  const message = /content type change is in progress/;
+
+  test("a second type change while one is queued is refused, and the first one wins", async () => {
+    const { t, fake, objects, row, settle, ready } = setup({ files: minio });
+    const { id, key } = await ready({ contentType: "image/png" });
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+    );
+    const second = t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { contentType: "image/gif" }),
+    );
+    await expect(second).rejects.toMatchObject(inProgress);
+    await expect(second).rejects.toThrow(message);
+    // Going back to the type the row shows now is a second change too.
+    await expect(
+      t.run((ctx) =>
+        objects.updateMetadata(ctx, id, { contentType: "image/png" }),
+      ),
+    ).rejects.toMatchObject(inProgress);
+    await settle();
+    expect(fake.objects.get(key)?.contentType).toBe("image/webp");
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "ready", contentType: "image/webp" });
+    expect(r?.retyping).toBeUndefined();
+    expect(r?.failure).toBeUndefined();
+  });
+
+  test("metadata, and the type already on its way, can still be set while it is queued", async () => {
+    const { t, objects, row, settle, ready } = setup({ files: minio });
+    const { id } = await ready({ contentType: "image/png" });
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+    );
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, {
+        metadata: { b: 2 },
+        contentType: "image/webp",
+      }),
+    );
+    expect(await row(id)).toMatchObject({
+      metadata: { b: 2 },
+      contentType: "image/png",
+    });
+    await settle();
+    expect(await row(id)).toMatchObject({
+      metadata: { b: 2 },
+      contentType: "image/webp",
+    });
+  });
+
+  test("once the change succeeds or fails, another one may start", async () => {
+    const { t, fake, objects, row, settle, ready } = setup({ files: minio });
+    const { id, key } = await ready({ contentType: "image/png" });
+    const retype = (contentType: string) =>
+      t.run((ctx) => objects.updateMetadata(ctx, id, { contentType }));
+    await retype("image/webp");
+    await settle();
+    await retype("image/gif");
+    await settle();
+    expect(await row(id)).toMatchObject({ contentType: "image/gif" });
+
+    fake.fail(
+      "copy",
+      5,
+      new ObjectsError("PROVIDER", "InternalError", undefined, { status: 500 }),
+    );
+    await retype("image/avif");
+    await settle();
+    expect((await row(id))?.failure).toMatch(/content type change failed/);
+    await retype("image/jpeg");
+    await settle();
+    expect(fake.objects.get(key)?.contentType).toBe("image/jpeg");
+    const r = await row(id);
+    expect(r).toMatchObject({ contentType: "image/jpeg" });
+    expect(r?.retyping).toBeUndefined();
+  });
+
+  test("a replace or a put to the key waits for the change to finish", async () => {
+    const { t, objects, row, settle, ready } = setup({ files: minio });
+    const { id, key } = await ready({
+      contentType: "application/json",
+      key: "ctl/state.json",
+    });
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { contentType: "text/plain" }),
+    );
+    const replace = t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "text/plain", size: 3 }),
+    );
+    await expect(replace).rejects.toMatchObject(inProgress);
+    await expect(replace).rejects.toThrow(message);
+    await expect(
+      t.action((ctx) =>
+        objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          key,
+          body: "{}",
+          contentType: "application/json",
+        }),
+      ),
+    ).rejects.toThrow(message);
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({ contentType: "text/plain" });
+    expect(r?.replacing).toBeUndefined();
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "text/plain", size: 3 }),
+    );
+    expect((await row(id))?.replacing).toBeDefined();
+  });
+
+  test("a copy that begins while the change is queued fails its item", async () => {
+    const { t, fake, objects, rows, settle, ready } = setup({
+      files: minio,
+      backup: { ...minio, bucket: "bkt2", keyPrefix: "b/" },
+    });
+    const { id } = await ready({ contentType: "image/png" });
+    // The change waits on a retry while the copy begins.
+    fake.fail(
+      "copy",
+      1,
+      new ObjectsError("PROVIDER", "InternalError", undefined, { status: 500 }),
+    );
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+    );
+    const jobId = await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "backup" } }),
+    );
+    await settle();
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "failed",
+    });
+    expect(await rows("jobItems")).toMatchObject([
+      { status: "failed", error: expect.stringMatching(message) },
+    ]);
+  });
+
+  test("a delete while the change is queued leaves no marker or failure", async () => {
+    const { t, objects, row, settle, ready } = setup({ files: minio });
+    const { id } = await ready({ contentType: "image/png" });
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+    );
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "deleted" });
+    expect(r?.retyping).toBeUndefined();
+    expect(r?.failure).toBeUndefined();
+  });
+});

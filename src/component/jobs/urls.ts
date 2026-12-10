@@ -15,7 +15,7 @@ import { scrubError } from "../credentials.js";
 import { sweepConvexWrites } from "../orphans.js";
 import { failReplacement } from "../replace.js";
 import { addStray, scheduleStrays, syncStrayKeys } from "../strays.js";
-import { checkSize } from "../uploadChecks.js";
+import { checkSize, refuseWhileRetyping } from "../uploadChecks.js";
 import { insertPending } from "../uploads.js";
 import { adjust, heldBytes, reserve, versionBytes } from "../usage.js";
 import { acceptUpload, rejectUpload, stillHolds } from "../verify.js";
@@ -294,6 +294,7 @@ export const startRestore = internalMutation({
         `object ${row._id} is being replaced`,
       );
     }
+    refuseWhileRetyping(row);
     const found = await configForRow(ctx, row);
     const dest = sideOf(found?.config ?? null, row.store, row.tenant);
     if (dest === undefined) {
@@ -355,6 +356,7 @@ export const openRestore = internalMutation({
         "the object changed while it was restored",
       );
     }
+    refuseWhileRetyping(row);
     const found = await configForRow(ctx, row);
     if (found === null) {
       throw new Error(`object ${row._id}: its config is missing`);

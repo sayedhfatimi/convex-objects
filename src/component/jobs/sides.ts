@@ -106,7 +106,7 @@ export function mismatch(
 
 /**
  * Whether a transfer's source is as it was when the item began (`begin`):
- * still ready, no replacement open, at the same store and key with the same
+ * still ready, no replacement or content type change open, at the same store and key with the same
  * etag. A copy or move of anything else would record bytes that are
  * neither version.
  */
@@ -117,6 +117,7 @@ export function sourceUnchanged(
   return (
     object.status === "ready" &&
     object.replacing === undefined &&
+    object.retyping === undefined &&
     object.store === item.srcStore &&
     object.key === item.key &&
     object.etag === item.srcEtag

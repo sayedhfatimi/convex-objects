@@ -337,7 +337,7 @@ describe("streamCopy", () => {
   });
 
   test("a move whose source changed between its first and last step is not repointed", async () => {
-    for (const change of ["etag", "replacement"] as const) {
+    for (const change of ["etag", "replacement", "type"] as const) {
       resetAdapters();
       const h = twoProviders({ streamCopyMax: "5 MiB", partSize: "5 MiB" });
       const { id, key } = await h.big(20 * MiB);
@@ -349,9 +349,21 @@ describe("streamCopy", () => {
       await runToFailure();
       if (change === "etag") {
         await h.inComponent((ctx) => ctx.db.patch(id, { etag: '"other"' }));
-      } else {
+      } else if (change === "replacement") {
         await h.t.run((ctx) =>
           h.objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+        );
+      } else {
+        // A content type change still retrying when the move finishes.
+        h.fake.fail(
+          "copy",
+          4,
+          new ObjectsError("PROVIDER", "InternalError", undefined, {
+            status: 500,
+          }),
+        );
+        await h.t.run((ctx) =>
+          h.objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
         );
       }
       await h.settle();

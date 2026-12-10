@@ -122,7 +122,7 @@ Replace a `ready` object's app metadata, change its content type, or both. It wo
 - `ref` ([`ObjectRef`](types.md#objectref)), required. The object, by id or `{ store, key, tenant? }`.
 - `input` ([`UpdateMetadataInput`](types.md#updatemetadatainput)), required. Its fields:
   - `metadata` (`Record<string, unknown>`), optional. The object's new app metadata, replacing the old whole. Left out, it stays as it is.
-  - `contentType` (`string`), optional. A new content type. Left out, or the same type as now, the type stays as it is.
+  - `contentType` (`string`), optional. A new content type. Left out, or the same type as now, the type stays as it is. While a type change is in progress, "now" is the type on its way.
 
 **Returns:** `Promise<void>`, once the metadata is written and any type change is queued.
 
@@ -130,6 +130,7 @@ Replace a `ready` object's app metadata, change its content type, or both. It wo
 
 - `no object registered there`: `ref` names no registered object. The code is `NOT_FOUND`.
 - `only a ready object's metadata can change`: the object is not `ready`, or a replacement of it is open. The code is `NOT_READY`; the message reads `object <id> is <status>: only a ready object's metadata can change`, with `being replaced` for the status of an object with an open replacement.
+- `a content type change is in progress`: a type change while an earlier one is still queued or running. The code is `NOT_READY`; the message reads `object <id>: a content type change is in progress; retry once it has finished`. A metadata-only update is not refused.
 - `is immutable: its objects' content type can't change`: a type change on an [`immutable`](stores.md#storesimmutable) store. The code is `IMMUTABLE`.
 - `is not supported by this store`: a type change on a provider without `serverSideCopy` (`custom`, Convex storage). The code is `CAPABILITY`; the message reads `changing an object's content type is not supported by this store (serverSideCopy)`.
 - `which changing its content type would drop`: a type change on an object uploaded with its own `Content-Disposition`. A plain `Error`.
@@ -141,6 +142,7 @@ Replace a `ready` object's app metadata, change its content type, or both. It wo
 
 - Metadata lives in the register only, and is written in the call's own transaction.
 - A type change is written on the provider by a server-side copy of the object onto itself with the new type (and the store's `cacheControl`), queued in the background. The object takes the new type, and the copy's ETag, once the copy succeeds. If its retries run out, the type is unchanged and `failure` says why, starting `the content type change failed: `.
+- One type change runs at a time. Until it has succeeded or failed, another type change throws `NOT_READY`, and so do [`replace`](uploads.md#replace), a [`put`](server-side.md#put) to the object's key, [`restoreFromUrl`](jobs.md#restorefromurl), and a [`copy`](jobs.md#copy) or [`move`](jobs.md#move) of the object (its item fails). A move that began before the change fails its item too, as for a source replaced mid-move. Deleting the object is not refused.
 - An object [`adopt`](jobs.md#adopt) registered has no `contentType`; this is how to give it one.
 
 **See also:** [`ObjectInfo`](types.md#objectinfo), [Adoption](../adoption.md#adopt-what-is-already-there).
