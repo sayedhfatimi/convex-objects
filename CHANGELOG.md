@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.2 — 2026-12-10
+
+### Added
+
+- `objects.usage(ctx, { store, owner, tenant? })` reads an owner's and a tenant's quota usage (bytes and count, pending uploads included) with the store's limits; `null` for a store without a quota. `Limits`, `QuotaUsage` and `ScopeUsage` are exported.
+- `ObjectInfo.declaredSize`: the size a `pending` object was registered with, until it is verified.
+
+### Fixed
+
+- A second content-type change while one is in flight throws `NOT_READY` instead of racing the first; while one is in flight, `replace`, `put` to a registered key, `restoreFromUrl` and the start of a copy or move are refused with `NOT_READY` too, and a copy, move or restore that began before it fails its item rather than leave the register's type and the stored bytes' type apart.
+- Background cleanups (late-link leftovers, a replaced object's previous version, a moved object's old copy, prefix deletes and retries of deletes that ran out of retries) run on the `cleanup` pool, so they no longer hold up upload verification; an app's own deletes and expiry stay on `verify`.
+- A ranged read from Convex storage that isn't answered `206` throws `PROVIDER`.
+- The bucket check: credentials read "not verified" when the provider answered about the bucket before checking the key; `ExposeHeaders` are matched as header names; a trailing `/` on an origin is ignored.
+
+### Docs
+
+- The README points at convex-objects.dev, says the component is released, carries the Convex Components Directory badge and shows the `credentials` query up front.
+- `deletePrefix`: the 500-outstanding bound is exact only without `batchDelete` (about 1 500 at worst).
+
 ## 0.1.1 — 2026-12-09
 
 ### Fixed
