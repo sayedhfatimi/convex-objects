@@ -19,7 +19,7 @@ The live probes ran on a cloud Convex dev deployment, with the example page serv
 
 Moves of 1 MiB between providers (`crossProviderMove`), `r2` → `b2`, `b2` → `r2`, `convex` → `r2`, `s3` → `convex` and `r2` → `s3`, each kept the object's id and its bytes. Every link above was signed in a mutation or a query on Convex's cloud.
 
-The provider integration suite also ran against the three buckets ([below](#the-provider-suite-against-real-buckets)): it proved every capability each preset claims, `conditionalPut` and `signedContentLength` on Amazon S3 and R2 included (a body of another length is refused, a second conditional `PUT` gets 412), along with signed content types, download overrides, stored headers, multipart, part copies, ranged reads, listing and batch deletes. The failures it showed were the suite's own setup assumptions and R2's two answers the bucket check misread (CORS unreadable by the object token, and `AccessDenied` for a missing bucket); all are fixed since. The R2 bucket check is re-run live before the 0.1.0 release.
+The provider integration suite also ran against the three buckets ([below](#the-provider-suite-against-real-buckets)): it proved every capability each preset claims, `conditionalPut` and `signedContentLength` on Amazon S3 and R2 included (a body of another length is refused, a second conditional `PUT` gets 412), along with signed content types, download overrides, stored headers, multipart, part copies, ranged reads, listing and batch deletes. The failures it showed were the suite's own setup assumptions and R2's two answers the bucket check misread (CORS unreadable by the object token, and `AccessDenied` for a missing bucket); all are fixed since, and the R2 bucket check's live re-run passed.
 
 MinIO and MaxIO weren't part of this run: a cloud deployment can't reach local containers, and CI covers both on every PR.
 
@@ -54,7 +54,7 @@ On the example app with a local deployment: single and multipart browser uploads
 
 ## Not yet verified live
 
-- **DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage** and `custom` stores: not probed, and not planned before 0.1.0.
+- **DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage** and `custom` stores: not probed yet; each stays experimental until its probe passes.
 - **Convex storage's upload size limit**: `maxSinglePut` is a 2 GiB placeholder, not a verified limit. The component refuses a larger single upload; an upload Convex itself refuses stores nothing (a new object stays `pending` until the sweep discards it, a replace keeps its previous version, a move's item fails).
 - **MaxIO CORS**: MaxIO answered the example page's CORS preflight with 403, so browser uploads to it are unverified, and MaxIO stays experimental.
 
