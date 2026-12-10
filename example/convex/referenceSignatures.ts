@@ -27,6 +27,7 @@ import type {
   ObjectsOptions,
   ProviderMeta,
   PutInput,
+  QuotaUsage,
   ReplaceInput,
   S3Credentials,
   UpdateMetadataInput,
@@ -76,6 +77,7 @@ interface ObjectsMethods {
   job(ctx: QueryCtx | MutationCtx | ActionCtx, jobId: string): Promise<JobStatus | null>;
   jobItems(ctx: QueryCtx | MutationCtx | ActionCtx, jobId: string, args: { status?: JobItemStatus; paginationOpts: PaginationOptions }): Promise<PaginationResult<JobItem>>;
   list(ctx: QueryCtx | MutationCtx | ActionCtx, args: ListArgs): Promise<PaginationResult<ObjectInfo>>;
+  usage(ctx: QueryCtx | MutationCtx | ActionCtx, args: { store: string; owner: string; tenant?: string }): Promise<QuotaUsage | null>;
 }
 
 // biome-ignore format: documented signatures are copied verbatim into docs/reference

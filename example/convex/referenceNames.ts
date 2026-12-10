@@ -49,6 +49,7 @@ export const OBJECTS_MEMBERS = [
   "job",
   "jobItems",
   "list",
+  "usage",
 ] as const;
 
 /** Every key of `ObjectsOptions`. */
@@ -121,6 +122,7 @@ export const CONTEXTS = {
   job: "query, mutation or action",
   jobItems: "query, mutation or action",
   list: "query, mutation or action",
+  usage: "query, mutation or action",
 } as const;
 
 export type Equals<A, B> =

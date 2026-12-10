@@ -70,6 +70,12 @@ export type Capabilities = {
 
 export type Limits = { bytes?: number; count?: number };
 
+/** One quota scope's totals, pending uploads included, with the store's limits for it. */
+export type ScopeUsage = { bytes: number; count: number; limits: Limits };
+
+/** What `usage` reports: one entry per scope the store's `quota` declares. */
+export type QuotaUsage = { owner?: ScopeUsage; tenant?: ScopeUsage };
+
 /** A store's settings after parsing: sizes in bytes, durations in seconds. */
 export type StoreConfig = {
   provider: ProviderName;

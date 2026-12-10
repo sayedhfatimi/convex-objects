@@ -109,6 +109,52 @@ export const myObjects = query({
 
 **See also:** [`get`](#get), [`listProvider`](server-side.md#listprovider).
 
+## `usage`
+
+```ts
+usage(ctx: QueryCtx | MutationCtx | ActionCtx, args: { store: string; owner: string; tenant?: string }): Promise<QuotaUsage | null>;
+```
+
+One owner's quota usage in a store, and their tenant's, with the store's limits. It works from a query, a mutation or an action.
+
+**Parameters:**
+
+- `ctx` (`QueryCtx | MutationCtx | ActionCtx`), required.
+- `args` (`{ store: string; owner: string; tenant?: string }`), required. Its fields:
+  - `store` (`string`), required. The store whose [`quota`](stores.md#storesquota) to read.
+  - `owner` (`string`), required. The owner, as your app gives it on upload.
+  - `tenant` (`string`), optional. The owner's tenant. Without it, the totals of objects without a tenant.
+
+**Returns:** `Promise<QuotaUsage | null>`: a [`QuotaUsage`](types.md#quotausage), with `owner` where the store has `quota.perOwner` and `tenant` where it has `quota.perTenant`, or `null` for a store with no quota.
+
+**Errors:**
+
+- `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
+
+**Behaviour:**
+
+- Each scope reports `bytes`, `count` and `limits`: the bytes and objects it counts, and the store's [`Limits`](types.md#limits) for that scope, as this `Objects` instance declares them. A scope nothing has been counted in yet reads `bytes: 0, count: 0`.
+- Pending uploads count, at their declared size until they are verified, then at their real size, as the quota check counts them; failed uploads and deleted objects are released (a delete once its bytes are gone).
+- `tenant` is the tenant's whole total, every owner's objects together. Without `args.tenant` it is the total every object without a tenant shares.
+- Totals are counters the component keeps as objects change: the call costs one index read per scope, and from a query it is reactive.
+- Whether an object is counted follows the quota of the config it was registered under: objects registered before the store declared its quota (or that scope) are not in the totals, while `limits` are always the current ones.
+- It reads usage for whichever owner and tenant you pass: decide first whether the caller may see them.
+
+**Example:**
+
+```ts
+/** The caller's own usage and their tenant's, against the `team` store's quota. */
+export const teamUsage = query({
+  args: {},
+  handler: async (ctx): Promise<QuotaUsage | null> => {
+    const { owner, tenant } = await memberOf(ctx);
+    return await objects.usage(ctx, { store: "team", owner, tenant });
+  },
+});
+```
+
+**See also:** [`stores.quota`](stores.md#storesquota), [Quotas](../tenants-and-quotas.md#quotas).
+
 ## `updateMetadata`
 
 ```ts

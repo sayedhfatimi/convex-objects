@@ -186,6 +186,7 @@ describe("README and topic-page samples", () => {
         }),
       () =>
         t.query(api.readmeExamples.dayLinks, { days: ["2026-12-09"], at: NOW }),
+      () => t.query(api.readmeExamples.teamUsage, {}),
       () => t.query(api.readmeExamples.jobProgress, { jobId: "j" }),
       () => t.mutation(api.readmeExamples.deleteFile, { id }),
       () => t.mutation(api.readmeExamples.archiveCopy, { id }),
@@ -378,6 +379,19 @@ describe("README and topic-page samples", () => {
     await expect(
       as("nobody").query(api.readmeExamples.dayLinks, { days: [], at: NOW }),
     ).rejects.toThrow(/not a member/);
+    // Dee's usage counts the verified day file; Eve's tenant is apart.
+    expect(await dee.query(api.readmeExamples.teamUsage, {})).toEqual({
+      owner: { bytes: 3, count: 1, limits: { bytes: 10_000_000_000 } },
+      tenant: {
+        bytes: 3,
+        count: 1,
+        limits: { bytes: 1_000_000_000_000, count: 1_000_000 },
+      },
+    });
+    expect(await eve.query(api.readmeExamples.teamUsage, {})).toMatchObject({
+      owner: { bytes: 0, count: 0 },
+      tenant: { bytes: 0, count: 0 },
+    });
 
     const p = await dee.mutation(api.readmeExamples.startTeamUpload, {
       name: "projects/p1/a.txt",

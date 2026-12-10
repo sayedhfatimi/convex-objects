@@ -37,6 +37,7 @@ import {
   type ObjectInfo,
   Objects,
   type ProviderMeta,
+  type QuotaUsage,
   type S3Credentials,
   type StoreInput,
   type UploadTarget,
@@ -808,6 +809,15 @@ export const dayLinks = query({
       tenant,
     }));
     return await objects.downloadUrls(ctx, refs, { at });
+  },
+});
+
+/** The caller's own usage and their tenant's, against the `team` store's quota. */
+export const teamUsage = query({
+  args: {},
+  handler: async (ctx): Promise<QuotaUsage | null> => {
+    const { owner, tenant } = await memberOf(ctx);
+    return await objects.usage(ctx, { store: "team", owner, tenant });
   },
 });
 

@@ -1,6 +1,11 @@
-import { type Limits, ObjectsError } from "../shared/types.js";
+import {
+  type Limits,
+  ObjectsError,
+  type QuotaUsage,
+  type ScopeUsage,
+} from "../shared/types.js";
 import type { Doc } from "./_generated/dataModel.js";
-import type { MutationCtx } from "./_generated/server.js";
+import type { MutationCtx, QueryCtx } from "./_generated/server.js";
 import type { NamedStore } from "./config.js";
 
 type Scope = Doc<"usage">["scope"];
@@ -21,7 +26,7 @@ function scopesOf(
 }
 
 async function counter(
-  ctx: MutationCtx,
+  ctx: Pick<QueryCtx, "db">,
   store: string,
   scope: Scope,
   tenant: string | undefined,
@@ -37,6 +42,32 @@ async function counter(
         .eq("owner", owner),
     )
     .unique();
+}
+
+/**
+ * An owner's totals in each scope the store's quota declares, pending
+ * uploads included, with that scope's limits; `null` for a store with no
+ * quota (or an empty one). A scope with no counter yet reads zero.
+ */
+export async function usageOf(
+  ctx: Pick<QueryCtx, "db">,
+  store: NamedStore,
+  tenant: string | undefined,
+  owner: string,
+): Promise<QuotaUsage | null> {
+  const scopes = scopesOf(store, owner);
+  if (scopes.length === 0) return null;
+  const usage: QuotaUsage = {};
+  for (const s of scopes) {
+    const row = await counter(ctx, store.name, s.scope, tenant, s.owner);
+    const totals: ScopeUsage = {
+      bytes: row?.bytes ?? 0,
+      count: row?.count ?? 0,
+      limits: s.limits,
+    };
+    usage[s.scope] = totals;
+  }
+  return usage;
 }
 
 async function write(

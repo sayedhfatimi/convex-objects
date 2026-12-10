@@ -206,6 +206,16 @@ A store's settings after parsing: sizes in bytes, durations in seconds, defaults
 
 **See also:** [Stores](stores.md).
 
+### `Limits`
+
+```ts
+export type Limits = { bytes?: number; count?: number };
+```
+
+A quota limit after parsing: `bytes` in bytes, and `count` objects. Either may be absent, and that side is then not limited. [`StoreConfig`](#storeconfig)'s `quota` holds one per scope, and [`ScopeUsage`](#scopeusage) reports the one that applies.
+
+**See also:** [`stores.quota`](stores.md#storesquota), [Tenants and quotas](../tenants-and-quotas.md#quotas).
+
 ### `Size`
 
 ```ts
@@ -695,6 +705,26 @@ export type ProviderMeta = {
 What the provider says of an object, as [`head`](server-side.md#head) returns it: its `size` in bytes, its `etag`, its `contentType` when the provider has one, and `lastModified` in epoch milliseconds.
 
 **See also:** [`head`](server-side.md#head).
+
+### `QuotaUsage`
+
+```ts
+export type QuotaUsage = { owner?: ScopeUsage; tenant?: ScopeUsage };
+```
+
+What [`usage`](register.md#usage) reports, one entry per scope the store's [`quota`](stores.md#storesquota) declares: `owner` where it has `perOwner`, `tenant` where it has `perTenant`. `usage` returns `null` instead for a store with no quota.
+
+**See also:** [`ScopeUsage`](#scopeusage), [`usage`](register.md#usage).
+
+### `ScopeUsage`
+
+```ts
+export type ScopeUsage = { bytes: number; count: number; limits: Limits };
+```
+
+One quota scope's totals: `bytes` and `count` of the objects it counts, pending uploads included (at their declared size until verified), and the store's [`Limits`](#limits) for that scope.
+
+**See also:** [`QuotaUsage`](#quotausage), [`usage`](register.md#usage).
 
 ### `CheckReport`
 

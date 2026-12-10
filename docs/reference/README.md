@@ -48,6 +48,7 @@ Each method of `Objects` takes a Convex `ctx` as its first argument. A method th
 | `job`            | query, mutation or action |
 | `jobItems`       | query, mutation or action |
 | `list`           | query, mutation or action |
+| `usage`          | query, mutation or action |
 
 Some methods do more from an action than from a mutation: `createUpload` and `replace` start a multipart upload only from an action, and `uploadLinks`, `completeUpload`, `deleteMany` and `downloadUrls` split a list longer than 500 only from an action. Each entry says so.
 
@@ -82,7 +83,7 @@ Each entry is a heading with the bare public name, such as `createUpload`, `stor
 - [Mounting](mounting.md): `convex.config` and the `ComponentApi` type.
 - [Uploads](uploads.md): `createUpload`, `uploadLinks`, `completeUpload` and `replace`.
 - [Downloads](downloads.md): `downloadUrl`, `downloadUrls` and `publicUrl`.
-- [The register](register.md): `get`, `getByKey`, `list`, `updateMetadata`, `delete` and `deleteMany`.
+- [The register](register.md): `get`, `getByKey`, `list`, `usage`, `updateMetadata`, `delete` and `deleteMany`.
 - [Server-side](server-side.md): `put`, `read`, `head`, `listProvider` and `deletePrefix`.
 - [Jobs](jobs.md): `copy`, `move`, `copyToUrl`, `restoreFromUrl`, `createFromUrl`, `adopt`, `reconcile`, `job` and `jobItems`.
 - [Bucket check](check.md): `check`.

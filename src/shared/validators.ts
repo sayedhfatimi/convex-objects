@@ -60,6 +60,22 @@ export const vLimits = v.object({
   count: v.optional(v.number()),
 });
 
+/** `ScopeUsage`: one quota scope's totals and limits. */
+export const vScopeUsage = v.object({
+  bytes: v.number(),
+  count: v.number(),
+  limits: vLimits,
+});
+
+/** `QuotaUsage | null`: what the `usage` query returns. */
+export const vQuotaUsage = v.union(
+  v.null(),
+  v.object({
+    owner: v.optional(vScopeUsage),
+    tenant: v.optional(vScopeUsage),
+  }),
+);
+
 export const vCapabilities = v.object({
   list: v.optional(v.boolean()),
   multipart: v.optional(
