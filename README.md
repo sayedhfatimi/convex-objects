@@ -7,7 +7,7 @@
 
 <p align="center"><strong>Objects for Convex, any store.</strong></p>
 
-<p align="center"><a href="https://www.convex.dev/components/sayedhfatimi/convex-objects"><img alt="Convex Component" src="https://www.convex.dev/components/badge/sayedhfatimi/convex-objects"></a></p>
+<p align="center"><a href="https://www.convex.dev/components/sayedhfatimi/convex-objects"><img alt="Convex Component" src="https://www.convex.dev/components/badge/sayedhfatimi/convex-objects"></a> <a href="https://www.npmjs.com/package/@sayedhfatimi/convex-objects"><img alt="npm" src="https://img.shields.io/npm/v/@sayedhfatimi/convex-objects?logo=npm&label=npm&color=cb3837"></a></p>
 
 # @sayedhfatimi/convex-objects
 
