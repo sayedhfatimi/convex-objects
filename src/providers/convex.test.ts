@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { expect, test, vi } from "vitest";
 import { internal } from "../component/_generated/api.js";
 import schema from "../component/schema.js";
+import { ObjectsError } from "../shared/types.js";
 import { convexAdapter } from "./convex.js";
 import type { AdapterContext } from "./types.js";
 
@@ -156,6 +157,22 @@ test("get with a range sends Range: bytes=0-99 and returns 206", async () => {
   expect(status).toBe(206);
   expect(bytes).toBe(100);
   expect(new Headers(seen[0]?.init.headers).get("range")).toBe("bytes=0-99");
+});
+
+test("get with a range refuses a whole-file answer (200) instead of returning it as the range", async () => {
+  const { t, withCtx, stub } = setup();
+  const id = await t.run((c) => c.storage.store(new Blob(["x"])));
+  // A serving endpoint that ignores Range.
+  stub.mockImplementationOnce(async () => new Response("0123456789"));
+  await withCtx(async (ctx) => {
+    const read = convexAdapter.get(ctx, id, { range: [0, 3] });
+    await expect(read).rejects.toBeInstanceOf(ObjectsError);
+    await expect(read).rejects.toMatchObject({
+      data: { code: "PROVIDER", status: 200 },
+      message: expect.stringMatching(/range/),
+    });
+    return null;
+  });
 });
 
 test("delete removes the file", async () => {
