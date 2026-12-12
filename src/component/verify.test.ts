@@ -980,27 +980,32 @@ describe("plainPut verification without a declared type", () => {
   test.each([
     ["an empty", ""],
     ["a malformed", "foo"],
-  ])("%s stored type is not recorded, and a move of the object is not refused for it", async (_name, stored) => {
-    const c = setup({
-      files: minio,
-      backup: { ...minio, bucket: "bkt2", keyPrefix: "b/" },
-    });
-    const { id, key } = await make(c);
-    await c.upload(key, "hello", stored);
-    await c.t.run((ctx) => c.objects.completeUpload(ctx, { id }));
-    await c.drain();
-    const r = await c.row(id);
-    expect(r).toMatchObject({ status: "ready", size: 5 });
-    expect(r?.contentType).toBeUndefined();
-    expect(script.uploaded).toMatchObject([{ id, contentType: "" }]);
-    const job = await c.t.run((ctx) =>
-      c.objects.move(ctx, { from: id, to: { store: "backup" } }),
-    );
-    await c.drain();
-    expect(await c.t.run((ctx) => c.objects.job(ctx, job))).not.toMatchObject({
-      status: "failed",
-    });
-  });
+  ])(
+    "%s stored type is not recorded, and a move of the object is not refused for it",
+    async (_name, stored) => {
+      const c = setup({
+        files: minio,
+        backup: { ...minio, bucket: "bkt2", keyPrefix: "b/" },
+      });
+      const { id, key } = await make(c);
+      await c.upload(key, "hello", stored);
+      await c.t.run((ctx) => c.objects.completeUpload(ctx, { id }));
+      await c.drain();
+      const r = await c.row(id);
+      expect(r).toMatchObject({ status: "ready", size: 5 });
+      expect(r?.contentType).toBeUndefined();
+      expect(script.uploaded).toMatchObject([{ id, contentType: "" }]);
+      const job = await c.t.run((ctx) =>
+        c.objects.move(ctx, { from: id, to: { store: "backup" } }),
+      );
+      await c.drain();
+      expect(await c.t.run((ctx) => c.objects.job(ctx, job))).not.toMatchObject(
+        {
+          status: "failed",
+        },
+      );
+    },
+  );
 
   test("a declared type is still compared and not overwritten", async () => {
     const c = setup({ files: minio });
