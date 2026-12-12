@@ -4,6 +4,7 @@ import { adapterFor } from "../providers/registry.js";
 import { capabilityError } from "../providers/s3/errors.js";
 import { ObjectsError, type ObjectsErrorData } from "../shared/types.js";
 import { checkExpiresAt } from "../shared/units.js";
+import { checkType, checkTypeLength, essence } from "../shared/uploadRules.js";
 import {
   vObjectRef,
   vRuntimeConfig,
@@ -20,12 +21,7 @@ import { configForRow, recordConfig } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { enqueueClean } from "./deletes.js";
 import { resolveRef } from "./queries.js";
-import {
-  checkType,
-  checkTypeLength,
-  essence,
-  refuseWhileRetyping,
-} from "./uploadChecks.js";
+import { refuseWhileRetyping } from "./uploadChecks.js";
 import { adapterContext, RETRY, verifyPool } from "./verify.js";
 
 /**

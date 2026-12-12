@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { adapterKindOf } from "../providers/presets.js";
 import { capabilityError } from "../providers/s3/errors.js";
-import { assertSafeKey, keyUnderPrefix } from "../shared/keys.js";
+import { assertStoreKey } from "../shared/keys.js";
 import { checkLinksStore } from "../shared/linkStore.js";
 import {
   MAX_BATCH,
@@ -10,6 +10,15 @@ import {
   type UploadTarget,
 } from "../shared/types.js";
 import { checkExpiresAt } from "../shared/units.js";
+import {
+  checkNoType,
+  checkPlainPut,
+  checkSinglePut,
+  checkSize,
+  checkType,
+  NO_TYPE,
+  needsMultipart,
+} from "../shared/uploadRules.js";
 import {
   vCompletedParts,
   vRuntimeConfig,
@@ -34,18 +43,7 @@ import { sweepConvexWrites } from "./orphans.js";
 import { keyHeld, resolveRef, rowsAtKey } from "./queries.js";
 import { openReplacement } from "./replace.js";
 import { isRetired } from "./retired.js";
-import {
-  checkNoType,
-  checkPlainPut,
-  checkSinglePut,
-  checkSize,
-  checkType,
-  needsMultipart,
-  partPlan,
-  type Signer,
-  signer,
-  signParts,
-} from "./uploadChecks.js";
+import { partPlan, type Signer, signer, signParts } from "./uploadChecks.js";
 import { reserve } from "./usage.js";
 import { awaited, type CompletedParts, enqueueVerify } from "./verify.js";
 
@@ -61,14 +59,7 @@ async function checkAppKey(
 ): Promise<boolean> {
   if (!store.caps.appKeys)
     throw capabilityError("appKeys", "an app-chosen key");
-  assertSafeKey(key);
-  const prefix = store.config.keyPrefix;
-  if (!keyUnderPrefix(key, prefix)) {
-    throw new ObjectsError(
-      "KEY_INVALID",
-      `invalid key: "${key}" is not under store "${store.name}"'s prefix "${prefix}"`,
-    );
-  }
+  assertStoreKey(store, key);
   // Global per (store, key), across tenants: tenants sharing a bucket share
   // its keys, so a second tenant's upload to a key another holds would
   // overwrite the same physical object. Reads by key are tenant-scoped
@@ -205,9 +196,6 @@ const vCreateOneArgs = {
   contentType: v.optional(v.string()),
   plainPut: v.optional(v.boolean()),
 };
-
-/** Thrown for a missing `contentType` without `plainPut`. */
-const NO_TYPE = "contentType is required unless plainPut is set";
 
 /**
  * Registers one upload as `pending` and returns where to send its bytes, in
