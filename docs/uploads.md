@@ -54,7 +54,7 @@ A worker that sends the bytes and never reports back loses nothing. When an obje
 
 ## From a mutation or an action
 
-A single `PUT` or a Convex upload is signed in the same transaction that registers the object, so `createUpload` works from a mutation. A multipart upload starts with a call to the provider, which a mutation can't make: a file at or past the store's [`multipartThreshold`](reference/stores.md#storesmultipartthreshold) (100 MiB by default), or past the provider's single-`PUT` limit, needs `createUpload` from an **action**. From a mutation such an upload throws `CAPABILITY`.
+A single `PUT` or a Convex upload is signed in the same transaction that registers the object, so `createUpload` works from a mutation. A multipart upload starts with a call to the provider, which a mutation can't make: a file at or past the store's [`multipartThreshold`](reference/stores.md#storesmultipartthreshold) (100 MiB by default), or past the provider's single-`PUT` limit, needs `createUpload` from an **action**. From a mutation such an upload throws `CAPABILITY`. A `plainPut` upload never goes multipart: it throws `CAPABILITY` naming `plainPut` instead, from a mutation or an action.
 
 ```ts
 /** As `startUpload`, from an action: past the store's multipart threshold the target has a URL per part. */

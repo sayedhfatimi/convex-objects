@@ -199,6 +199,7 @@ export const create = mutation({
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
     if (plainPut) {
+      checkSize(store, input.size);
       checkPlainPut(store, input.size, input.contentDisposition);
     }
     // Any throw below rolls the whole transaction back, row included.

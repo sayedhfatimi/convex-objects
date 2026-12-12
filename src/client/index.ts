@@ -583,7 +583,8 @@ export class Objects {
    * `pendingTtl`), or a deleted key an upload link may still write (until
    * the link's `uploadTtl` is over). Past the store's multipart threshold,
    * from an action, it starts a multipart upload and returns a URL per part;
-   * from a mutation such an upload throws `CAPABILITY`.
+   * from a mutation such an upload throws `CAPABILITY`. With `plainPut` such
+   * an upload is refused (`CAPABILITY plainPut`) from either.
    */
   async createUpload(
     ctx: RunMutationCtx,
