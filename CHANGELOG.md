@@ -6,6 +6,7 @@
 
 - `updateMetadata` sets or clears an object's expiry: `expiresAt` (ms since the epoch) deletes the object then, `null` clears it. Only for a `ready` object; allowed on an `immutable` store.
 - `listPrefix(ctx, { store, prefix, tenant?, paginationOpts })`: the registered objects under a key prefix, of one tenant, in key order and every status. Needs `appKeys`.
+- `uploadTarget(ctx, { id, owner, tenant? })`: a fresh target for an open upload (`pending`, not yet reported, not multipart), of the same kind as the first: plain, hardened or a Convex upload URL. The upload's pending expiry moves so the sweep waits for the new link. Uploads now record whether their link is plain (`plainLink`).
 
 ### Changed
 

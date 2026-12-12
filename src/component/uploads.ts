@@ -36,6 +36,7 @@ import {
   checkSinglePut,
   checkSize,
   checkType,
+  needsMultipart,
   partPlan,
   signer,
   signParts,
@@ -95,6 +96,8 @@ export type PendingInput = {
   contentDisposition?: string;
   /** A single-PUT link to the key is signed with the row (`linkIssuedAt`). */
   link?: boolean;
+  /** The link signs only `host` (`plainPut`): recorded, so a re-signed link is too. */
+  plain?: boolean;
 };
 
 /**
@@ -151,6 +154,7 @@ export async function insertPending(
     ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
     ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
     ...(input.link === true ? { linkIssuedAt: now } : {}),
+    ...(input.plain === true ? { plainLink: true as const } : {}),
     ...(input.key === undefined ? { componentKey: true } : {}),
   });
   let key = input.key;
@@ -219,6 +223,7 @@ export const create = mutation({
     const { id, key, fresh } = await insertPending(ctx, config.hash, store, {
       ...input,
       link: adapterKindOf(store.config) === "s3",
+      ...(plainPut ? { plain: true } : {}),
     });
     checkSinglePut(store, input.size);
     await reserve(ctx, store, input.tenant, input.owner, input.size);
@@ -307,6 +312,7 @@ export const createBatch = mutation({
           : { contentType: item.contentType }),
         key: item.key,
         link: true,
+        ...(plainPut ? { plain: true } : {}),
         ...(tenant === undefined ? {} : { tenant }),
         ...(item.size === undefined ? {} : { size: item.size }),
       });
@@ -336,8 +342,97 @@ export const uploadTarget = mutation({
     tenant: v.optional(v.string()),
   },
   returns: vUploadTarget,
-  handler: async () => {
-    throw new Error("uploadTarget is not implemented yet");
+  handler: async (ctx, { config, id: raw, owner, tenant }) => {
+    await recordConfig(ctx, config);
+    const id = ctx.db.normalizeId("objects", raw);
+    const row = id === null ? null : await ctx.db.get(id);
+    // Matched exactly, as key lookups are: no tenant finds only tenantless
+    // uploads, and another owner's or tenant's upload reads as unknown.
+    if (
+      row === null ||
+      row.owner !== owner ||
+      row.tenant !== tenant ||
+      row.movedTo !== undefined
+    ) {
+      throw new ObjectsError(
+        "NOT_FOUND",
+        `no upload with id ${raw} of this owner and tenant`,
+      );
+    }
+    if (row.status !== "pending") {
+      throw new ObjectsError(
+        "NOT_READY",
+        `object ${raw} is ${row.status}: only a pending upload can be re-signed`,
+      );
+    }
+    if (row.origin !== "upload") {
+      throw new ObjectsError(
+        "NOT_READY",
+        `object ${raw} is a transfer's destination (${row.origin}): only an upload can be re-signed`,
+      );
+    }
+    if (row.completedBy !== undefined || row.verifyWorkId !== undefined) {
+      throw new ObjectsError(
+        "NOT_READY",
+        `upload ${raw} has been reported: it is being verified`,
+      );
+    }
+    const found = await configForRow(ctx, row);
+    if (found === null) {
+      throw new Error(
+        `upload ${raw}: the config it was created under is missing`,
+      );
+    }
+    const { store } = found;
+    // `startMultipart` inserts the row before it stores the `uploadId`, so
+    // the size decides too.
+    if (
+      row.uploadId !== undefined ||
+      (row.declaredSize !== undefined &&
+        needsMultipart(store, row.declaredSize))
+    ) {
+      throw capabilityError("multipart", "re-signing a multipart upload");
+    }
+    const now = Date.now();
+    const s3 = adapterKindOf(store.config) === "s3";
+    const pendingExpiresAt = Math.max(
+      row.pendingExpiresAt ?? now,
+      now + store.config.uploadTtl * 1000,
+    );
+    await ctx.db.patch(row._id, {
+      ...(s3 ? { linkIssuedAt: now } : {}),
+      pendingExpiresAt,
+    });
+    // The sweep scheduled for the old expiry finds the new one and returns
+    // without rescheduling: schedule it for the new one.
+    if (pendingExpiresAt !== row.pendingExpiresAt) {
+      await ctx.scheduler.runAt(pendingExpiresAt, internal.housekeeping.due, {
+        id: row._id,
+      });
+    }
+    const fresh =
+      row.componentKey === true ||
+      (row.key !== undefined &&
+        (await rowsAtKey(ctx, row.store, row.key)).every(
+          (r) => r._id === row._id,
+        ));
+    const sign = await signer(ctx, found.config, store, row.tenant);
+    return await sign(
+      row.key,
+      {
+        ...(row.contentType === undefined
+          ? {}
+          : { contentType: row.contentType }),
+        ...(row.contentDisposition === undefined
+          ? {}
+          : { contentDisposition: row.contentDisposition }),
+      },
+      {
+        ...(row.declaredSize === undefined ? {} : { size: row.declaredSize }),
+        fresh,
+        ...(row.plainLink === true ? { plain: true } : {}),
+      },
+    );
   },
 });
 
