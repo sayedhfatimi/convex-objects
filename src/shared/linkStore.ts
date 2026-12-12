@@ -65,7 +65,9 @@ export type LinkItem = {
  * every item, then each item's type and key as `insertPending` checks
  * them). `createBatch` runs it first, and the client runs it on a long
  * list from an action before sending any chunk, so a list of any length
- * fails on these with the same error, in the same order. What depends on
+ * fails on these in the same order, with the same code and message for an
+ * `ObjectsError` (a plain `Error` thrown in the app's action isn't wrapped
+ * as one from a chunk's `runMutation` is). What depends on
  * stored state (a key taken, the quota used up, which items `overwrite`
  * replaces) is refused after, by the transaction that holds the item.
  *

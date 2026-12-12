@@ -1821,7 +1821,8 @@ describe("a long uploadLinks list from an action", () => {
         expect(await h.rows("objects"), `${length} items`).toEqual([]);
         resetAdapters();
       }
-      // Word for word the one-transaction refusal.
+      // The one-transaction refusal, word for word in convex-test (on a
+      // deployment a plain Error from a chunk's mutation is wrapped).
       expect(seen[1]).toEqual(seen[0]);
       expect(seen[2]).toEqual(seen[0]);
     },

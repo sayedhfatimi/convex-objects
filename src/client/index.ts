@@ -749,8 +749,10 @@ export class Objects {
    * the store's declaration alone decides (the store's own, an expiry, a
    * key named twice, an item's missing type or size, a size, type or key
    * the store refuses; with `overwrite`, only a missing type) is checked
-   * over the whole list first, so it registers nothing and is the error
-   * one transaction would give. A refusal that depends on what is
+   * over the whole list first, so it registers nothing; a coded refusal
+   * has the code and message one transaction would give (a plain `Error`
+   * is thrown here, not wrapped as one from a chunk's mutation). A
+   * refusal that depends on what is
    * registered (a key taken, the quota used up, an overwritten item's size
    * or state) comes from the chunk that holds the item, after the earlier
    * chunks have committed.
@@ -766,7 +768,7 @@ export class Objects {
       // Each chunk commits on its own, so every refusal the config alone
       // decides is checked over the whole list before any chunk is sent,
       // by the check `createBatch` runs first: any length fails on these
-      // as one transaction does. Refusals that depend on stored state
+      // in one transaction's order. Refusals that depend on stored state
       // still come from the chunk that holds the item.
       const store = storeNamed(config, input.store);
       checkLinkItems(
