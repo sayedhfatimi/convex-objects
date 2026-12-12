@@ -583,6 +583,7 @@ describe("a listing gone stale before the step registers it", () => {
       { owner: 5 },
       { tenant: "t1" },
       { owner: "a", tenant: 3 },
+      { owner: "a", tenantId: "t1" },
       [],
       7,
     ];

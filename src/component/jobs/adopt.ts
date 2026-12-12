@@ -35,7 +35,8 @@ import {
  * that lists the provider under a prefix one page at a time and merges each
  * page with the register's `by_store_key` range in key order. Keys only the
  * provider has are registered `ready` (`origin: "adopted"`, an app key, the
- * job's tenant, the owner from the app) in `mode: "adopt"`, and counted in
+ * job's tenant or the one the owner query answers for the key, the owner
+ * from the app) in `mode: "adopt"`, and counted in
  * `mode: "report"`; rows of the job's tenant whose object the provider no
  * longer has are written as `missing` items in both modes. A key the
  * register can't take (unsafe, such as an S3 folder placeholder `dir/`), one
@@ -55,7 +56,7 @@ export type AdoptParams = {
   prefix: string;
   tenant?: string;
   mode: "adopt" | "report";
-  /** A fixed owner, or the app's query `({ store, keys }) => (string | null)[]`. */
+  /** A fixed owner, or the app's query `({ store, keys }) => (string | { owner, tenant? } | null)[]`. */
   owner?: string | { handle: string };
 };
 
@@ -347,8 +348,14 @@ type OwnerAnswer = { owner: string; tenant?: string | null } | null;
 function isOwnerAnswer(o: unknown): boolean {
   if (o === null || typeof o === "string") return true;
   if (typeof o !== "object" || Array.isArray(o)) return false;
-  const { owner, tenant } = o as { owner?: unknown; tenant?: unknown };
+  const { owner, tenant, ...rest } = o as {
+    owner?: unknown;
+    tenant?: unknown;
+  };
+  // Any other field is a mistake (a misspelt tenant) that would silently
+  // give the key the job's tenant.
   return (
+    Object.keys(rest).length === 0 &&
     typeof owner === "string" &&
     (tenant === undefined || tenant === null || typeof tenant === "string")
   );
