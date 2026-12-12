@@ -25,6 +25,7 @@ import {
   type ObjectId,
   type ObjectInfo,
   type ObjectRef,
+  ObjectsError,
   type QuotaUsage,
   type RuntimeConfig,
   type S3Credentials,
@@ -754,6 +755,18 @@ export class Objects {
     const { items, ...rest } = input;
     const chunks: (typeof items)[] = [];
     if (isAction(ctx) && items.length > MAX_BATCH) {
+      // Each chunk commits on its own: a key named twice across chunks is
+      // refused before any is, as one transaction refuses it.
+      const seen = new Set<string>();
+      for (const { key } of items) {
+        if (seen.has(key)) {
+          throw new ObjectsError(
+            "KEY_TAKEN",
+            `key "${key}" is already registered in store "${input.store}" (named twice in this batch)`,
+          );
+        }
+        seen.add(key);
+      }
       for (let i = 0; i < items.length; i += MAX_BATCH) {
         chunks.push(items.slice(i, i + MAX_BATCH));
       }

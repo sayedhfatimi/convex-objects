@@ -1284,6 +1284,27 @@ describe("uploadLinks expiresAt and overwrite", () => {
     }
   });
 
+  test("from an action, a key named twice across chunks is refused before any chunk commits", async () => {
+    const h = fakeSetup({ files });
+    const items = Array.from({ length: 1001 }, (_, i) => ({
+      key: `k/${i}`,
+      contentType: "text/plain",
+      size: 1,
+    }));
+    items[1000] = { key: "k/3", contentType: "text/plain", size: 1 };
+    await expect(
+      h.t.action((ctx) =>
+        h.objects.uploadLinks(ctx, {
+          store: "files",
+          owner: "user_1",
+          overwrite: true,
+          items,
+        }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "KEY_TAKEN" } });
+    expect(await h.rows("objects")).toEqual([]);
+  });
+
   test("refused on an immutable store, with plainPut, and without an overwritten item's size", async () => {
     const h = fakeSetup({
       files,
