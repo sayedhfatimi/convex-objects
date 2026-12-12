@@ -221,6 +221,7 @@ Replace a `ready` object's app metadata, change its content type, set or clear i
 - `is not a content type`: the new type is not of the form `type/subtype`. The code is `TYPE_REFUSED`.
 - `a content type is at most`: `contentType`, parameters included, is longer than 255 characters. The code is `TYPE_REFUSED`; the message reads `a content type is at most 255 characters, got <n>`.
 - `" does not accept`: the store's `accept` doesn't take the new type. The code is `TYPE_REFUSED`.
+- `expiresAt must be a finite time`: `expiresAt` is `NaN` or infinite. A plain `Error`.
 
 **Behaviour:**
 
