@@ -100,7 +100,7 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
   - `owner` (`string`), required. Every object's owner, from your app's own authorisation.
   - `tenant` (`string`), optional. Every object's tenant.
   - `plainPut` (`boolean`), optional. Sign every link plain, as [`createUpload`](#createupload)'s `plainPut` does. Default `false`.
-  - `items` (`{ key: string; contentType: string; size?: number }[]`), required. One per upload:
+  - `items` (`{ key: string; contentType?: string; size?: number }[]`), required. One per upload; `contentType` may be left out only with `plainPut: true` (see [`UploadLinksInput`](types.md#uploadlinksinput)):
     - `key` (`string`), required. A key under the store's `keyPrefix`.
     - `contentType` (`string`), required unless `plainPut` is `true`. The declared type; see [`createUpload`](#createupload).
     - `size` (`number`), optional. The declared size in bytes. Required on a store with a quota.
