@@ -508,6 +508,37 @@ describe("copy", () => {
     expect(h["x-amz-metadata-directive"]).toBeUndefined();
   });
 
+  test("a type-less copy is sent with no metadata directive and no type, pinned to the source", async () => {
+    const { adapter, ctx, calls } = setup("minio", copied);
+    await adapter.copy(ctx, "a", "b", { ifMatch: '"e1"' });
+    const h = calls[0]?.init.headers as Record<string, string>;
+    expect(h["x-amz-metadata-directive"]).toBeUndefined();
+    expect(h["content-type"]).toBeUndefined();
+    expect(h["cache-control"]).toBeUndefined();
+    expect(h["x-amz-copy-source-if-match"]).toBe('"e1"');
+  });
+
+  test("a typed copy REPLACEs with the type; cacheControl or a disposition without one still throws", async () => {
+    const { adapter, ctx, calls } = setup("minio", copied);
+    await adapter.copy(ctx, "a", "b", {
+      contentType: "image/webp",
+      cacheControl: "max-age=1",
+    });
+    const h = calls[0]?.init.headers as Record<string, string>;
+    expect(h["x-amz-metadata-directive"]).toBe("REPLACE");
+    expect(h["content-type"]).toBe("image/webp");
+    expect(h["cache-control"]).toBe("max-age=1");
+    for (const o of [
+      { cacheControl: "max-age=1" },
+      { contentDisposition: "inline" },
+    ]) {
+      await expect(adapter.copy(ctx, "a", "b", o)).rejects.toThrow(
+        /need contentType too/,
+      );
+    }
+    expect(calls).toHaveLength(1);
+  });
+
   test("uploadPartCopy encodes the source the same way and sends the range", async () => {
     const { adapter, ctx, calls } = setup(
       "minio",

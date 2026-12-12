@@ -4,7 +4,7 @@ import { keyUnderPrefix, prefixRange } from "../../shared/keys.js";
 import { type ObjectRef, ObjectsError } from "../../shared/types.js";
 import { vObjectRef, vRuntimeConfig } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
-import type { Doc } from "../_generated/dataModel.js";
+import type { Doc, Id } from "../_generated/dataModel.js";
 import {
   internalMutation,
   type MutationCtx,
@@ -12,8 +12,11 @@ import {
 } from "../_generated/server.js";
 import { type NamedStore, recordConfig, storeOf } from "../config.js";
 import { resolveRef } from "../queries.js";
-import { checkSize, checkType } from "../uploadChecks.js";
+import { checkSize, checkType, refuseWhileRetyping } from "../uploadChecks.js";
+import { insertPending, type PendingInput } from "../uploads.js";
+import { reserve } from "../usage.js";
 import { advance, createJob, enqueueStep, insertItem } from "./jobs.js";
+import { typeOf } from "./sides.js";
 import { MAX_SERVER_COPY } from "./transfer.js";
 
 /**
@@ -32,7 +35,8 @@ export type PrefixSource = { store: string; prefix: string; tenant?: string };
 
 export type CopyParams = {
   from: ObjectRef | string | PrefixSource;
-  to: { store: string; keyPrefix?: string };
+  /** `key` and `contentType` only for a one-object copy (`key` not with `keyPrefix`). */
+  to: { store: string; keyPrefix?: string; key?: string; contentType?: string };
   owner?: string;
 };
 
@@ -87,14 +91,30 @@ export function rereads(
 }
 
 /**
+ * Throws `NOT_READY` while a replacement or a content type change is open
+ * on the object: its bytes, or its type, would be neither version.
+ */
+export function refuseChanging(row: Doc<"objects">): void {
+  if (row.status === "replacing" || row.replacing !== undefined) {
+    throw new ObjectsError("NOT_READY", `object ${row._id} is being replaced`);
+  }
+  refuseWhileRetyping(row);
+}
+
+/**
  * Throws at the call when `dest` can't take `row` (one object, its size
  * known): its limits, accepted types and stored headers, as `begin` checks
  * again, and a size past what one write can carry into a store without
- * multipart (a server-side copy aside, which may yet apply).
+ * multipart (a server-side copy aside, which may yet apply). A key copy's
+ * type is checked as its destination is registered, at the call too.
  */
-function checkFits(dest: NamedStore, row: Doc<"objects">): void {
+function checkFits(
+  dest: NamedStore,
+  row: Doc<"objects">,
+  to: CopyParams["to"],
+): void {
   checkSize(dest, row.size);
-  checkType(dest, row.contentType ?? "application/octet-stream");
+  if (to.key === undefined) checkType(dest, to.contentType ?? typeOf(row));
   if (row.contentDisposition !== undefined && !dest.caps.storedHeaders) {
     throw capabilityError(
       "storedHeaders",
@@ -115,6 +135,83 @@ function checkFits(dest: NamedStore, row: Doc<"objects">): void {
 }
 
 /**
+ * Throws `TYPE_REFUSED` when a key copy of an object without a type, given
+ * none, can't stay type-less in `dest`: a store with `accept` takes only a
+ * type it can check, and a store's `cacheControl` or the object's own
+ * disposition are written by a metadata replace, which sets a type too.
+ */
+function checkTypeless(dest: NamedStore, row: Doc<"objects">): void {
+  const { accept, cacheControl } = dest.config;
+  let why: string | undefined;
+  if (accept !== undefined) {
+    why = `into store "${dest.name}", which accepts only ${accept.join(", ")}`;
+  } else if (cacheControl !== undefined) {
+    why = `into store "${dest.name}", which sets Cache-Control`;
+  } else if (row.contentDisposition !== undefined) {
+    why = "with its own Content-Disposition";
+  }
+  if (why !== undefined) {
+    throw new ObjectsError(
+      "TYPE_REFUSED",
+      `object ${row._id} has no content type: pass to.contentType to copy it ${why}`,
+    );
+  }
+}
+
+/**
+ * What a transfer registers at the destination for `row`: a pending upload
+ * of its size, tenant and disposition (a copy's metadata too), at
+ * `to.key`, or `to.keyPrefix` + its key (a prefix copy swaps `prefix` for
+ * it), else a key the destination chooses. A key copy has `to.contentType`
+ * or the source's type, none for a source without one; any other has
+ * `to.contentType` or the source's, `application/octet-stream` for none.
+ */
+export function destInput(
+  kind: "copy" | "move",
+  row: Doc<"objects"> & { key: string },
+  { from, to, owner }: CopyParams,
+): PendingInput {
+  const rest =
+    isPrefix(from) && row.key.startsWith(from.prefix)
+      ? row.key.slice(from.prefix.length)
+      : row.key;
+  const key =
+    to.key ?? (to.keyPrefix === undefined ? undefined : to.keyPrefix + rest);
+  const contentType =
+    to.contentType ?? (to.key === undefined ? typeOf(row) : row.contentType);
+  return {
+    owner: kind === "copy" ? (owner ?? row.owner) : row.owner,
+    ...(contentType === undefined ? {} : { contentType }),
+    ...(row.size === undefined ? {} : { size: row.size }),
+    ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
+    ...(key === undefined ? {} : { key }),
+    ...(kind === "copy" && row.metadata !== undefined
+      ? { metadata: row.metadata }
+      : {}),
+    ...(row.contentDisposition === undefined
+      ? {}
+      : { contentDisposition: row.contentDisposition }),
+  };
+}
+
+/**
+ * Registers a transfer's destination as an upload is (the destination's
+ * limits, types, key rules and quota), held by the job
+ * (`completedBy: "app"`) so the sweep leaves it to the job.
+ */
+export async function registerDest(
+  ctx: MutationCtx,
+  configHash: string,
+  dest: NamedStore,
+  input: PendingInput,
+): Promise<{ id: Id<"objects">; key?: string }> {
+  const { id, key } = await insertPending(ctx, configHash, dest, input);
+  await reserve(ctx, dest, input.tenant, input.owner, input.size ?? 0, 1);
+  await ctx.db.patch(id, { origin: "copy", completedBy: "app" });
+  return key === undefined ? { id } : { id, key };
+}
+
+/**
  * Starts copying (`keepSource`) or moving objects to another store (or
  * another key in the same one), as a job; returns its id. `from` is one
  * object (id or `{ store, key, tenant? }`) or every registered object under
@@ -123,6 +220,10 @@ function checkFits(dest: NamedStore, row: Doc<"objects">): void {
  * goes to `to.keyPrefix` + its key (a prefix copy swaps `prefix` for
  * `to.keyPrefix`), which needs `appKeys`; without `keyPrefix` the
  * destination chooses the key (`keyPrefix + id`, or a Convex storage id).
+ * A one-object copy may name its exact key (`to.key`, needs `appKeys`) and
+ * its type (`to.contentType`). A key copy registers its destination here,
+ * so a key already taken or a quota used up is refused at the call; it
+ * keeps a source without a type type-less.
  *
  * A copy is a new `ready` object (`origin: "copy"`, owned by `owner` or the
  * source's owner, with its metadata) once its bytes are verified, and runs
@@ -143,7 +244,12 @@ export const copy = mutation({
         tenant: v.optional(v.string()),
       }),
     ),
-    to: v.object({ store: v.string(), keyPrefix: v.optional(v.string()) }),
+    to: v.object({
+      store: v.string(),
+      keyPrefix: v.optional(v.string()),
+      key: v.optional(v.string()),
+      contentType: v.optional(v.string()),
+    }),
     keepSource: v.boolean(),
     owner: v.optional(v.string()),
   },
@@ -153,6 +259,21 @@ export const copy = mutation({
     const dest = storeOf(config, to.store);
     if (!keepSource && owner !== undefined) {
       throw new Error("a move keeps the object's owner: pass no owner");
+    }
+    const exact = to.key !== undefined || to.contentType !== undefined;
+    if (!keepSource && exact) {
+      throw new Error("a move takes no to.key or to.contentType");
+    }
+    if (to.key !== undefined && to.keyPrefix !== undefined) {
+      throw new Error("pass to.key or to.keyPrefix, not both");
+    }
+    if (exact && isPrefix(from)) {
+      throw new Error(
+        "to.key and to.contentType are for a one-object copy, not a prefix copy",
+      );
+    }
+    if (to.key !== undefined && !dest.caps.appKeys) {
+      throw capabilityError("appKeys", "copying to a chosen key");
     }
     if (to.keyPrefix !== undefined) {
       if (!dest.caps.appKeys) {
@@ -185,11 +306,37 @@ export const copy = mutation({
       return jobId;
     }
     const row = await readyRow(ctx, from);
-    checkFits(dest, row);
+    checkFits(dest, row, to);
     const jobId = await createJob(ctx, kind, config.hash, params);
+    if (to.key === undefined) {
+      const item = await insertItem(ctx, jobId, {
+        key: row.key,
+        objectId: row._id,
+      });
+      await enqueueStep(ctx, item);
+      return jobId;
+    }
+    // A key copy registers its destination now: any refusal (the key
+    // taken, the quota used up) throws here, and nothing is kept. The
+    // source is pinned as it is now; `begin` checks it is still so.
+    refuseChanging(row);
+    if (to.contentType === undefined && row.contentType === undefined) {
+      checkTypeless(dest, row);
+    }
+    const { id: destId, key } = await registerDest(
+      ctx,
+      config.hash,
+      dest,
+      destInput("copy", row, params),
+    );
     const item = await insertItem(ctx, jobId, {
       key: row.key,
       objectId: row._id,
+      destId,
+      ...(key === undefined ? {} : { destKey: key }),
+      ...(row.etag === undefined ? {} : { srcEtag: row.etag }),
+      ...(row.size === undefined ? {} : { size: row.size }),
+      srcType: row.contentType ?? null,
     });
     await enqueueStep(ctx, item);
     return jobId;

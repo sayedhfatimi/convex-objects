@@ -602,15 +602,35 @@ The argument of [`check`](check.md#check). Each field is documented there, with 
 ```ts
 export type CopyInput = {
   from: ObjectRef | { store: string; prefix: string; tenant?: string };
-  to: { store: string; keyPrefix?: string };
+  to: {
+    store: string;
+    keyPrefix?: string;
+    /** The copy's exact key, for one object. */
+    key?: string;
+    /** The copy's content type, for one object; default the source's. */
+    contentType?: string;
+  };
   /** The copies' owner; default each source's. */
   owner?: string;
 };
 ```
 
-The argument of [`copy`](jobs.md#copy), and without `owner` of [`move`](jobs.md#move). Each field is documented with `copy`.
+The argument of [`copy`](jobs.md#copy). Each field is documented with `copy`.
 
-**See also:** [`copy`](jobs.md#copy), [`move`](jobs.md#move).
+**See also:** [`copy`](jobs.md#copy), [`MoveInput`](#moveinput).
+
+### `MoveInput`
+
+```ts
+export type MoveInput = {
+  from: CopyInput["from"];
+  to: { store: string; keyPrefix?: string };
+};
+```
+
+The argument of [`move`](jobs.md#move): as [`CopyInput`](#copyinput) without `owner`, `to.key` or `to.contentType`, since a move keeps the object's owner and type. Each field is documented with `move`.
+
+**See also:** [`move`](jobs.md#move), [`CopyInput`](#copyinput).
 
 ### `UrlTarget`
 

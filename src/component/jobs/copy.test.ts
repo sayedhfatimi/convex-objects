@@ -392,3 +392,459 @@ describe("copy and move", () => {
     );
   });
 });
+
+describe("copy to an exact key", () => {
+  /** Stores for key copies: one provider for `files`, `backup`, `pics`, `cdn`, `small`; `other` on a second. */
+  function keyed(farCaps: Record<string, unknown> = {}) {
+    const h = setup({
+      files: { ...minio, keyPrefix: "a/" },
+      backup: { ...minio, bucket: "bkt2", keyPrefix: "b/" },
+      other: {
+        ...minio,
+        endpoint: OTHER,
+        keyPrefix: "o/",
+        quota: { perOwner: { bytes: 100 } },
+      },
+      pics: { ...minio, bucket: "bkt3", keyPrefix: "p/", accept: ["image/*"] },
+      cdn: {
+        ...minio,
+        bucket: "bkt4",
+        keyPrefix: "c/",
+        cacheControl: "public, max-age=31536000, immutable",
+        immutable: true,
+      },
+      small: { ...minio, bucket: "bkt5", keyPrefix: "s/", maxSize: 3 },
+      media: { provider: "convex" },
+    });
+    const far = createFakeAdapter({ capabilities: farCaps });
+    registerAdapter("s3", far, { endpoint: OTHER });
+    /** A ready object in `files` with no content type (as a plain upload that stored none). */
+    const typeless = async (body = "hello", input = {}) => {
+      const made = await h.ready(input, body);
+      await h.inComponent((ctx) =>
+        ctx.db.patch(made.id, { contentType: undefined }),
+      );
+      return made;
+    };
+    /** Every row the refusals must leave alone: no job, no item, no new object, no usage moved. */
+    const snapshot = async () => ({
+      jobs: await h.rows("jobs"),
+      items: await h.rows("jobItems"),
+      objects: (await h.rows("objects")).map((r) => r._id).sort(),
+      usage: await h.rows("usage"),
+    });
+    return { ...h, far, typeless, snapshot };
+  }
+
+  test("the copy lands at exactly key, in the source's tenant, owned and described as the source", async () => {
+    const { t, fake, objects, ready, row, rows, settle } = keyed();
+    const { id } = await ready(
+      {
+        tenant: "org_1",
+        metadata: { title: "cat" },
+        contentType: "image/png",
+      },
+      "hello",
+    );
+    const jobId = await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: id,
+        to: { store: "backup", key: "b/exact/cat.png" },
+      }),
+    );
+    // Registered at the call: the key is the copy's before any step runs.
+    const pending = (await rows("objects")).find((r) => r._id !== id) as Row;
+    expect(pending).toMatchObject({
+      store: "backup",
+      key: "b/exact/cat.png",
+      status: "pending",
+      origin: "copy",
+      completedBy: "app",
+      tenant: "org_1",
+    });
+    expect(await rows("jobItems")).toMatchObject([
+      { destId: pending._id, destKey: "b/exact/cat.png", status: "queued" },
+    ]);
+    await settle();
+    expect(await row(pending._id)).toMatchObject({
+      store: "backup",
+      key: "b/exact/cat.png",
+      status: "ready",
+      origin: "copy",
+      owner: "user_1",
+      tenant: "org_1",
+      size: 5,
+      contentType: "image/png",
+      metadata: { title: "cat" },
+    });
+    expect(text(fake.objects.get("b/exact/cat.png")?.body)).toBe("hello");
+    expect(await row(id)).toMatchObject({ status: "ready", store: "files" });
+    expect(script.uploaded.at(-1)).toMatchObject({
+      id: pending._id,
+      store: "backup",
+      contentType: "image/png",
+      replaced: false,
+    });
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 1, bytes: 5, failed: 0 },
+    });
+  });
+
+  test("owner sets the copy's owner, and its quota is reserved at the call", async () => {
+    const { t, objects, ready, rows, settle } = keyed();
+    const { id } = await ready({}, "hello");
+    await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: id,
+        to: { store: "other", key: "o/mine" },
+        owner: "user_2",
+      }),
+    );
+    expect(
+      (await rows("usage")).filter((u) => u.store === "other"),
+    ).toMatchObject([{ owner: "user_2", bytes: 5, count: 1 }]);
+    await settle();
+    expect(
+      (await rows("objects")).find((r) => r.store === "other"),
+    ).toMatchObject({ key: "o/mine", owner: "user_2", status: "ready" });
+  });
+
+  test("a new contentType is the copy's type, and the provider's", async () => {
+    const { t, fake, objects, ready, row, rows, settle } = keyed();
+    const { id } = await ready({ contentType: "image/png" }, "hello");
+    const copy = vi.spyOn(fake, "copy");
+    await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: id,
+        to: { store: "backup", key: "b/cat.webp", contentType: "image/webp" },
+      }),
+    );
+    await settle();
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(copy.mock.calls[0]?.[3]).toMatchObject({
+      contentType: "image/webp",
+    });
+    const dest = (await rows("objects")).find((r) => r._id !== id) as Row;
+    // The source kept its type: the copy's differs, and it still succeeds.
+    expect(dest).toMatchObject({ status: "ready", contentType: "image/webp" });
+    expect(fake.objects.get("b/cat.webp")?.contentType).toBe("image/webp");
+    expect(await row(id)).toMatchObject({ contentType: "image/png" });
+  });
+
+  test("a new contentType without key sets the type of a one-object copy", async () => {
+    const { t, objects, ready, rows, settle } = keyed();
+    const { id } = await ready({ contentType: "image/png" }, "hello");
+    await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: id,
+        to: { store: "backup", contentType: "image/webp" },
+      }),
+    );
+    await settle();
+    const dest = (await rows("objects")).find((r) => r._id !== id) as Row;
+    expect(dest).toMatchObject({
+      status: "ready",
+      key: `b/${dest._id}`,
+      contentType: "image/webp",
+    });
+  });
+
+  test("a type-less source copies type-less, the server copy sent without a type", async () => {
+    const { t, fake, objects, typeless, rows, settle } = keyed();
+    const { id } = await typeless();
+    const copy = vi.spyOn(fake, "copy");
+    await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "backup", key: "b/raw" } }),
+    );
+    await settle();
+    expect(copy).toHaveBeenCalledTimes(1);
+    const o = copy.mock.calls[0]?.[3];
+    expect(o?.contentType).toBeUndefined();
+    expect(o?.cacheControl).toBeUndefined();
+    expect(o?.contentDisposition).toBeUndefined();
+    const dest = (await rows("objects")).find((r) => r._id !== id) as Row;
+    expect(dest).toMatchObject({ status: "ready", key: "b/raw" });
+    expect(dest.contentType).toBeUndefined();
+    expect(script.uploaded.at(-1)).toMatchObject({
+      id: dest._id,
+      contentType: "",
+    });
+  });
+
+  test("a type-less source without key still copies as application/octet-stream", async () => {
+    const { t, objects, typeless, rows, settle } = keyed();
+    const { id } = await typeless();
+    await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "backup" } }),
+    );
+    await settle();
+    expect((await rows("objects")).find((r) => r._id !== id)).toMatchObject({
+      status: "ready",
+      contentType: "application/octet-stream",
+    });
+  });
+
+  test("a type-less source needs contentType into a store with accept or cacheControl", async () => {
+    const { t, objects, typeless, snapshot, rows, settle } = keyed();
+    const { id } = await typeless();
+    const before = await snapshot();
+    for (const to of [
+      { store: "pics", key: "p/raw" },
+      { store: "cdn", key: "c/raw" },
+    ]) {
+      await expect(
+        t.run((ctx) => objects.copy(ctx, { from: id, to })),
+      ).rejects.toMatchObject({
+        data: {
+          code: "TYPE_REFUSED",
+          message: expect.stringContaining("has no content type"),
+        },
+      });
+    }
+    expect(await snapshot()).toEqual(before);
+    // With a type it is taken.
+    await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: id,
+        to: { store: "pics", key: "p/raw.png", contentType: "image/png" },
+      }),
+    );
+    await settle();
+    expect(
+      (await rows("objects")).find((r) => r.store === "pics"),
+    ).toMatchObject({ status: "ready", contentType: "image/png" });
+  });
+
+  test("exclusive fields and a move with key or contentType are plain errors, with no job", async () => {
+    const { t, objects, ready, snapshot } = keyed();
+    const { id } = await ready({}, "hello");
+    const before = await snapshot();
+    const refused = async (run: () => Promise<unknown>, message: RegExp) => {
+      const e = await run().catch((err: unknown) => err);
+      expect(e).toBeInstanceOf(Error);
+      expect((e as { data?: unknown }).data).toBeUndefined();
+      expect((e as Error).message).toMatch(message);
+    };
+    await refused(
+      () =>
+        t.run((ctx) =>
+          objects.copy(ctx, {
+            from: id,
+            to: { store: "backup", key: "b/k", keyPrefix: "b/" },
+          }),
+        ),
+      /not both/,
+    );
+    for (const to of [
+      { store: "backup", key: "b/k" },
+      { store: "backup", contentType: "image/png" },
+    ]) {
+      await refused(
+        () =>
+          t.run((ctx) =>
+            objects.copy(ctx, {
+              from: { store: "files", prefix: "a/" },
+              to,
+            }),
+          ),
+        /one-object copy/,
+      );
+      await refused(
+        () => t.run((ctx) => objects.move(ctx, { from: id, to } as never)),
+        /a move takes no/,
+      );
+    }
+    expect(await snapshot()).toEqual(before);
+  });
+
+  test("a key the destination can't take is refused at the call", async () => {
+    const { t, objects, ready, create, snapshot } = keyed();
+    const { id, key: own } = await ready({ tenant: "org_1" }, "hello");
+    // Held by another tenant's object, and by a pending upload.
+    await ready({ store: "backup", key: "b/theirs", tenant: "org_2" }, "x");
+    await create({ store: "backup", key: "b/pending" });
+    // A tombstone on an immutable store: never reused.
+    const gone = await ready(
+      { store: "cdn", key: "c/gone", contentType: "image/png" },
+      "x",
+    );
+    await t.run((ctx) => objects.delete(ctx, gone.id));
+    const before = await snapshot();
+    const cases: [Record<string, unknown>, Record<string, unknown>][] = [
+      [
+        { store: "media", key: "x" },
+        { code: "CAPABILITY", capability: "appKeys" },
+      ],
+      [{ store: "backup", key: "b/../x" }, { code: "KEY_INVALID" }],
+      [{ store: "backup", key: "x/y" }, { code: "KEY_INVALID" }],
+      [{ store: "backup", key: "b/theirs" }, { code: "KEY_TAKEN" }],
+      [{ store: "backup", key: "b/pending" }, { code: "KEY_TAKEN" }],
+      [{ store: "cdn", key: "c/gone" }, { code: "KEY_TAKEN" }],
+      // The source's own key, in its own store.
+      [{ store: "files", key: own }, { code: "KEY_TAKEN" }],
+    ];
+    for (const [to, data] of cases) {
+      await expect(
+        t.run((ctx) => objects.copy(ctx, { from: id, to: to as never })),
+      ).rejects.toMatchObject({ data });
+    }
+    expect(await snapshot()).toEqual(before);
+  });
+
+  test("a contentType the destination can't take is refused at the call", async () => {
+    const { t, objects, ready, snapshot } = keyed();
+    const { id } = await ready({}, "hello");
+    const before = await snapshot();
+    for (const [store, key, contentType] of [
+      ["backup", "b/k", "nope"],
+      ["backup", "b/k", `text/plain; x=${"a".repeat(250)}`],
+      ["pics", "p/k", "text/plain"],
+      // Without key too.
+      ["pics", undefined, "text/plain"],
+    ] as const) {
+      await expect(
+        t.run((ctx) =>
+          objects.copy(ctx, {
+            from: id,
+            to: {
+              store,
+              contentType,
+              ...(key === undefined ? {} : { key }),
+            },
+          }),
+        ),
+      ).rejects.toMatchObject({ data: { code: "TYPE_REFUSED" } });
+    }
+    expect(await snapshot()).toEqual(before);
+  });
+
+  test("a source or size the destination can't take is refused at the call", async () => {
+    const { t, objects, ready, create, inComponent, snapshot } = keyed();
+    const { id } = await ready({}, "hello");
+    const pending = await create({});
+    const big = await ready({}, "x".repeat(60));
+    // The owner already holds 60 of `other`'s 100 bytes.
+    await t.run((ctx) =>
+      objects.copy(ctx, { from: big.id, to: { store: "other", key: "o/1" } }),
+    );
+    const before = await snapshot();
+    await expect(
+      t.run((ctx) =>
+        objects.copy(ctx, {
+          from: pending.id,
+          to: { store: "backup", key: "b/k" },
+        }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "NOT_READY" } });
+    await expect(
+      t.run((ctx) =>
+        objects.copy(ctx, { from: id, to: { store: "small", key: "s/k" } }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "TOO_LARGE" } });
+    await expect(
+      t.run((ctx) =>
+        objects.copy(ctx, { from: big.id, to: { store: "other", key: "o/2" } }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "QUOTA" } });
+    expect(await snapshot()).toEqual(before);
+    // A content type change in progress on the source.
+    await inComponent((ctx) =>
+      ctx.db.patch(id, {
+        retyping: { contentType: "image/webp", workId: "w" },
+      }),
+    );
+    await expect(
+      t.run((ctx) =>
+        objects.copy(ctx, { from: id, to: { store: "backup", key: "b/k" } }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "NOT_READY" } });
+    expect(await snapshot()).toEqual(before);
+  });
+
+  test("a destination without storedHeaders or multipart is refused at the call", async () => {
+    const stored = keyed({ storedHeaders: false });
+    const { id } = await stored.ready(
+      { contentDisposition: 'attachment; filename="a"' },
+      "hello",
+    );
+    await expect(
+      stored.t.run((ctx) =>
+        stored.objects.copy(ctx, {
+          from: id,
+          to: { store: "other", key: "o/k" },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "storedHeaders" },
+    });
+    resetAdapters();
+    const single = keyed({
+      multipart: false,
+      maxSinglePut: 4,
+      serverSideCopy: false,
+    });
+    const made = await single.ready({}, "hello");
+    await expect(
+      single.t.run((ctx) =>
+        single.objects.copy(ctx, {
+          from: made.id,
+          to: { store: "other", key: "o/k" },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "multipart" },
+    });
+    expect(await single.rows("jobs")).toEqual([]);
+  });
+
+  test("a key copy whose source went before it began fails, and its key is freed once cleaned", async () => {
+    const { t, far, objects, ready, rows, settle } = keyed();
+    const { id } = await ready({}, "hello");
+    await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "other", key: "o/k" } }),
+    );
+    // Deleted before the job runs: the item settles as missing, and the
+    // destination registered at the call fails, its quota released.
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect(await rows("jobItems")).toMatchObject([{ status: "missing" }]);
+    const dest = (await rows("objects")).find((r) => r.store === "other");
+    expect(dest).toMatchObject({ key: "o/k", status: "failed" });
+    expect(
+      (await rows("usage")).find((u) => u.store === "other"),
+    ).toMatchObject({ bytes: 0, count: 0 });
+    expect(far.objects.has("o/k")).toBe(false);
+    // No link was ever signed for the key: cleaned, it is free again.
+    const again = await ready({}, "again");
+    await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: again.id,
+        to: { store: "other", key: "o/k" },
+      }),
+    );
+    await settle();
+    expect(
+      (await rows("objects")).filter(
+        (r) => r.store === "other" && r.status === "ready",
+      ),
+    ).toMatchObject([{ key: "o/k" }]);
+  });
+
+  test("a key copy whose source changed between the call and its first step fails", async () => {
+    const { t, objects, ready, inComponent, rows, settle } = keyed();
+    const { id } = await ready({}, "hello");
+    await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "backup", key: "b/k" } }),
+    );
+    // A replacement completed in between: another version, another size.
+    await inComponent((ctx) => ctx.db.patch(id, { etag: '"v2"', size: 9 }));
+    await settle();
+    expect(await rows("jobItems")).toMatchObject([
+      { status: "failed", error: "the source changed before the copy began" },
+    ]);
+    expect(
+      (await rows("objects")).find((r) => r.store === "backup"),
+    ).toMatchObject({ key: "b/k", status: "failed" });
+  });
+});
