@@ -789,3 +789,85 @@ describe("plainPut", () => {
     expect(target.kind).toBe("put");
   });
 });
+
+describe("plainPut without a declared type", () => {
+  const files = { ...minio, keyPrefix: "u/" };
+
+  test("registers a row with no type and a target without content-type", async () => {
+    const { t, objects, row } = setup({ files });
+    const { id, target } = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        size: 5,
+        plainPut: true,
+      }),
+    );
+    if (target.kind !== "put") throw new Error("expected a put target");
+    expect(target.headers).toEqual({});
+    expect(new URL(target.url).searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "host",
+    );
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "pending" });
+    expect(r?.contentType).toBeUndefined();
+    await t.finishInProgressScheduledFunctions();
+  });
+
+  test("a store with accept refuses a missing type", async () => {
+    const { t, objects } = setup({ files: { ...files, accept: ["image/*"] } });
+    await expect(
+      t.run((ctx) =>
+        objects.createUpload(ctx, {
+          store: "files",
+          owner: "o",
+          size: 5,
+          plainPut: true,
+        }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "TYPE_REFUSED" } });
+  });
+
+  test("without plainPut a missing type is a plain Error", async () => {
+    const { t, objects } = setup({ files });
+    const err = await t
+      .run((ctx) =>
+        objects.createUpload(ctx, {
+          store: "files",
+          owner: "o",
+          size: 5,
+        } as never),
+      )
+      .catch((e: unknown) => e);
+    expect(String((err as Error).message)).toContain(
+      "contentType is required unless plainPut is set",
+    );
+    expect((err as { data?: { code?: string } }).data?.code).toBeUndefined();
+  });
+
+  test("uploadLinks items may omit the type with plainPut, and not without", async () => {
+    registerAdapter("s3", createFakeAdapter());
+    const { t, objects, row } = setup({ files });
+    const { ids, targets } = await t.run((ctx) =>
+      objects.uploadLinks(ctx, {
+        store: "files",
+        owner: "o",
+        plainPut: true,
+        items: [{ key: "u/a", size: 1 }],
+      }),
+    );
+    const target = targets[0];
+    if (target?.kind !== "put") throw new Error("expected a put target");
+    expect(target.headers).toEqual({});
+    expect((await row(ids[0] as ObjectId))?.contentType).toBeUndefined();
+    await expect(
+      t.run((ctx) =>
+        objects.uploadLinks(ctx, {
+          store: "files",
+          owner: "o",
+          items: [{ key: "u/b", size: 1 }] as never,
+        }),
+      ),
+    ).rejects.toThrow("contentType is required unless plainPut is set");
+  });
+});

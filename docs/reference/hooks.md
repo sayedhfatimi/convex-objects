@@ -70,7 +70,7 @@ The internal mutation that runs once an object's bytes are verified. The option 
 - `owner` (`string`). Its owner.
 - `tenant` (`string`), optional. Its tenant, absent when it has none.
 - `size` (`number`). Its real size in bytes, as the provider reported it.
-- `contentType` (`string`). Its content type.
+- `contentType` (`string`). Its content type: the declared one, or for a `plainPut` upload that declared none, the one the provider stored. `""` only when the object has no type.
 - `replaced` (`boolean`). `true` for a new version of an existing object, from `replace` or a `put` to a registered key.
 - `completedBy` (`"app" | "sweep"`). `"app"` when your app reported the upload (or the component wrote it), `"sweep"` when the sweep found valid bytes after `pendingTtl` ran out.
 

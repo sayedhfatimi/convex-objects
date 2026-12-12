@@ -59,7 +59,7 @@ An object as the register holds it, never with a link. [`get`](register.md#get),
 - `owner` and `tenant` are as your app gave them.
 - `size` and `etag` are the provider's, set once the bytes are verified; a pending upload has neither.
 - `declaredSize` is the size the object was registered with, present only while it is `pending`: the size an upload declared, a `put`'s body length, a copy's source size. It is absent for an [`uploadLinks`](uploads.md#uploadlinks) item given no `size`, and for a [`createFromUrl`](jobs.md#createfromurl) object until the URL's length is known.
-- `contentType` is the declared type; an object [`adopt`](jobs.md#adopt) registered has none.
+- `contentType` is the declared type. It is absent for an object [`adopt`](jobs.md#adopt) registered and for a copy to an exact key of a source with none; an upload made with `plainPut` and no type has none until it is verified, when the type the provider stored is recorded (still absent if the provider reports none).
 - `metadata` is your own data, from the upload or [`updateMetadata`](register.md#updatemetadata).
 - `createdAt`, `readyAt`, `expiresAt` and `deletedAt` are epoch milliseconds: when it was registered, when its current version was verified (for an adopted object, the listing's last-modified time), when it expires, and when it became a tombstone.
 - `failure` says why a `failed` object failed, or why a content-type change didn't apply.
@@ -384,7 +384,6 @@ export type CreateUploadInput = {
   /** From the app's own authorisation, never from client arguments. */
   owner: string;
   tenant?: string;
-  contentType: string;
   /** The declared size in bytes; verified against the stored object. */
   size: number;
   /** An app-chosen key under the store's `keyPrefix`; default `keyPrefix + id`. */
@@ -394,13 +393,23 @@ export type CreateUploadInput = {
   expiresAt?: number;
   /** The object's own `Content-Disposition`; needs `storedHeaders`. */
   contentDisposition?: string;
-  /**
-   * A plain link: signs only `host`, so the uploader may send any headers.
-   * Refused on a store with `cacheControl` or `immutable`, with
-   * `contentDisposition`, and for a multipart-sized upload.
-   */
-  plainPut?: boolean;
-};
+} & (
+  | {
+      /** The declared type; the stored object must have it. */
+      contentType: string;
+      /**
+       * A plain link: signs only `host`, so the uploader may send any headers.
+       * Refused on a store with `cacheControl` or `immutable`, with
+       * `contentDisposition`, and for a multipart-sized upload.
+       */
+      plainPut?: boolean;
+    }
+  | {
+      /** Left out, verification records the stored type without comparing it. */
+      contentType?: string;
+      plainPut: true;
+    }
+);
 ```
 
 The argument of [`createUpload`](uploads.md#createupload). Each field is documented there, with its rules and defaults.
@@ -414,11 +423,19 @@ export type UploadLinksInput = {
   store: string;
   owner: string;
   tenant?: string;
-  /** Every link signs only `host`; refused as `CreateUploadInput.plainPut` is. */
-  plainPut?: boolean;
-  /** `size` may be left out only on a store without a quota. */
-  items: { key: string; contentType: string; size?: number }[];
-};
+} & (
+  | {
+      /** `size` may be left out only on a store without a quota. */
+      items: { key: string; contentType: string; size?: number }[];
+      /** Every link signs only `host`; refused as `CreateUploadInput.plainPut` is. */
+      plainPut?: boolean;
+    }
+  | {
+      /** A type may be left out of an item: see `CreateUploadInput.contentType`. */
+      items: { key: string; contentType?: string; size?: number }[];
+      plainPut: true;
+    }
+);
 ```
 
 The argument of [`uploadLinks`](uploads.md#uploadlinks). Each field is documented there, with its rules and defaults.

@@ -199,19 +199,23 @@ export function isPermanent(data: ObjectsErrorData): boolean {
   );
 }
 
-/** Why `meta` fails the store's checks for an upload declared as `declaredType`, or `null` if it passes. */
+/**
+ * Why `meta` fails the store's checks for an upload declared as
+ * `declaredType`, or `null` if it passes. An upload that declared no type
+ * (`plainPut`) accepts any stored type.
+ */
 export function refusal(
   store: StoreConfig,
   name: string,
   meta: ObjectMeta | null,
-  declaredType: string,
+  declaredType: string | undefined,
 ): string | null {
   if (meta === null) return "no object was uploaded";
   if (store.maxSize !== undefined && meta.size > store.maxSize) {
     return `${meta.size} bytes is over store "${name}"'s limit of ${store.maxSize}`;
   }
   const stored = essence(meta.contentType ?? "");
-  if (stored !== essence(declaredType)) {
+  if (declaredType !== undefined && stored !== essence(declaredType)) {
     return `stored as ${stored || "no content type"}, declared as ${essence(declaredType)}`;
   }
   return null;
@@ -346,13 +350,16 @@ export const run = internalAction({
         await ctx.runMutation(internal.replace.unchanged, { id });
         return null;
       }
-      let reason = refusal(storeConfig, name, meta, job.contentType ?? "");
+      let reason = refusal(storeConfig, name, meta, job.contentType);
       if (reason === null && meta !== null) {
         reason = await ctx.runMutation(internal.verify.accept, {
           id,
           key,
           size: meta.size,
           etag: meta.etag,
+          ...(meta.contentType === undefined
+            ? {}
+            : { contentType: meta.contentType }),
         });
         if (reason === null) return null;
       }
@@ -541,6 +548,7 @@ export const accept = internalMutation({
     key: v.string(),
     size: v.number(),
     etag: v.string(),
+    contentType: v.optional(v.string()),
   },
   returns: v.union(v.null(), v.string()),
   handler: (ctx, args) => acceptUpload(ctx, args),
@@ -554,7 +562,18 @@ export async function acceptUpload(
     key,
     size,
     etag,
-  }: { id: Id<"objects">; key: string; size: number; etag: string },
+    contentType,
+  }: {
+    id: Id<"objects">;
+    key: string;
+    size: number;
+    etag: string;
+    /**
+     * The type the provider stored, recorded on a first upload whose row
+     * declared none (`plainPut`); never for a replacement or a row with a type.
+     */
+    contentType?: string;
+  },
 ): Promise<string | null> {
   const row = await ctx.db.get(id);
   if (row === null) return null;
@@ -594,6 +613,8 @@ export async function acceptUpload(
   const replacing = row.replacing;
   /** An expiry to schedule: a new one, or a first upload's. */
   let expiresAt: number | undefined;
+  /** The type recorded for a type-less first upload. */
+  let recorded: string | undefined;
   if (upload.replacement && replacing !== undefined) {
     // A replace keeps the object's expiry (and the expiry scheduled for
     // it), or none, unless it set its own: `expireAfter` applies at the
@@ -640,7 +661,11 @@ export async function acceptUpload(
     expiresAt =
       row.expiresAt ??
       (expireAfter === undefined ? undefined : now + expireAfter * 1000);
+    if (row.contentType === undefined && contentType !== undefined) {
+      recorded = contentType;
+    }
     await ctx.db.patch(id, {
+      ...(recorded === undefined ? {} : { contentType: recorded }),
       status: "ready",
       size,
       etag,
@@ -661,7 +686,9 @@ export async function acceptUpload(
     ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
     size,
     contentType:
-      (upload.replacement ? replacing?.contentType : row.contentType) ?? "",
+      (upload.replacement
+        ? replacing?.contentType
+        : (row.contentType ?? recorded)) ?? "",
     replaced: upload.replacement,
     completedBy: upload.completedBy ?? "app",
   });

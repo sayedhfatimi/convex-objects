@@ -68,6 +68,19 @@ export function checkSize(store: NamedStore, size: number | undefined): void {
   }
 }
 
+/**
+ * Throws `TYPE_REFUSED` for an upload that declares no type (`plainPut`) to a
+ * store with `accept`: a type that can't be checked can't be accepted.
+ */
+export function checkNoType(store: NamedStore): void {
+  if (store.config.accept !== undefined) {
+    throw new ObjectsError(
+      "TYPE_REFUSED",
+      `store "${store.name}" accepts only ${store.config.accept.join(", ")}, so an upload needs a declared content type`,
+    );
+  }
+}
+
 export function checkType(store: NamedStore, contentType: string): void {
   checkTypeLength(contentType);
   const type = essence(contentType);
@@ -214,7 +227,7 @@ export function checkPlainPut(
 
 export type Signer = (
   key: string | undefined,
-  headers: { contentType: string; contentDisposition?: string },
+  headers: { contentType?: string; contentDisposition?: string },
   guard: {
     /** The declared size, signed as `content-length` where the store can. */
     size?: number;
@@ -272,7 +285,9 @@ export async function signer(
     const signed = await store.adapter.presignPut({ target }, key, {
       ttl,
       signedAt: now,
-      contentType: headers.contentType,
+      ...(headers.contentType === undefined
+        ? {}
+        : { contentType: headers.contentType }),
       ...(cacheControl === undefined ? {} : { cacheControl }),
       ...(headers.contentDisposition === undefined
         ? {}

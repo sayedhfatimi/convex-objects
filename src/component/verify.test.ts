@@ -920,3 +920,65 @@ describe("joinEvidence", () => {
     );
   });
 });
+
+describe("plainPut verification without a declared type", () => {
+  const plain = { plainPut: true } as const;
+  const make = (c: ReturnType<typeof setup>, input: object = {}) =>
+    c.t.run(async (ctx) => {
+      const { id } = await c.objects.createUpload(ctx, {
+        store: "files",
+        owner: "user_1",
+        size: 5,
+        ...plain,
+        ...input,
+      } as never);
+      const r = await c.objects.get(ctx, id);
+      return { id, key: r?.key as string };
+    });
+
+  test("any stored type is accepted and recorded, and onUploaded carries it", async () => {
+    const c = setup({ files: minio });
+    const { id, key } = await make(c);
+    await c.upload(key, "hello", "Text/Plain; charset=utf-8");
+    await c.t.run((ctx) => c.objects.completeUpload(ctx, { id }));
+    await c.drain();
+    expect(await c.row(id)).toMatchObject({
+      status: "ready",
+      size: 5,
+      contentType: "Text/Plain; charset=utf-8",
+    });
+    expect(script.uploaded).toMatchObject([
+      { id, contentType: "Text/Plain; charset=utf-8", replaced: false },
+    ]);
+  });
+
+  test("an object stored with no type is ready with no type and an empty event type", async () => {
+    const c = setup({ files: minio });
+    const { id, key } = await make(c);
+    await c.upload(key, "hello");
+    await c.t.run((ctx) => c.objects.completeUpload(ctx, { id }));
+    await c.drain();
+    const r = await c.row(id);
+    expect(r).toMatchObject({ status: "ready", size: 5 });
+    expect(r?.contentType).toBeUndefined();
+    expect(r?.etag).toEqual(expect.any(String));
+    expect(script.uploaded).toMatchObject([{ id, contentType: "" }]);
+  });
+
+  test("a declared type is still compared and not overwritten", async () => {
+    const c = setup({ files: minio });
+    const { id, key } = await make(c, { contentType: "image/png" });
+    await c.upload(key, "hello", "image/png; x=1");
+    await c.t.run((ctx) => c.objects.completeUpload(ctx, { id }));
+    await c.drain();
+    expect(await c.row(id)).toMatchObject({
+      status: "ready",
+      contentType: "image/png",
+    });
+    const bad = await make(c, { contentType: "image/png" });
+    await c.upload(bad.key, "hello", "text/html");
+    await c.t.run((ctx) => c.objects.completeUpload(ctx, { id: bad.id }));
+    await c.drain();
+    expect(await c.row(bad.id)).toMatchObject({ status: "failed" });
+  });
+});

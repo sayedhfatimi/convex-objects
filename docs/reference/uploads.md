@@ -19,7 +19,7 @@ Register one upload as `pending` and return where its bytes go. It works from a 
   - `store` (`string`), required. A store name from the [`stores`](objects-client.md#stores) option.
   - `owner` (`string`), required. Whom the object belongs to, from your app's own authorisation, never from client arguments. Quotas count per owner.
   - `tenant` (`string`), optional. The object's tenant. Without it the object has none.
-  - `contentType` (`string`), required. The declared type, of the form `type/subtype`. The store's [`accept`](stores.md#storesaccept) must take it, and the bytes must be stored with it.
+  - `contentType` (`string`), required unless `plainPut` is `true`. The declared type, of the form `type/subtype`. The store's [`accept`](stores.md#storesaccept) must take it, and the bytes must be stored with it. Left out with `plainPut`, nothing is compared: verification records the type the provider stored (none if it reports none), and a store with `accept` refuses the upload.
   - `size` (`number`), required. The declared size in bytes, a whole number. Checked against [`maxSize`](stores.md#storesmaxsize) and the quota now, and against the real size at verification.
   - `key` (`string`), optional. A key your app chooses, under the store's [`keyPrefix`](stores.md#storeskeyprefix). Without it the component chooses: `keyPrefix` followed by the object's id on an S3 store, the storage id on Convex storage.
   - `metadata` (`Record<string, unknown>`), optional. Your own data, kept in the register only.
@@ -39,6 +39,8 @@ Register one upload as `pending` and return where its bytes go. It works from a 
 - `bytes is over store "`: `size` is over a limit. The code is `TOO_LARGE`; the message reads `<size> bytes is over store "<store>"'s limit of <maxSize>`, or names the provider's `single-upload limit` (Convex storage) or `multipart limit` (10,000 parts of the largest part size).
 - `invalid key:`: `key` breaks a key rule (empty, not well-formed Unicode (a lone surrogate), longer than 1024 bytes, a control character, a backslash, an empty, `.` or `..` segment), or is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
 - `is already registered in store`: `key` is taken in the store, by any tenant. The code is `KEY_TAKEN`; the message reads `key "<key>" is already registered in store "<store>"`.
+- `contentType is required unless plainPut`: `contentType` is missing and `plainPut` is not `true`. A plain `Error`.
+- `an upload needs a declared content type`: `plainPut` with no `contentType` on a store with `accept`. The code is `TYPE_REFUSED`.
 - `is not supported by this store`: the store's provider lacks a capability the call needs. The code is `CAPABILITY`, with `data.capability` naming it: `appKeys` for a `key` on Convex storage, `storedHeaders` for a `contentDisposition` on MaxIO or Convex storage, `multipart` for a size past the single-`PUT` limit on a provider without multipart, `plainPut` (the message ends `(plainPut)`) for `plainPut` on a store with `cacheControl` or `immutable`, with a `contentDisposition` (on Convex storage that is `storedHeaders`), or for a `size` that needs a multipart upload (at or past the `multipartThreshold` on a store with multipart, or past the provider's single-`PUT` limit), from a mutation or an action alike.
 - `multipart uploads start from an action`: from a mutation, `size` is at or past the store's `multipartThreshold` or the provider's single-`PUT` limit. The code is `CAPABILITY`, with `data.capability` `multipart`.
 - `'s quota of`: the upload would take the owner or the tenant over a [`quota`](stores.md#storesquota). The code is `QUOTA`; the message reads `the owner's quota of <n> objects in store "<store>" is used up`, or `the tenant's quota of <bytes> bytes in store "<store>" would be exceeded`.
@@ -100,7 +102,7 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
   - `plainPut` (`boolean`), optional. Sign every link plain, as [`createUpload`](#createupload)'s `plainPut` does. Default `false`.
   - `items` (`{ key: string; contentType: string; size?: number }[]`), required. One per upload:
     - `key` (`string`), required. A key under the store's `keyPrefix`.
-    - `contentType` (`string`), required. The declared type.
+    - `contentType` (`string`), required unless `plainPut` is `true`. The declared type; see [`createUpload`](#createupload).
     - `size` (`number`), optional. The declared size in bytes. Required on a store with a quota.
 
 **Returns:** `Promise<{ ids: ObjectId[]; targets: UploadTarget[] }>`: an id and a `kind: "put"` target for each item, in the order of `items`.
@@ -110,7 +112,7 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
 - `createBatch takes at most`: from a mutation, `items` has more than 500 entries. A plain `Error`; call it from an action to split a longer list.
 - `is not supported by this store`: the store is on Convex storage, which has no `appKeys`. The code is `CAPABILITY`; the message reads `app-chosen keys is not supported by this store (appKeys)`.
 - `has a quota, so every item needs a size`: an item has no `size` on a store with a quota. The code is `QUOTA`.
-- `multipart uploads start from an action`: an item is at or past the store's `multipartThreshold`. The code is `CAPABILITY`, from a mutation or an action alike: every item must fit one `PUT`. Use `createUpload` from an action for larger files. With `plainPut` the same size, or one past the provider's single-`PUT` limit, throws `CAPABILITY` naming `plainPut`.
+- `multipart uploads start from an action`: an item is at or past the store's `multipartThreshold`. The code is `CAPABILITY`, from a mutation or an action alike: every item must fit one `PUT`. Use `createUpload` from an action for larger files. With `plainPut` an item at or past the `multipartThreshold` on a store with multipart, or past the provider's single-`PUT` limit, throws `CAPABILITY` naming `plainPut`.
 
 **Behaviour:**
 

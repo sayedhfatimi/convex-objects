@@ -47,6 +47,30 @@ describe("the sweep", () => {
     expect(await rows("usage")).toMatchObject([{ bytes: 6, count: 1 }]);
   });
 
+  test("the sweep records the stored type of an unreported type-less plain upload", async () => {
+    const { row, until, objects, t, upload } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const { id, key } = await t.run(async (ctx) => {
+      const r = await objects.createUpload(ctx, {
+        store: "files",
+        owner: "user_1",
+        size: 5,
+        plainPut: true,
+      });
+      const info = await objects.get(ctx, r.id);
+      return { id: r.id, key: info?.key as string };
+    });
+    await upload(key, "hello", "text/csv");
+    await until(NOW + HOUR);
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      contentType: "text/csv",
+      completedBy: "sweep",
+    });
+    expect(script.uploaded).toMatchObject([{ id, contentType: "text/csv" }]);
+  });
+
   test("with nothing uploaded, the row is removed and its reservation released", async () => {
     const { row, rows, advance, create } = setup({
       files: { ...minio, pendingTtl: "1h", quota: { perOwner: { bytes: 99 } } },
