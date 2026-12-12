@@ -1123,4 +1123,23 @@ describe("copy to an exact key", () => {
     ).toMatchObject({ key: "b/k", status: "ready" });
     expect(text(fake.objects.get("b/k")?.body)).toBe("hello");
   });
+
+  for (const [what, patch] of [
+    ["only its store", { store: "other" }],
+    ["only its key", { key: "a/elsewhere" }],
+  ] as const) {
+    test(`a key move whose source changed ${what} before its first step fails`, async () => {
+      const { t, objects, ready, row, rows, inComponent, settle } = keyed();
+      const { id } = await ready({}, "hello");
+      await t.run((ctx) =>
+        objects.move(ctx, { from: id, to: { store: "backup", key: "b/k" } }),
+      );
+      await inComponent((ctx) => ctx.db.patch(id, patch));
+      await settle();
+      expect(await rows("jobItems")).toMatchObject([
+        { status: "failed", error: "the source changed before the move began" },
+      ]);
+      expect(await row(id)).toMatchObject({ ...patch, status: "ready" });
+    });
+  }
 });

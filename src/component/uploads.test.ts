@@ -995,10 +995,57 @@ describe("uploadTarget", () => {
         message: expect.stringContaining("pendingTtl"),
       },
     });
+    // Exactly at the deadline it is still allowed.
+    const at = await upload();
+    vi.setSystemTime(((await row(at.id))?.createdAt as number) + HOUR);
+    await expect(
+      reSign(objects, t, { id: at.id, owner: "o" }),
+    ).resolves.toMatchObject({ kind: "put" });
     // The first one too, though its re-sign pushed its sweep back.
     await expect(
       reSign(objects, t, { id: before.id, owner: "o" }),
     ).rejects.toMatchObject({ data: { code: "NOT_READY" } });
+  });
+
+  test("the cap follows the pendingTtl the upload was created under, not a newer config's", async () => {
+    const { t, component, objects, row } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const longer = new Objects(component, {
+      credentials,
+      stores: { files: { ...minio, pendingTtl: "3h" } },
+    });
+    const shorter = new Objects(component, {
+      credentials,
+      stores: { files: { ...minio, pendingTtl: "30m" } },
+    });
+    const made = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "text/plain",
+        size: 3,
+      }),
+    );
+    const createdAt = (await row(made.id))?.createdAt as number;
+    // Past an hour, under a newer config of three hours: refused.
+    vi.setSystemTime(createdAt + HOUR + 1);
+    await expect(
+      t.run((ctx) => longer.uploadTarget(ctx, { id: made.id, owner: "o" })),
+    ).rejects.toMatchObject({ data: { code: "NOT_READY" } });
+    // Within the hour, under a newer config of half an hour: allowed.
+    const again = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "text/plain",
+        size: 3,
+      }),
+    );
+    vi.setSystemTime(((await row(again.id))?.createdAt as number) + 45 * MIN);
+    await expect(
+      t.run((ctx) => shorter.uploadTarget(ctx, { id: again.id, owner: "o" })),
+    ).resolves.toMatchObject({ kind: "put" });
   });
 
   test("refuses another owner's or tenant's upload NOT_FOUND", async () => {
@@ -1439,5 +1486,26 @@ describe("uploadLinks expiresAt and overwrite", () => {
         }),
       ),
     ).rejects.toMatchObject({ data: { code: "QUOTA" } });
+  });
+
+  test("a batch of replaces only reserves no count, so an owner over a lowered count limit may overwrite", async () => {
+    const h = fakeSetup({
+      files: { ...files, quota: { perOwner: { count: 2 } } },
+    });
+    const a = await h.ready({ key: "a.txt", contentType: "text/plain" });
+    await h.ready({ key: "b.txt", contentType: "text/plain" });
+    const lowered = new Objects(h.objects.component, {
+      ...h.objects.options,
+      stores: { files: { ...files, quota: { perOwner: { count: 1 } } } },
+    });
+    const { ids } = await h.t.run((ctx) =>
+      lowered.uploadLinks(ctx, {
+        store: "files",
+        owner: "user_1",
+        overwrite: true,
+        items: [{ key: "a.txt", contentType: "text/plain", size: 3 }],
+      }),
+    );
+    expect(ids).toEqual([a.id]);
   });
 });
