@@ -187,8 +187,8 @@ Re-sign an open upload: a fresh target for an upload whose link has expired, or 
 **Behaviour:**
 
 - Only an upload that is `pending` and not yet reported to [`completeUpload`](#completeupload) gets a new target. A copy's or a move's destination, a replacement and a multipart upload do not.
-- The new link lives for the store's [`uploadTtl`](stores.md#storesuploadttl) from this call. The upload's [`pendingTtl`](stores.md#storespendingttl) is pushed back so it ends no sooner than the new link, and the sweep waits for the new link as for the first.
-- The link is signed with the store declaration and credentials the upload was created under, and its headers are the first link's: the declared `content-type` (and `content-disposition`), the declared size as `content-length`, and `If-None-Match: *` where the first link had it.
+- A new S3 link lives for the store's [`uploadTtl`](stores.md#storesuploadttl) from this call. The upload's [`pendingTtl`](stores.md#storespendingttl) is pushed back so it ends no sooner than `uploadTtl` from this call, and the sweep waits for the new link as for the first. Each call pushes it back again. A Convex upload URL lives as long as Convex lets it, which may outlast `uploadTtl`: report the upload before its pushed-back `pendingTtl` ends, or the sweep discards it.
+- The link is signed with the store declaration and credentials the upload was created under, and its headers are the first link's: the declared `content-type` (and `content-disposition`) and the declared size as `content-length`. It signs `If-None-Match: *` (`conditionalPut`) when the key is the component's, or no other object has been registered at it: as the first link did, unless an earlier object's row at the key has been purged since.
 - If the first `PUT` did land, a hardened re-signed link that signs `If-None-Match: *` answers HTTP 412 to a second one. Call `completeUpload` instead: the bytes that are there are verified.
 - It re-signs only for the `owner` and `tenant` you pass: take them from `ctx.auth`, never from the caller's arguments.
 
