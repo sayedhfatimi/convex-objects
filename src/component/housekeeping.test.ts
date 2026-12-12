@@ -285,7 +285,7 @@ describe("expiry", () => {
 });
 
 describe("tombstones and failures", () => {
-  test("a tombstone is purged after retention and its key is free", async () => {
+  test("an immutable store's tombstone is purged after retention and its key stays taken", async () => {
     const { t, objects, row, settle, advance, ready, create } = setup({
       files: { ...minio, immutable: true, tombstoneRetention: "1d" },
     });
@@ -293,15 +293,31 @@ describe("tombstones and failures", () => {
     await t.run((ctx) => objects.delete(ctx, id));
     await settle();
     expect(await row(id)).toMatchObject({ status: "deleted" });
-    // An immutable store never reuses a key while its tombstone is kept.
+    // An immutable store never reuses a key: not while its tombstone is
+    // kept, and not once it is purged.
     await expect(create({ key: "a.png" })).rejects.toMatchObject({
       data: { code: "KEY_TAKEN" },
     });
 
     await advance(DAY);
     expect(await row(id)).toBeNull();
+    await expect(create({ key: "a.png" })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+  });
+
+  test("a store that is not immutable frees a purged tombstone's key", async () => {
+    const { t, objects, row, settle, advance, ready, create, rows } = setup({
+      files: { ...minio, tombstoneRetention: "1d" },
+    });
+    const { id } = await ready({ key: "a.png" });
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    await advance(DAY);
+    expect(await row(id)).toBeNull();
     const again = await create({ key: "a.png" });
     expect(await row(again.id)).toMatchObject({ status: "pending" });
+    expect(await rows("retiredKeys")).toEqual([]);
   });
 
   test("a failed upload's stray bytes are deleted at its expiry and the row purged after retention", async () => {
@@ -387,5 +403,129 @@ describe("tombstones and failures", () => {
     expect(new TextDecoder().decode(fake.objects.get("k.png")?.body)).toBe(
       "again",
     );
+  });
+});
+
+describe("immutable keys stay taken once their rows are gone", () => {
+  const MIN = 60_000;
+  const stores = {
+    files: {
+      ...minio,
+      immutable: true,
+      tombstoneRetention: "1d",
+      pendingTtl: "1h",
+    },
+    other: { ...minio, bucket: "bkt2" },
+  };
+
+  /** Every way to take `key` in `files` again: an upload, a key copy, a put, a key move. */
+  async function takes(h: ReturnType<typeof setup>, key: string) {
+    const { t, objects, create, ready } = h;
+    const source = await ready({ store: "other", key: `src-${key}` });
+    const attempts: [string, () => Promise<unknown>][] = [
+      ["create", () => create({ key })],
+      [
+        "copy",
+        () =>
+          t.run((ctx) =>
+            objects.copy(ctx, { from: source.id, to: { store: "files", key } }),
+          ),
+      ],
+      [
+        "move",
+        () =>
+          t.run((ctx) =>
+            objects.move(ctx, { from: source.id, to: { store: "files", key } }),
+          ),
+      ],
+      [
+        "put",
+        () =>
+          t.action((ctx) =>
+            objects.put(ctx, {
+              store: "files",
+              owner: "user_1",
+              key,
+              body: "x",
+              contentType: "image/png",
+            }),
+          ),
+      ],
+    ];
+    for (const [how, attempt] of attempts) {
+      await expect(attempt(), how).rejects.toMatchObject({
+        data: { code: "KEY_TAKEN" },
+      });
+    }
+  }
+
+  test("a purged tombstone's key", async () => {
+    const h = setup(stores);
+    const { t, objects, row, settle, advance, ready, rows } = h;
+    const { id } = await ready({ key: "t.png" });
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    await advance(DAY);
+    expect(await row(id)).toBeNull();
+    expect(await rows("retiredKeys")).toMatchObject([
+      { store: "files", key: "t.png" },
+    ]);
+    await takes(h, "t.png");
+  });
+
+  test("a purged failed upload's key", async () => {
+    const h = setup(stores);
+    const { t, objects, row, settle, advance, create, upload } = h;
+    const { id } = await create({ key: "f.png" });
+    await upload("f.png", "hello", "text/plain");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "failed" });
+    await advance(DAY + HOUR);
+    expect(await row(id)).toBeNull();
+    await takes(h, "f.png");
+  });
+
+  test("a moved object's old key, once its leftover is purged", async () => {
+    const h = setup(stores);
+    const { t, objects, rows, settle, advance, ready } = h;
+    const { id } = await ready({ key: "m.png" });
+    await t.run((ctx) =>
+      objects.move(ctx, { from: id, to: { store: "other", key: "moved.png" } }),
+    );
+    await settle();
+    await advance(DAY + HOUR);
+    expect((await rows("objects")).some((r) => r.key === "m.png")).toBe(false);
+    await takes(h, "m.png");
+  });
+
+  test("a discarded upload's key", async () => {
+    const h = setup(stores);
+    const { row, until, create } = h;
+    const { id } = await create({ key: "d.png" });
+    await until(NOW + 2 * HOUR);
+    expect(await row(id)).toBeNull();
+    await takes(h, "d.png");
+  });
+
+  test("adopt skips a retired key", async () => {
+    const h = setup(stores);
+    const { t, fake, objects, row, rows, settle, advance, ready } = h;
+    const { id } = await ready({ key: "u/a.png" });
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    await advance(DAY + 2 * MIN);
+    expect(await row(id)).toBeNull();
+    // Bytes at the key again, written by something else.
+    await fake.put({}, "u/a.png", "again", { contentLength: 5 });
+    const jobId = await t.run((ctx) =>
+      objects.adopt(ctx, { store: "files", prefix: "u/", owner: "sys" }),
+    );
+    await settle();
+    expect(await rows("objects")).toEqual([]);
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 0, skipped: 1 },
+    });
   });
 });

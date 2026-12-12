@@ -32,6 +32,7 @@ import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { enqueueUploaded } from "./hooks.js";
 import { keyHeld } from "./queries.js";
 import { failReplacement } from "./replace.js";
+import { retireKey } from "./retired.js";
 import {
   addStray,
   keyStrays,
@@ -853,6 +854,8 @@ export async function discardUpload(
   }
   await ctx.db.delete(row._id);
   await syncStrayKeys(ctx, row._id);
+  // An immutable key is taken for good once anything registered it.
+  if (found !== null) await retireKey(ctx, found.store, row);
 }
 
 /** `discardUpload`, for a sweep run. */

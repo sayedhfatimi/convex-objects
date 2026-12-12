@@ -30,6 +30,7 @@ import {
 } from "./config.js";
 import { sweepConvexWrites } from "./orphans.js";
 import { keyHeld, rowsAtKey } from "./queries.js";
+import { isRetired } from "./retired.js";
 import {
   checkNoType,
   checkPlainPut,
@@ -69,11 +70,13 @@ async function checkAppKey(
   // overwrite the same physical object. Reads by key are tenant-scoped
   // (`resolveRef`); taking a key is not.
   const rows = await rowsAtKey(ctx, store.name, key);
-  // On an immutable store a key is never reused, tombstones included, so a
-  // CDN-cached object never changes under its URL. An open replacement's key
-  // is held as a live row's is.
+  // On an immutable store a key is never reused, tombstones included and
+  // after its last row is purged (`retiredKeys`), so a CDN-cached object
+  // never changes under its URL. An open replacement's key is held as a
+  // live row's is.
   const taken =
-    (store.config.immutable && rows.length > 0) ||
+    (store.config.immutable &&
+      (rows.length > 0 || (await isRetired(ctx, store.name, key)))) ||
     (await keyHeld(ctx, store.name, key));
   if (taken) {
     throw new ObjectsError(

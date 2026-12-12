@@ -10,6 +10,10 @@
 - `move` of one object to an exact key (`to.key`, needs `appKeys`) and with a new content type (`to.contentType`), with `copy`'s rules and refusals at the call. The object keeps its id; within one store this is a rename.
 - `adopt`'s owner query may answer, per key, an `AdoptOwner` (`{ owner, tenant? }`): the key's object and its quota count take that tenant (`null`: none) instead of the job's. The `missing` report still covers only the job's tenant; per-key tenants assume one bucket the tenants share.
 
+### Fixed
+
+- On an `immutable` store a key now stays taken for good, as documented: purging a tombstone, a failed upload or a move's leftover after `tombstoneRetention`, and the sweep discarding an upload, no longer free it. The component records such keys in a new `retiredKeys` table. A key freed by a purge before this release is not recovered: it can be registered again.
+
 ### Changed
 
 - Types: `MoveInput.to` is `CopyInput["to"]`, and `AdoptInput.owner`'s query type answers `(string | AdoptOwner | null)[]`. An owner query typed as answering `(string | null)[]` still fits.

@@ -8,6 +8,7 @@ import {
   RETRY_LATER_MS,
   startDelete,
 } from "./deletes.js";
+import { retireKey } from "./retired.js";
 import { linkExpiry, strayDue, syncStrayKeys } from "./strays.js";
 import { discardUpload, enqueueVerify } from "./verify.js";
 
@@ -33,7 +34,7 @@ import { discardUpload, enqueueVerify } from "./verify.js";
  *   retried hourly until it succeeds; a failed row is then kept for
  *   `tombstoneRetention`.
  * - `deleted` or `failed` past `purgeAt`, with no strays left: purged from
- *   the register.
+ *   the register; on an `immutable` store its key is retired (`retiredKeys`).
  */
 export const due = internalMutation({
   args: { id: v.id("objects") },
@@ -66,6 +67,7 @@ export const due = internalMutation({
     ) {
       await ctx.db.delete(id);
       await syncStrayKeys(ctx, id);
+      await retireKey(ctx, found.store, row);
       return null;
     }
     switch (row.status) {

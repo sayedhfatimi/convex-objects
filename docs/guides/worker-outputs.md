@@ -141,7 +141,7 @@ export const outputsSent = mutation({
 });
 ```
 
-A worker that crashes after sending, before reporting, loses nothing: when a file's `pendingTtl` runs out, the sweep finds its bytes and completes it as if it had been reported ([`onUploaded`](../reference/hooks.md#onuploaded) sees `completedBy: "sweep"`). A file whose bytes never arrived fails, and its key is freed once its cleanup has run.
+A worker that crashes after sending, before reporting, loses nothing: when a file's `pendingTtl` runs out, the sweep finds its bytes and completes it as if it had been reported ([`onUploaded`](../reference/hooks.md#onuploaded) sees `completedBy: "sweep"`). A file whose bytes never arrived fails, and its key is freed once its cleanup has run (on an [`immutable`](../reference/stores.md#storesimmutable) store, never).
 
 ## The manifest
 

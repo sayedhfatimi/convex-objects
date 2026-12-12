@@ -186,6 +186,19 @@ export default defineSchema({
     .index("by_store_key", ["store", "key"])
     .index("by_cleanedAt", ["cleanedAt"]),
 
+  /**
+   * Keys of an `immutable` store whose last row has left the register (a
+   * purged tombstone, failure or move's leftover, a discarded upload): an
+   * immutable key is never reused, so they stay taken for good
+   * (`checkAppKey`, adoption's `keyState`). Never read to decide whose bytes
+   * a delete may remove (`keyHeld`, `rowsAtKey`).
+   */
+  retiredKeys: defineTable({
+    store: v.string(),
+    key: v.string(),
+    retiredAt: v.number(),
+  }).index("by_store_key", ["store", "key"]),
+
   /** At most one row: the `cleanedKeys` sweep is scheduled, for `at`. */
   cleanedKeysSweep: defineTable({ at: v.number() }),
 
