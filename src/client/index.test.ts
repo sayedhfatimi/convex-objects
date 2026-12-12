@@ -394,6 +394,28 @@ describe("uploadLinks from an action", () => {
     expect(new Set(ids).size).toBe(1200);
     expect(targets).toHaveLength(1200);
   }, 20_000);
+
+  test("a refusal the store's declaration decides, in the last chunk, sends no mutation", async () => {
+    registerAdapter("s3", createFakeAdapter());
+    const { t, objects } = setup({ parts: { ...minio, maxSize: 10 } });
+    const items = Array.from({ length: 1200 }, (_, i) => ({
+      key: `k/${i}`,
+      contentType: "application/octet-stream",
+      size: i === 1100 ? 11 : 1,
+    }));
+    const { calls, error } = await t.action(async (ctx) => {
+      const spy = vi.spyOn(ctx, "runMutation");
+      const error = await objects
+        .uploadLinks(ctx, { store: "parts", owner: "w", items })
+        .then(
+          () => null,
+          (e: Error) => e.message,
+        );
+      return { calls: spy.mock.calls.length, error };
+    });
+    expect(error).toContain('11 bytes is over store "parts"\'s limit of 10');
+    expect(calls).toBe(0);
+  });
 });
 
 describe("envCredentials", () => {
