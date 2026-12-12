@@ -22,9 +22,13 @@ import { startStorageSweep } from "./orphans.js";
 /** The longest declared content type taken, parameters included. */
 export const MAX_CONTENT_TYPE = 255;
 
+/** Whether a content type is within `MAX_CONTENT_TYPE` characters. */
+export const typeLengthOk = (contentType: string) =>
+  contentType.length <= MAX_CONTENT_TYPE;
+
 /** Throws `TYPE_REFUSED` for a declared content type over `MAX_CONTENT_TYPE` characters. */
 export function checkTypeLength(contentType: string): void {
-  if (contentType.length > MAX_CONTENT_TYPE) {
+  if (!typeLengthOk(contentType)) {
     throw new ObjectsError(
       "TYPE_REFUSED",
       `a content type is at most ${MAX_CONTENT_TYPE} characters, got ${contentType.length}`,
@@ -81,10 +85,18 @@ export function checkNoType(store: NamedStore): void {
   }
 }
 
+/** Whether a content type's essence has the `type/subtype` shape. */
+export const typeShapeOk = (contentType: string) =>
+  /^[^\s/]+\/[^\s/]+$/.test(essence(contentType));
+
+/** Whether a content type passes the length cap and the shape check a declared one does. */
+export const validContentType = (contentType: string) =>
+  typeLengthOk(contentType) && typeShapeOk(contentType);
+
 export function checkType(store: NamedStore, contentType: string): void {
   checkTypeLength(contentType);
   const type = essence(contentType);
-  if (!/^[^\s/]+\/[^\s/]+$/.test(type)) {
+  if (!typeShapeOk(contentType)) {
     throw new ObjectsError(
       "TYPE_REFUSED",
       `"${contentType}" is not a content type`,
