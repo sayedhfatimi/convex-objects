@@ -298,7 +298,10 @@ export default defineSchema({
     attempt: v.optional(v.string()),
     /** A restore's write was started: the key may hold its bytes. */
     written: v.optional(v.boolean()),
-  }).index("by_job_status", ["jobId", "status"]),
+  })
+    .index("by_job_status", ["jobId", "status"])
+    // A prefix copy or move takes each object once (`jobs/copy.page`).
+    .index("by_job_object", ["jobId", "objectId"]),
 
   /** Every distinct config the app has passed; the newest is the current one. */
   config: defineTable({

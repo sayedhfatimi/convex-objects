@@ -17,6 +17,7 @@ afterEach(() => {
 });
 
 const OTHER = "http://127.0.0.1:9100";
+const realSetTimeout = globalThis.setTimeout;
 const text = (bytes: Uint8Array | undefined) =>
   bytes === undefined ? undefined : new TextDecoder().decode(bytes);
 
@@ -281,6 +282,99 @@ describe("copy and move", () => {
       key: "b/q/\u{10FFFF}x",
     });
   });
+
+  test.each([
+    ["copy", "copied"],
+    ["copy", "refused"],
+    ["move", "refused"],
+  ] as const)(
+    "a prefix %s takes an object renamed into its unread range once (first item %s)",
+    async (kind, first) => {
+      const { t, fake, objects, ready, row, rows, settle, inComponent } =
+        stores();
+      const renamed = await ready({ key: "a/p/000" }, "x");
+      // The first item fails at once if its destination key is taken.
+      if (first === "refused") await ready({ store: "backup", key: "b/p/000" });
+      const template = (await rows("objects"))[0] as Row;
+      // 101 objects: the copy reads them in two pages (100 a page).
+      await inComponent(async (ctx) => {
+        const db = ctx.db as unknown as {
+          insert(table: string, doc: Record<string, unknown>): Promise<string>;
+        };
+        for (let i = 1; i <= 100; i++) {
+          const { _id, _creationTime, ...doc } = template;
+          await db.insert("objects", {
+            ...doc,
+            key: `a/p/${String(i).padStart(3, "0")}`,
+          });
+        }
+      });
+      for (let i = 1; i <= 100; i++) {
+        await fake.put({}, `a/p/${String(i).padStart(3, "0")}`, "x", {
+          contentLength: 1,
+          contentType: "image/png",
+        });
+      }
+      // `files` and `backup` share the fake, so each item is a server copy
+      // (`fake.copy`), which the gate below holds.
+      // While the first page's last object is being transferred (the first
+      // object's item long settled), the app renames the first object to a
+      // key the job has not read yet, and the rename finishes.
+      const copy = fake.copy.bind(fake);
+      let reached = false;
+      let go = () => {};
+      const gate = new Promise<void>((r) => {
+        go = r;
+      });
+      vi.spyOn(fake, "copy").mockImplementation(async (actx, from, to, o) => {
+        if (from === "a/p/099") {
+          reached = true;
+          await gate;
+        }
+        return copy(actx, from, to, o);
+      });
+      const drive = async (done: () => Promise<boolean>) => {
+        for (let i = 0; i < 2000 && !(await done()); i++) {
+          await vi.advanceTimersByTimeAsync(10);
+          await new Promise((r) => realSetTimeout(r, 0));
+        }
+        expect(await done()).toBe(true);
+      };
+      const jobId = await t.run((ctx) =>
+        objects[kind](ctx, {
+          from: { store: "files", prefix: "a/p/" },
+          to: { store: "backup", keyPrefix: "b/p/" },
+        }),
+      );
+      await drive(async () => reached);
+      const firstItems = (await rows("jobItems")).filter(
+        (i) => i.jobId === jobId && i.objectId === renamed.id,
+      );
+      expect(firstItems).toMatchObject([
+        { status: first === "copied" ? "done" : "failed" },
+      ]);
+      await t.run((ctx) =>
+        objects.move(ctx, {
+          from: renamed.id,
+          to: { store: "files", key: "a/p/zzz" },
+        }),
+      );
+      await drive(async () => (await row(renamed.id))?.key === "a/p/zzz");
+      go();
+      await settle();
+      // Taken once: read again under its new key, it is left alone.
+      expect(await row(renamed.id)).toMatchObject({
+        store: "files",
+        key: "a/p/zzz",
+      });
+      const items = (await rows("jobItems")).filter(
+        (i) => i.jobId === jobId && i.objectId === renamed.id,
+      );
+      expect(items).toHaveLength(1);
+      expect(fake.objects.has("b/p/zzz")).toBe(false);
+    },
+    120_000,
+  );
 
   test("a copy whose key is taken fails that item and the job carries on", async () => {
     const { t, objects, ready, rows, settle } = stores();

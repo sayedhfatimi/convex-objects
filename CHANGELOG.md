@@ -16,12 +16,13 @@
 - On an `immutable` store a key now stays taken for good, as documented: purging a tombstone, a failed upload or a move's leftover after `tombstoneRetention`, and the sweep discarding an upload, no longer free it. The component records such keys in a new `retiredKeys` table. A key freed by a purge before this release is not recovered: it can be registered again.
 - A `delete`, an expiry or a `deletePrefix` while a content type change was queued or running could have its provider delete run before the change's self-copy landed, which wrote the key again behind the tombstone. The object still becomes `deleting` at once; its provider delete now waits until the type change has finished.
 - A key with U+10FFFF right after a prefix (for example `a/\u{10FFFF}x` under `a/`), which the key rules allow, was missed by `deletePrefix`, prefix copies and moves, `adopt` and `reconcile`'s register side, and `listPrefix`: the register range now ends at the prefix's exact successor (and `""` has no end).
+- A prefix copy or move could take an object twice: one the app renamed, with a `move` to a key, into the part of the prefix the job had not read yet was read and queued again. An object that already has an item in the job is now skipped.
 
 ### Changed
 
 - Types: `MoveInput.to` is `CopyInput["to"]`, and `AdoptInput.owner`'s query type answers `(string | AdoptOwner | null)[]`. An owner query typed as answering `(string | null)[]` still fits.
 - A key named twice in one `uploadLinks` call is refused before anything is registered (`KEY_TAKEN`, the message ending `(named twice in this batch)`), also across the transactions an action splits a long list into.
-- A new index on the component's `objects` table, `by_store_tenant_key` (for `listPrefix`), is built when 0.3.0 is deployed, and adds one index entry to every write of an object.
+- A new index on the component's `objects` table, `by_store_tenant_key` (for `listPrefix`), is built when 0.3.0 is deployed, and adds one index entry to every write of an object. Likewise `by_job_object` on `jobItems` (a prefix copy or move takes each object once), one entry per write of a job item.
 - Downgrading: once 0.3.0 has written an upload's `plainLink` or a `retiredKeys` row, 0.2.1's schema no longer validates them, so a deploy of 0.2.1 over that data fails its schema check. Upgrade only once you mean to stay.
 - An `adopt` owner query's answer that is not a string or `null` (or, now, an `AdoptOwner`) fails the job with an error naming the key and what is wrong, instead of the count message.
 
