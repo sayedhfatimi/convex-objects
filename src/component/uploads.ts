@@ -8,6 +8,7 @@ import {
   ObjectsError,
   type UploadTarget,
 } from "../shared/types.js";
+import { checkExpiresAt } from "../shared/units.js";
 import {
   vCompletedParts,
   vRuntimeConfig,
@@ -120,6 +121,7 @@ export async function insertPending(
   store: NamedStore,
   input: PendingInput,
 ): Promise<{ id: Id<"objects">; key?: string; fresh: boolean }> {
+  checkExpiresAt(input.expiresAt);
   checkSize(store, input.size);
   if (input.contentType === undefined) checkNoType(store);
   else checkType(store, input.contentType);
@@ -219,6 +221,7 @@ export const create = mutation({
   handler: async (ctx, { config, store: name, plainPut, ...input }) => {
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
+    checkExpiresAt(input.expiresAt);
     if (input.contentType === undefined && !plainPut) throw new Error(NO_TYPE);
     if (plainPut) {
       checkSize(store, input.size);
@@ -306,14 +309,7 @@ export const createBatch = mutation({
         `store "${name}" is immutable: uploadLinks can't overwrite its objects`,
       );
     }
-    for (const item of items) {
-      // `v.number()` admits NaN and ±Infinity, which no schedule can take.
-      if (item.expiresAt !== undefined && !Number.isFinite(item.expiresAt)) {
-        throw new Error(
-          `expiresAt must be a finite time (ms since the epoch), got ${item.expiresAt}`,
-        );
-      }
-    }
+    for (const item of items) checkExpiresAt(item.expiresAt);
     // Read-only pre-pass: which items replace an object of the owner's.
     const seen = new Set<string>();
     const replaces = new Map<number, Doc<"objects">>();
@@ -562,6 +558,7 @@ export const insertMultipart = internalMutation({
   handler: async (ctx, { config, store: name, ...input }) => {
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
+    checkExpiresAt(input.expiresAt);
     partPlan(store, input.size);
     const { id, key } = await insertPending(ctx, config.hash, store, input);
     await reserve(ctx, store, input.tenant, input.owner, input.size);

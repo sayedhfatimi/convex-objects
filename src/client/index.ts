@@ -33,7 +33,7 @@ import {
   type UploadedEvent,
   type UploadTarget,
 } from "../shared/types.js";
-import { parseDuration, parseSize } from "../shared/units.js";
+import { checkExpiresAt, parseDuration, parseSize } from "../shared/units.js";
 import { vCredentialPurpose } from "../shared/validators.js";
 
 export type {
@@ -755,10 +755,12 @@ export class Objects {
     const { items, ...rest } = input;
     const chunks: (typeof items)[] = [];
     if (isAction(ctx) && items.length > MAX_BATCH) {
-      // Each chunk commits on its own: a key named twice across chunks is
-      // refused before any is, as one transaction refuses it.
+      // Each chunk commits on its own: a key named twice across chunks, or
+      // an expiry that is no finite time, is refused before any is, as one
+      // transaction refuses it.
       const seen = new Set<string>();
-      for (const { key } of items) {
+      for (const { key, expiresAt } of items) {
+        checkExpiresAt(expiresAt);
         if (seen.has(key)) {
           throw new ObjectsError(
             "KEY_TAKEN",

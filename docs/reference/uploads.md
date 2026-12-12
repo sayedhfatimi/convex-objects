@@ -33,6 +33,7 @@ Register one upload as `pending` and return where its bytes go. It works from a 
 
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
 - `size must be a whole number of bytes, got`: `size` is negative or not a whole number. A plain `Error`.
+- `expiresAt must be a finite time`: `expiresAt` is `NaN` or infinite. A plain `Error`; the message reads `expiresAt must be a finite time (ms since the epoch), got <value>`.
 - `is not a content type`: `contentType` is not of the form `type/subtype`. The code is `TYPE_REFUSED`.
 - `a content type is at most`: `contentType`, parameters included, is longer than 255 characters. The code is `TYPE_REFUSED`; the message reads `a content type is at most 255 characters, got <n>`. The same bound applies wherever a content type is declared: `uploadLinks`, `replace`, `put`, `createFromUrl` and `updateMetadata`.
 - `" does not accept`: the store's `accept` doesn't take the type. The code is `TYPE_REFUSED`; the message reads `store "<store>" does not accept <type> (accepts <list>)`.
@@ -119,7 +120,7 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
 - `named twice in this batch`: two items name the same key. The code is `KEY_TAKEN`; the message reads `key "<key>" is already registered in store "<store>" (named twice in this batch)`.
 - `uploadLinks can't overwrite its objects`: `overwrite` on an [`immutable`](stores.md#storesimmutable) store. The code is `IMMUTABLE`.
 - `overwrite and plainPut can't be combined`: both were passed. A plain `Error`.
-- `expiresAt must be a finite time`: an item's `expiresAt` is `NaN` or infinite. A plain `Error`.
+- `expiresAt must be a finite time`: an item's `expiresAt` is `NaN` or infinite. A plain `Error`; the message reads `expiresAt must be a finite time (ms since the epoch), got <value>`. Nothing is registered, also across the transactions an action splits a long list into.
 - `overwrites an object, so it needs its size`: with `overwrite`, an item that replaces an object has no `size`. A plain `Error`, checked before the quota's rule that every item needs a size.
 - `a content type change is in progress`: with `overwrite`, an item's object has a type change through [`updateMetadata`](register.md#updatemetadata) still queued or running. The code is `NOT_READY`.
 
@@ -309,6 +310,7 @@ Start a new version of a `ready` object, keeping its id, and return where the ne
 - `a content type change is in progress`: a type change through [`updateMetadata`](register.md#updatemetadata) is still queued or running. The code is `NOT_READY`.
 - `has too many replacements in flight; retry after the upload link expires`: four superseded replacements still have live upload links. The code is `QUOTA`.
 - `size must be a whole number of bytes, got`: as for `createUpload`. A plain `Error`.
+- `expiresAt must be a finite time`: as for `createUpload`. A plain `Error`.
 - `bytes is over store "`: the new version is over the store's `maxSize` or the provider's limit. The code is `TOO_LARGE`.
 - `is not a content type`: as for `createUpload`. The code is `TYPE_REFUSED`.
 - `" does not accept`: the store's `accept` doesn't take the new type. The code is `TYPE_REFUSED`.

@@ -8,7 +8,7 @@ import { setup as fakeSetup } from "../../test/harness.js";
 import { Objects, type ObjectsOptions } from "../client/index.js";
 import { createFakeAdapter } from "../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
-import type { ObjectId } from "../shared/types.js";
+import { type ObjectId, ObjectsError } from "../shared/types.js";
 import { register } from "../test.js";
 
 const appModules = import.meta.glob("../../test/app/**/*.*s");
@@ -1393,6 +1393,29 @@ describe("uploadLinks expiresAt and overwrite", () => {
     expect(await h.rows("objects")).toEqual([]);
   });
 
+  test("from an action, a non-finite expiry in a later chunk is refused before any chunk commits", async () => {
+    const h = fakeSetup({ files });
+    const items: {
+      key: string;
+      contentType: string;
+      size: number;
+      expiresAt?: number;
+    }[] = Array.from({ length: 501 }, (_, i) => ({
+      key: `k/${i}`,
+      contentType: "text/plain",
+      size: 1,
+    }));
+    items[500] = { ...items[500], key: "k/500", expiresAt: Number.NaN };
+    const call = h.t.action((ctx) =>
+      h.objects.uploadLinks(ctx, { store: "files", owner: "user_1", items }),
+    );
+    await expect(call).rejects.toThrow(
+      "expiresAt must be a finite time (ms since the epoch), got NaN",
+    );
+    await expect(call).rejects.not.toBeInstanceOf(ObjectsError);
+    expect(await h.rows("objects")).toEqual([]);
+  });
+
   test("refused on an immutable store, with plainPut, with a non-finite expiry, and without an overwritten item's size", async () => {
     const h = fakeSetup({
       files,
@@ -1507,5 +1530,73 @@ describe("uploadLinks expiresAt and overwrite", () => {
       }),
     );
     expect(ids).toEqual([a.id]);
+  });
+});
+
+describe("a non-finite expiresAt", () => {
+  const bad = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+  const message = "expiresAt must be a finite time (ms since the epoch), got";
+  const refused = async (call: () => Promise<unknown>, value: number) => {
+    const result = call();
+    await expect(result).rejects.toThrow(`${message} ${value}`);
+    await expect(result).rejects.not.toBeInstanceOf(ObjectsError);
+  };
+
+  test("createUpload throws a plain Error, from a mutation and from an action (multipart), and registers nothing", async () => {
+    const { t, fake, objects, rows } = fakeSetup({ files: minio });
+    for (const expiresAt of bad) {
+      const input = {
+        store: "files",
+        owner: "user_1",
+        contentType: "image/png",
+        expiresAt,
+      };
+      await refused(
+        () => t.run((ctx) => objects.createUpload(ctx, { ...input, size: 5 })),
+        expiresAt,
+      );
+      await refused(
+        () =>
+          t.action((ctx) =>
+            objects.createUpload(ctx, { ...input, size: 200 * MiB }),
+          ),
+        expiresAt,
+      );
+    }
+    expect(await rows("objects")).toEqual([]);
+    expect(fake.uploads.size).toBe(0);
+  });
+
+  test("replace throws a plain Error, from a mutation and from an action (multipart), and opens nothing", async () => {
+    const { t, fake, objects, row, ready } = fakeSetup({ files: minio });
+    const { id } = await ready();
+    for (const expiresAt of bad) {
+      await refused(
+        () =>
+          t.run((ctx) =>
+            objects.replace(ctx, id, {
+              contentType: "image/png",
+              size: 5,
+              expiresAt,
+            }),
+          ),
+        expiresAt,
+      );
+      await refused(
+        () =>
+          t.action((ctx) =>
+            objects.replace(ctx, id, {
+              contentType: "image/png",
+              size: 200 * MiB,
+              expiresAt,
+            }),
+          ),
+        expiresAt,
+      );
+    }
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "ready" });
+    expect(r?.replacing).toBeUndefined();
+    expect(fake.uploads.size).toBe(0);
   });
 });

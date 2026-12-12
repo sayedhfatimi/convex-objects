@@ -24,6 +24,7 @@
 - A key named twice in one `uploadLinks` call is refused before anything is registered (`KEY_TAKEN`, the message ending `(named twice in this batch)`), also across the transactions an action splits a long list into.
 - A new index on the component's `objects` table, `by_store_tenant_key` (for `listPrefix`), is built when 0.3.0 is deployed, and adds one index entry to every write of an object. Likewise `by_job_object` on `jobItems` (a prefix copy or move takes each object once), one entry per write of a job item.
 - Downgrading: once 0.3.0 has written an upload's `plainLink` or a `retiredKeys` row, 0.2.1's schema no longer validates them, so a deploy of 0.2.1 over that data fails its schema check. Upgrade only once you mean to stay.
+- `createUpload` (a multipart upload included) and `replace` throw a plain `Error` for an `expiresAt` that is `NaN` or infinite (`expiresAt must be a finite time (ms since the epoch), got <value>`), before anything is registered, as `updateMetadata` and `uploadLinks` items do. 0.2.1 accepted such a value.
 - An `adopt` owner query's answer that is not a string or `null` (or, now, an `AdoptOwner`) fails the job with an error naming the key and what is wrong, instead of the count message.
 
 ### Docs
