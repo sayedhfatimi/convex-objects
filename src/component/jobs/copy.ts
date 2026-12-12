@@ -148,7 +148,11 @@ function checkFits(
  * type it can check, and a store's `cacheControl` or the object's own
  * disposition are written by a metadata replace, which sets a type too.
  */
-function checkTypeless(dest: NamedStore, row: Doc<"objects">): void {
+function checkTypeless(
+  dest: NamedStore,
+  row: Doc<"objects">,
+  kind: "copy" | "move",
+): void {
   const { accept, cacheControl } = dest.config;
   let why: string | undefined;
   if (accept !== undefined) {
@@ -161,7 +165,7 @@ function checkTypeless(dest: NamedStore, row: Doc<"objects">): void {
   if (why !== undefined) {
     throw new ObjectsError(
       "TYPE_REFUSED",
-      `object ${row._id} has no content type: pass to.contentType to copy it ${why}`,
+      `object ${row._id} has no content type: pass to.contentType to ${kind} it ${why}`,
     );
   }
 }
@@ -337,7 +341,7 @@ export const copy = mutation({
     // move's place too; `begin` checks they are still so.
     refuseChanging(row);
     if (to.contentType === undefined && row.contentType === undefined) {
-      checkTypeless(dest, row);
+      checkTypeless(dest, row, keepSource ? "copy" : "move");
     }
     const { id: destId, key } = await registerDest(
       ctx,

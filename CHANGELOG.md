@@ -15,8 +15,8 @@
 
 - On an `immutable` store a key now stays taken for good, as documented: purging a tombstone, a failed upload or a move's leftover after `tombstoneRetention`, and the sweep discarding an upload, no longer free it. The component records such keys in a new `retiredKeys` table. A key freed by a purge before this release is not recovered: it can be registered again.
 - A `delete`, an expiry or a `deletePrefix` while a content type change was queued or running could have its provider delete run before the change's self-copy landed, which wrote the key again behind the tombstone. The object still becomes `deleting` at once; its provider delete now waits until the type change has finished.
-- A key with U+10FFFF right after a prefix (for example `a/\u{10FFFF}x` under `a/`), which the key rules allow, was missed by `deletePrefix`, prefix copies and moves, `adopt` and `reconcile`'s register side, and `listPrefix`: the register range now ends at the prefix's exact successor (and `""` has no end).
-- A prefix copy or move could take an object twice: one the app renamed, with a `move` to a key, into the part of the prefix the job had not read yet was read and queued again. An object that already has an item in the job is now skipped.
+- A key with U+10FFFF right after a prefix (for example `a/\u{10FFFF}x` under `a/`), which the key rules allow, was missed by `deletePrefix`, prefix copies and moves, and `adopt` and `reconcile`'s register side: the register range now ends at the prefix's exact successor (and `""` has no end). The new `listPrefix` reads the same range.
+- A prefix copy or move could take an object twice: an object moved, by any `move`, into the part of a running prefix job's range it had not read yet was read and queued again. An object that already has an item in the job is now skipped.
 
 ### Changed
 
@@ -25,7 +25,7 @@
 - A new index on the component's `objects` table, `by_store_tenant_key` (for `listPrefix`), is built when 0.3.0 is deployed, and adds one index entry to every write of an object. Likewise `by_job_object` on `jobItems` (a prefix copy or move takes each object once), one entry per write of a job item.
 - Downgrading: once 0.3.0 has written an upload's `plainLink` or a `retiredKeys` row, 0.2.1's schema no longer validates them, so a deploy of 0.2.1 over that data fails its schema check. Upgrade only once you mean to stay.
 - `createUpload` (a multipart upload included) and `replace` throw a plain `Error` for an `expiresAt` that is `NaN` or infinite (`expiresAt must be a finite time (ms since the epoch), got <value>`), before anything is registered, as `updateMetadata` and `uploadLinks` items do. 0.2.1 accepted such a value.
-- These refusals of a `move` at the call name the move, where 0.2.1's text said copy: `moving to a chosen key prefix …` without `appKeys`, `moving an object's own Content-Disposition …` without `storedHeaders`, and `moving <size> bytes into store …` past a single-upload limit without `multipart`. The codes are unchanged, and a `copy`'s messages read as in 0.2.1.
+- These refusals of a `move` at the call name the move, where 0.2.1's text said copy: `moving to a chosen key prefix …` without `appKeys`, `moving an object's own Content-Disposition …` without `storedHeaders`, and `moving <size> bytes into store …` past a single-upload limit without `multipart`. A move job item's failure text changes the same way: `moving <size> bytes into store …` when the item finds no multipart, and `the source changed during the move` when the source changes mid-transfer. The codes are unchanged, and a `copy`'s messages read as in 0.2.1. (A key move's `has no content type: pass to.contentType to move it …` is new with key moves.)
 - An `adopt` owner query's answer that is not a string or `null` (or, now, an `AdoptOwner`) fails the job with an error naming the key and what is wrong, instead of the count message.
 
 ### Docs

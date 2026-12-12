@@ -64,7 +64,13 @@ export function sameProvider(src: Side, dst: Side): boolean {
  * streamed write up to its single-upload limit, and throws `CAPABILITY`
  * past it.
  */
-export function chooseMethod(src: Side, dst: Side, size: number): Method {
+export function chooseMethod(
+  src: Side,
+  dst: Side,
+  size: number,
+  /** What the refusal names: a copy keeps 0.2.1's text. */
+  kind: "copy" | "move",
+): Method {
   const caps = dst.caps;
   if (caps.serverSideCopy && sameProvider(src, dst)) {
     if (size <= MAX_SERVER_COPY) return "server";
@@ -78,7 +84,7 @@ export function chooseMethod(src: Side, dst: Side, size: number): Method {
   if (caps.multipart !== false) return "multipart";
   throw capabilityError(
     "multipart",
-    `copying ${size} bytes into store "${dst.name}" (over its single-upload limit of ${caps.maxSinglePut})`,
+    `${kind === "move" ? "moving" : "copying"} ${size} bytes into store "${dst.name}" (over its single-upload limit of ${caps.maxSinglePut})`,
   );
 }
 
@@ -103,6 +109,8 @@ export type CopyItem = {
    * (412) instead of stitching two versions together.
    */
   ifMatch?: string;
+  /** Whether the item is a move's, which its refusals name (a copy's read as in 0.2.1). */
+  kind: "copy" | "move";
 };
 
 /** What earlier steps of the item did, as saved on its job item. */
@@ -163,14 +171,17 @@ function bodyOf(res: Response, length: number): ReadableStream {
  * Runs a read of the source that is conditional on its etag: a 412 means
  * the source is another version now, which no retry fixes.
  */
-async function fromSource<T>(read: () => Promise<T>): Promise<T> {
+async function fromSource<T>(
+  kind: "copy" | "move",
+  read: () => Promise<T>,
+): Promise<T> {
   try {
     return await read();
   } catch (e) {
     if (scrubError(e, []).data.status !== 412) throw e;
     throw new ObjectsError(
       "PROVIDER",
-      "the source changed during the copy",
+      `the source changed during the ${kind}`,
       undefined,
       { providerCode: "PreconditionFailed", status: 412 },
     );
@@ -195,7 +206,7 @@ export async function streamCopy(
 ): Promise<StepOutcome> {
   let { method, partSize } = progress;
   if (method === undefined) {
-    method = chooseMethod(src, dst, item.size);
+    method = chooseMethod(src, dst, item.size, item.kind);
     partSize =
       method === "multipart" || method === "partCopy"
         ? partPlan(dst, item.size).partSize
@@ -217,7 +228,7 @@ export async function streamCopy(
 
   if (method === "server") {
     const key = toKey();
-    await fromSource(() =>
+    await fromSource(item.kind, () =>
       dst.adapter.copy(dst.actx, item.fromKey, key, {
         ...(src.actx.target === undefined
           ? {}
@@ -230,7 +241,7 @@ export async function streamCopy(
   }
 
   if (method === "stream") {
-    const res = await fromSource(() =>
+    const res = await fromSource(item.kind, () =>
       src.adapter.get(src.actx, item.fromKey, ifMatch),
     );
     const { etag } = await dst.adapter.put(
@@ -268,7 +279,7 @@ export async function streamCopy(
     const length = Math.max(0, to - from + 1);
     let etag: string;
     if (method === "partCopy") {
-      etag = await fromSource(() =>
+      etag = await fromSource(item.kind, () =>
         dst.adapter.uploadPartCopy(
           dst.actx,
           key,
@@ -289,7 +300,7 @@ export async function streamCopy(
         length === 0
           ? emptyStream()
           : bodyOf(
-              await fromSource(() =>
+              await fromSource(item.kind, () =>
                 src.adapter.get(src.actx, item.fromKey, {
                   range: [from, to],
                   ...ifMatch,
