@@ -965,6 +965,18 @@ describe("plainPut verification without a declared type", () => {
     expect(script.uploaded).toMatchObject([{ id, contentType: "" }]);
   });
 
+  test("a stored type over 255 characters is not recorded", async () => {
+    const c = setup({ files: minio });
+    const { id, key } = await make(c);
+    await c.upload(key, "hello", `text/plain; x=${"a".repeat(250)}`);
+    await c.t.run((ctx) => c.objects.completeUpload(ctx, { id }));
+    await c.drain();
+    const r = await c.row(id);
+    expect(r).toMatchObject({ status: "ready", size: 5 });
+    expect(r?.contentType).toBeUndefined();
+    expect(script.uploaded).toMatchObject([{ id, contentType: "" }]);
+  });
+
   test("a declared type is still compared and not overwritten", async () => {
     const c = setup({ files: minio });
     const { id, key } = await make(c, { contentType: "image/png" });

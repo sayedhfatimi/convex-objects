@@ -38,7 +38,7 @@ import {
   scheduleStrays,
   syncStrayKeys,
 } from "./strays.js";
-import { abortUpload, essence } from "./uploadChecks.js";
+import { abortUpload, essence, MAX_CONTENT_TYPE } from "./uploadChecks.js";
 import { adjust, heldBytes, reserve, versionBytes } from "./usage.js";
 
 /** 1 s, 2 s, 4 s, 8 s between attempts: a provider hiccup, not an outage. */
@@ -661,7 +661,13 @@ export async function acceptUpload(
     expiresAt =
       row.expiresAt ??
       (expireAfter === undefined ? undefined : now + expireAfter * 1000);
-    if (row.contentType === undefined && contentType !== undefined) {
+    // The uploader's own Content-Type (a plain link signs none): recorded
+    // only within the length any declared type is held to.
+    if (
+      row.contentType === undefined &&
+      contentType !== undefined &&
+      contentType.length <= MAX_CONTENT_TYPE
+    ) {
       recorded = contentType;
     }
     await ctx.db.patch(id, {
