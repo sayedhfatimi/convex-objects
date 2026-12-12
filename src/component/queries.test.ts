@@ -125,6 +125,31 @@ describe("listPrefix", () => {
     expect(Math.max(...sizes)).toBeLessThanOrEqual(2);
   });
 
+  test('a key with U+10FFFF right after the prefix is listed, under the prefix and under ""', async () => {
+    const { t, objects, ready } = setup(stores);
+    for (const key of ["a/b", "a/\u{10FFFF}x", "a0", "\u{10FFFF}/y"]) {
+      await ready({ key });
+    }
+    const list = (prefix: string) =>
+      t.run((ctx) =>
+        objects.listPrefix(ctx, {
+          store: "files",
+          prefix,
+          paginationOpts: { numItems: 10, cursor: null },
+        }),
+      );
+    expect((await list("a/")).page.map((o) => o.key)).toEqual([
+      "a/b",
+      "a/\u{10FFFF}x",
+    ]);
+    expect((await list("")).page.map((o) => o.key)).toEqual([
+      "a/b",
+      "a/\u{10FFFF}x",
+      "a0",
+      "\u{10FFFF}/y",
+    ]);
+  });
+
   test("a prefix that matches nothing gives one empty, finished page", async () => {
     const { t, objects, ready } = setup(stores);
     await ready({ key: "a/b" });

@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { capabilityError } from "../../providers/s3/errors.js";
-import { keyUnderPrefix, prefixRange } from "../../shared/keys.js";
+import { keyUnderPrefix } from "../../shared/keys.js";
 import { type ObjectRef, ObjectsError } from "../../shared/types.js";
 import { vObjectRef, vRuntimeConfig } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
@@ -15,7 +15,13 @@ import { resolveRef } from "../queries.js";
 import { checkSize, checkType, refuseWhileRetyping } from "../uploadChecks.js";
 import { insertPending, type PendingInput } from "../uploads.js";
 import { reserve } from "../usage.js";
-import { advance, createJob, enqueueStep, insertItem } from "./jobs.js";
+import {
+  advance,
+  createJob,
+  enqueueStep,
+  insertItem,
+  registerPage,
+} from "./jobs.js";
 import { typeOf } from "./sides.js";
 import { MAX_SERVER_COPY } from "./transfer.js";
 
@@ -362,15 +368,16 @@ export const page = internalMutation({
     if (job?.status !== "running") return null;
     const { from } = job.params as CopyParams;
     if (!isPrefix(from)) return null;
-    const range = prefixRange(from.prefix);
+    const { range, cursor, save } = registerPage(from.prefix, job.cursor);
     const result = await ctx.db
       .query("objects")
-      .withIndex("by_store_key", (q) =>
-        q.eq("store", from.store).gte("key", range.gte).lt("key", range.lt),
-      )
-      .paginate({ cursor: job.cursor ?? null, numItems: PAGE });
+      .withIndex("by_store_key", (q) => {
+        const lower = q.eq("store", from.store).gte("key", range.gte);
+        return range.lt === undefined ? lower : lower.lt("key", range.lt);
+      })
+      .paginate({ cursor, numItems: PAGE });
     await ctx.db.patch(jobId, {
-      cursor: result.isDone ? undefined : result.continueCursor,
+      cursor: result.isDone ? undefined : save(result.continueCursor),
     });
     let queued = 0;
     for (const row of result.page) {

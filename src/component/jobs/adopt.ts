@@ -224,9 +224,8 @@ export const registerPage = internalQuery({
           after === undefined
             ? q.eq("store", store).gte("key", range.gte)
             : q.eq("store", store).gt("key", after);
-        return hi === undefined
-          ? from.lt("key", range.lt)
-          : from.lte("key", hi);
+        if (hi !== undefined) return from.lte("key", hi);
+        return range.lt === undefined ? from : from.lt("key", range.lt);
       })
       .take(BATCH);
     const done = page.length < BATCH;

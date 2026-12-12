@@ -5,6 +5,7 @@ import { HOUR, minio, NOW, type Row, setup } from "../../../test/harness.js";
 import { resetAdapters } from "../../providers/registry.js";
 import { ObjectsError } from "../../shared/types.js";
 import { cleanupPool } from "../deletes.js";
+import { registerPage } from "./jobs.js";
 import { MAX_CLEANS } from "./prefix.js";
 
 beforeEach(() => {
@@ -74,6 +75,31 @@ async function many(
   return keys;
 }
 
+describe("registerPage", () => {
+  test("a new job reads the exact range, and marks the cursor it saves", () => {
+    const first = registerPage("p/", undefined);
+    expect(first.range).toEqual({ gte: "p/", lt: "p0" });
+    expect(first.cursor).toBeNull();
+    const saved = first.save("c1");
+    expect(saved).not.toBe("c1");
+    const next = registerPage("p/", saved);
+    expect(next.range).toEqual({ gte: "p/", lt: "p0" });
+    expect(next.cursor).toBe("c1");
+    expect(registerPage("", undefined).range).toEqual({ gte: "" });
+  });
+
+  test("a job paging from before 0.3.0 finishes on 0.2.1's range, its cursor as Convex gave it", () => {
+    const legacy = registerPage("p/", "c0");
+    expect(legacy.range).toEqual({ gte: "p/", lt: "p/\u{10FFFF}" });
+    expect(legacy.cursor).toBe("c0");
+    expect(legacy.save("c1")).toBe("c1");
+    expect(registerPage("", "c0").range).toEqual({
+      gte: "",
+      lt: "\u{10FFFF}",
+    });
+  });
+});
+
 describe("deletePrefix", () => {
   test("deletePrefix of 1 200 rows makes 2 deleteMany calls and leaves 1 200 tombstones; rows outside the prefix are untouched", async () => {
     const h = setup({ files: minio });
@@ -117,6 +143,25 @@ describe("deletePrefix", () => {
       progress: { objects: 1200, failed: 0 },
     });
   }, 180_000);
+
+  test("deletePrefix deletes a key with U+10FFFF right after the prefix", async () => {
+    const { t, fake, objects, row, settle, ready } = setup({ files: minio });
+    const edge = await ready({ key: "p/\u{10FFFF}x" });
+    const plain = await ready({ key: "p/a" });
+    const outside = await ready({ key: "p0/x" });
+    const jobId = await t.run((ctx) =>
+      objects.deletePrefix(ctx, { store: "files", prefix: "p/" }),
+    );
+    await settle();
+    expect(await row(edge.id)).toMatchObject({ status: "deleted" });
+    expect(await row(plain.id)).toMatchObject({ status: "deleted" });
+    expect(await row(outside.id)).toMatchObject({ status: "ready" });
+    expect([...fake.objects.keys()]).toEqual(["p0/x"]);
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 2 },
+    });
+  });
 
   test("a tenant's deletePrefix deletes only that tenant's rows", async () => {
     const { t, fake, objects, row, settle, ready } = setup({ files: minio });

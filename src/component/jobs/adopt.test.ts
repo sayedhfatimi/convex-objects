@@ -304,6 +304,35 @@ describe("adoption", () => {
     });
   });
 
+  test("a register row with U+10FFFF right after the prefix is merged: missing once its object is gone", async () => {
+    const { t, fake, objects, settle, ready } = setup({ files: minio });
+    const gone = await ready({ key: "u/\u{10FFFF}gone" });
+    const kept = await ready({ key: "u/\u{10FFFF}kept" });
+    fake.objects.delete(gone.key);
+    const jobId = await t.run((ctx) =>
+      objects.reconcile(ctx, { store: "files", prefix: "u/" }),
+    );
+    await settle();
+    const items = await t.run((ctx) =>
+      objects.jobItems(ctx, jobId, { status: "missing", paginationOpts: page }),
+    );
+    expect(items.page).toMatchObject([
+      { key: "u/\u{10FFFF}gone", objectId: gone.id, status: "missing" },
+    ]);
+    // A registered key the listing shows is not adopted again.
+    const adopted = await t.run((ctx) =>
+      objects.adopt(ctx, { store: "files", prefix: "u/", owner: "sys" }),
+    );
+    await settle();
+    expect(await t.run((ctx) => objects.job(ctx, adopted))).toMatchObject({
+      status: "done",
+    });
+    expect(await t.run((ctx) => objects.get(ctx, kept.id))).toMatchObject({
+      status: "ready",
+      owner: "user_1",
+    });
+  });
+
   test("mode report inserts no rows", async () => {
     const { t, fake, objects, rows, settle } = setup({ files: minio });
     for (let i = 0; i < 3; i++) seed(fake.objects, `u/${i}.bin`, 5, i + 1);

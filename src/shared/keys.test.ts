@@ -63,16 +63,41 @@ describe("prefixes", () => {
     expect(keyUnderPrefix("u/x", "u/")).toBe(true);
     expect(keyUnderPrefix("ux", "u/")).toBe(false);
   });
-  test("prefixRange brackets every key under the prefix", () => {
-    const { gte, lt } = prefixRange("u/");
-    expect(gte).toBe("u/");
-    expect(lt).toBe("u/\u{10FFFF}");
-    for (const key of ["u/a", "u/é", "u/\u{1F600}"]) {
-      expect(key >= gte && key < lt).toBe(true);
+  test("prefixRange brackets exactly the keys under the prefix, in code point order", () => {
+    const within = (key: string, r: { gte: string; lt?: string }) =>
+      compareUtf8(key, r.gte) >= 0 &&
+      (r.lt === undefined || compareUtf8(key, r.lt) < 0);
+    const r = prefixRange("u/");
+    expect(r).toEqual({ gte: "u/", lt: "u0" });
+    for (const key of [
+      "u/a",
+      "u/é",
+      "u/\u{1F600}",
+      "u/\u{10FFFF}",
+      "u/\u{10FFFF}x",
+      "u/\u{10FFFF}\u{10FFFF}",
+    ]) {
+      expect(within(key, r)).toBe(true);
     }
-    for (const key of ["u", "v/a", "t/z"]) {
-      expect(key >= gte && key < lt).toBe(false);
+    for (const key of ["u", "u0", "v/a", "t/z"]) {
+      expect(within(key, r)).toBe(false);
     }
+  });
+
+  test("prefixRange's upper bound is the prefix's code point successor", () => {
+    // Trailing U+10FFFF has no successor: the one before it is raised.
+    expect(prefixRange("a\u{10FFFF}").lt).toBe("b");
+    expect(prefixRange("a\u{10FFFF}\u{10FFFF}").lt).toBe("b");
+    // The surrogates are no code points a key holds: U+D7FF's next is U+E000.
+    expect(prefixRange("a\uD7FF").lt).toBe("a\uE000");
+    // Past U+FFFF the successor is one code point, not a UTF-16 unit.
+    expect(prefixRange("a\uFFFF").lt).toBe("a\u{10000}");
+    expect(prefixRange("a\u{1F600}").lt).toBe("a\u{1F601}");
+  });
+
+  test("prefixRange has no upper bound for the empty prefix, or one of only U+10FFFF", () => {
+    expect(prefixRange("")).toEqual({ gte: "" });
+    expect(prefixRange("\u{10FFFF}")).toEqual({ gte: "\u{10FFFF}" });
   });
 });
 

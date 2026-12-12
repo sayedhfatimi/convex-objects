@@ -211,13 +211,13 @@ export const listPrefix = query({
     // fewer than `numItems`.
     const result = await ctx.db
       .query("objects")
-      .withIndex("by_store_tenant_key", (q) =>
-        q
+      .withIndex("by_store_tenant_key", (q) => {
+        const from = q
           .eq("store", name)
           .eq("tenant", tenant)
-          .gte("key", range.gte)
-          .lt("key", range.lt),
-      )
+          .gte("key", range.gte);
+        return range.lt === undefined ? from : from.lt("key", range.lt);
+      })
       .filter((q) => q.eq(q.field("movedTo"), undefined))
       .paginate(paginationOpts);
     return { ...result, page: result.page.map(toInfo) };

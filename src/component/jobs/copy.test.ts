@@ -253,6 +253,35 @@ describe("copy and move", () => {
     });
   });
 
+  test("a prefix copy or move takes a key with U+10FFFF right after the prefix", async () => {
+    const { t, fake, objects, ready, row, settle } = stores();
+    const edge = await ready({ key: "a/p/\u{10FFFF}x" }, "x");
+    await ready({ key: "a/p0" }, "y");
+    const jobId = await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: { store: "files", prefix: "a/p/" },
+        to: { store: "backup", keyPrefix: "b/p/" },
+      }),
+    );
+    await settle();
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 1 },
+    });
+    expect(fake.objects.has("b/p/\u{10FFFF}x")).toBe(true);
+    await t.run((ctx) =>
+      objects.move(ctx, {
+        from: { store: "files", prefix: "a/p/" },
+        to: { store: "backup", keyPrefix: "b/q/" },
+      }),
+    );
+    await settle();
+    expect(await row(edge.id)).toMatchObject({
+      store: "backup",
+      key: "b/q/\u{10FFFF}x",
+    });
+  });
+
   test("a copy whose key is taken fails that item and the job carries on", async () => {
     const { t, objects, ready, rows, settle } = stores();
     await ready({ key: "a/1" }, "one");
