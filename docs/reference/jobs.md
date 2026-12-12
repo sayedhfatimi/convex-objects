@@ -98,9 +98,8 @@ Start moving one object, or every registered object under a prefix, to a store, 
 
 **Returns:** `Promise<string>`: the job's id.
 
-**Errors:** as for [`copy`](#copy), and these:
+**Errors:** as for [`copy`](#copy) (`to.key` and `to.contentType` with a prefix `from` throw `to.key and to.contentType are for a one-object copy`), and this:
 
-- `a move takes no to.key or to.contentType`: either was passed anyway (outside TypeScript). A plain `Error`.
 - `a move keeps the object's owner: pass no owner`: an `owner` was passed anyway. A plain `Error`.
 
 **Behaviour:**

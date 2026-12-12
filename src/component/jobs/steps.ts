@@ -380,7 +380,15 @@ export const finish = internalMutation({
     const { item, job } = live;
     let reason: string | null = null;
     if (job.kind === "move") {
-      reason = await repoint(ctx, item, key, size, etag);
+      const { to } = job.params as CopyParams;
+      reason = await repoint(
+        ctx,
+        item,
+        key,
+        size,
+        etag,
+        to.contentType !== undefined,
+      );
     } else {
       reason = await accepted(ctx, item, key, size, etag);
     }
