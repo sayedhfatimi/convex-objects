@@ -746,4 +746,46 @@ describe("plainPut", () => {
     );
     expect(target.kind).toBe("convex");
   });
+
+  test("sizes at the multipart threshold and past maxSinglePut are refused on their own branches", async () => {
+    const { t, objects } = setup({
+      files: { ...minio, multipartThreshold: 10 * MiB },
+    });
+    await create(objects, t, {}, 10 * MiB - 1);
+    await expect(create(objects, t, {}, 10 * MiB)).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "plainPut" },
+    });
+    registerAdapter(
+      "s3",
+      createFakeAdapter({ capabilities: { maxSinglePut: 5 * MiB } }),
+    );
+    const small = setup({
+      files: { ...minio, multipartThreshold: 100 * MiB },
+    });
+    await expect(
+      create(small.objects, small.t, {}, 5 * MiB + 1),
+    ).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "plainPut" },
+    });
+  });
+
+  test("an oversized upload reports TOO_LARGE before CAPABILITY plainPut", async () => {
+    const { t, objects } = setup({ files: { ...minio, maxSize: 100 } });
+    await expect(create(objects, t, {}, 200 * MiB)).rejects.toMatchObject({
+      data: { code: "TOO_LARGE" },
+    });
+  });
+
+  test("on a store without multipart a size past the threshold is a single PUT and is accepted", async () => {
+    const { t, objects } = setup({
+      files: {
+        ...minio,
+        provider: "custom",
+        capabilities: { multipart: false },
+        multipartThreshold: 10 * MiB,
+      },
+    });
+    const { target } = await create(objects, t, {}, 20 * MiB);
+    expect(target.kind).toBe("put");
+  });
 });

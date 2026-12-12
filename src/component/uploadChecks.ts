@@ -174,7 +174,7 @@ export function partPlan(
  * that signs only `host`) for this upload: not one that sets `Cache-Control`
  * or is `immutable` (the object's headers or key must be pinned by a signed
  * link), not one with its own `Content-Disposition`, and one that fits a
- * single PUT. Convex storage's upload URL is always plain, so it passes.
+ * single PUT (on a store without multipart, anything up to `maxSinglePut`). Convex storage's upload URL is always plain, so it passes.
  * Run before `checkSinglePut`, so a multipart-sized upload names `plainPut`.
  */
 export function checkPlainPut(
@@ -203,7 +203,7 @@ export function checkPlainPut(
   }
   if (
     size !== undefined &&
-    (size > store.caps.maxSinglePut || size >= store.config.multipartThreshold)
+    (size > store.caps.maxSinglePut || needsMultipart(store, size))
   ) {
     throw capabilityError(
       "plainPut",
