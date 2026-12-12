@@ -266,7 +266,7 @@ export const createBatch = mutation({
     ctx,
     { config, store: name, owner, tenant, plainPut, overwrite, items },
   ) => {
-    if (overwrite !== undefined) {
+    if (overwrite === true) {
       throw new Error("uploadLinks' overwrite is not implemented yet");
     }
     if (items.some((item) => item.expiresAt !== undefined)) {
