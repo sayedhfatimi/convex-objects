@@ -9,12 +9,43 @@ import type { Doc } from "./_generated/dataModel.js";
 import { storeOf } from "./config.js";
 import { freshKey } from "./replace.js";
 
+// Captured before any test fakes the timers: real time, for waits on work
+// that completes off the fake clock (WebCrypto's digest, which every
+// `Objects` call runs to hash its config).
+const realSetTimeout = globalThis.setTimeout;
+
+/**
+ * Runs the fake clock until `spy` has been called, yielding a real event-loop
+ * turn each step so off-clock work can finish; throws after `ms` of real
+ * time. A fixed number of fake ticks is not enough on a loaded machine.
+ */
+async function untilCalled(spy: { mock: { calls: unknown[] } }, ms = 10_000) {
+  const deadline = process.hrtime.bigint() + BigInt(ms) * 1_000_000n;
+  while (spy.mock.calls.length === 0) {
+    if (process.hrtime.bigint() > deadline) {
+      throw new Error(`not called within ${ms} ms`);
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    await new Promise((r) => realSetTimeout(r, 0));
+  }
+}
+
+/** Makes WebCrypto's digest take `ms` of real time, as on a loaded CI runner. */
+const slowDigest = (ms = 100) => {
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  vi.spyOn(crypto.subtle, "digest").mockImplementation(async (...a) => {
+    await new Promise((r) => realSetTimeout(r, ms));
+    return digest(...(a as Parameters<typeof digest>));
+  });
+};
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   resetScript();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   resetAdapters();
 });
@@ -924,15 +955,14 @@ describe("an in-place multipart replace that fails before its join", () => {
         await gate;
         return createMultipart(...a);
       });
+    slowDigest();
     const replacing = h.t.action((ctx) =>
       h.objects.replace(ctx, id, {
         contentType: "application/json",
         size: 200 * MiB,
       }),
     );
-    for (let i = 0; i < 1000 && started.mock.calls.length === 0; i++) {
-      await vi.advanceTimersByTimeAsync(1);
-    }
+    await untilCalled(started);
     expect(started).toHaveBeenCalled();
     // Superseded (in place, same key) while the provider starts the upload.
     await h.t.run((ctx) =>
@@ -1158,15 +1188,14 @@ describe("an in-place multipart replace whose join is unknown", () => {
         await gate;
         return createMultipart(...a);
       });
+    slowDigest();
     const replacing = h.t.action((ctx) =>
       h.objects.replace(ctx, id, {
         contentType: "application/json",
         size: 200 * MiB,
       }),
     );
-    for (let i = 0; i < 1000 && started.mock.calls.length === 0; i++) {
-      await vi.advanceTimersByTimeAsync(1);
-    }
+    await untilCalled(started);
     await h.t.run((ctx) =>
       h.objects.replace(ctx, id, { contentType: "application/json", size: 3 }),
     );
