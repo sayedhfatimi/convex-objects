@@ -5,6 +5,7 @@
 ### Added
 
 - `updateMetadata` sets or clears an object's expiry: `expiresAt` (ms since the epoch) deletes the object then, `null` clears it. Only for a `ready` object; allowed on an `immutable` store.
+- `listPrefix(ctx, { store, prefix, tenant?, paginationOpts })`: the registered objects under a key prefix, of one tenant, in key order and every status. Needs `appKeys`.
 
 ### Changed
 
