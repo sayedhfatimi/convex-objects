@@ -13,6 +13,7 @@ import type { ComponentApi } from "../component/_generated/component.js";
 import { capabilitiesOf } from "../providers/presets.js";
 import { resolveTarget } from "../providers/s3/target.js";
 import { assertSafeKey } from "../shared/keys.js";
+import { checkLinksStore, storeNamed } from "../shared/linkStore.js";
 import {
   type CheckReport,
   type CredentialPurpose,
@@ -755,10 +756,12 @@ export class Objects {
     const { items, ...rest } = input;
     const chunks: (typeof items)[] = [];
     if (isAction(ctx) && items.length > MAX_BATCH) {
-      // Each chunk commits on its own: a key named twice across chunks, or
-      // an expiry that is no finite time, is refused before any is, as one
-      // transaction refuses it.
-      // In `createBatch`'s order: every expiry, then repeated keys.
+      // Each chunk commits on its own: what one transaction refuses before
+      // writing (the store, an expiry that is no finite time, a key named
+      // twice across chunks) is refused before any chunk is sent.
+      // In `createBatch`'s order: the store, every expiry, repeated keys.
+      const store = storeNamed(config, input.store);
+      checkLinksStore(input.store, store, capabilitiesOf(store), input);
       for (const { expiresAt } of items) checkExpiresAt(expiresAt);
       const seen = new Set<string>();
       for (const { key } of items) {

@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { adapterKindOf } from "../providers/presets.js";
 import { capabilityError } from "../providers/s3/errors.js";
 import { assertSafeKey, keyUnderPrefix } from "../shared/keys.js";
+import { checkLinksStore } from "../shared/linkStore.js";
 import {
   MAX_BATCH,
   type ObjectId,
@@ -296,19 +297,7 @@ export const createBatch = mutation({
     }
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
-    if (!store.caps.appKeys)
-      throw capabilityError("appKeys", "app-chosen keys");
-    if (overwrite && plainPut) {
-      throw new Error(
-        "overwrite and plainPut can't be combined: a replace signs its headers",
-      );
-    }
-    if (overwrite && store.config.immutable) {
-      throw new ObjectsError(
-        "IMMUTABLE",
-        `store "${name}" is immutable: uploadLinks can't overwrite its objects`,
-      );
-    }
+    checkLinksStore(name, store.config, store.caps, { overwrite, plainPut });
     for (const item of items) checkExpiresAt(item.expiresAt);
     // Read-only pre-pass: which items replace an object of the owner's.
     const seen = new Set<string>();
