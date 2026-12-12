@@ -54,8 +54,14 @@ describe("listPrefix", () => {
   }
 
   test("lists a tenant's objects under a prefix in key order, every status, never a move's leftover", async () => {
-    const { t, objects, settle, ready, create, inComponent } = setup(stores);
+    const { t, objects, settle, ready, create, upload, inComponent } =
+      setup(stores);
     const b = await ready({ key: "a/b" });
+    // A failed upload: the bytes stored are not of the declared type.
+    const bad = await create({ key: "a/f" });
+    await upload("a/f", "hello", "text/plain");
+    await t.run((ctx) => objects.completeUpload(ctx, { id: bad.id }));
+    await settle();
     const pending = await create({ key: "a/c" });
     const gone = await ready({ key: "a/a" });
     await t.run((ctx) => objects.delete(ctx, gone.id));
@@ -78,6 +84,7 @@ describe("listPrefix", () => {
       ["a/a", "deleted"],
       ["a/b", "ready"],
       ["a/c", "pending"],
+      ["a/f", "failed"],
     ]);
     expect(r.page[2]?.id).toBe(pending.id);
 
@@ -92,7 +99,7 @@ describe("listPrefix", () => {
     expect(t1.page.map((o) => [o.key, o.tenant])).toEqual([["a/d", "t1"]]);
   });
 
-  test("pages across a range the tenant filter thins out", async () => {
+  test("pages through one tenant's keys among another's", async () => {
     const { t, objects, ready } = setup(stores);
     const mine: string[] = [];
     for (let i = 0; i < 6; i++) {
@@ -104,7 +111,7 @@ describe("listPrefix", () => {
         await ready({ key, tenant: "other" });
       }
     }
-    const { all } = await pages((cursor) =>
+    const { all, sizes } = await pages((cursor) =>
       t.run((ctx) =>
         objects.listPrefix(ctx, {
           store: "files",
@@ -114,6 +121,8 @@ describe("listPrefix", () => {
       ),
     );
     expect(all.map((o) => o.key)).toEqual(mine);
+    expect(sizes.length).toBeGreaterThan(1);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(2);
   });
 
   test("a prefix that matches nothing gives one empty, finished page", async () => {

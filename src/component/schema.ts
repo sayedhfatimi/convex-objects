@@ -149,6 +149,8 @@ export default defineSchema({
     // Point lookups and prefix ranges; the few rows per key (a live one plus
     // tombstones and failures) are filtered by status after the read.
     .index("by_store_key", ["store", "key"])
+    // `listPrefix`: one tenant's keys under a prefix, in key order.
+    .index("by_store_tenant_key", ["store", "tenant", "key"])
     .index("by_owner", ["tenant", "owner", "store"])
     .index("by_store_status", ["store", "status"])
     // `verify.finished` finds the row its job verified.
