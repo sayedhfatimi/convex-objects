@@ -23,6 +23,24 @@ The provider integration suite also ran against the three buckets ([below](#the-
 
 MinIO and MaxIO weren't part of this run: a cloud deployment can't reach local containers, and CI covers both on every PR.
 
+## Results (2026-12-12): plain links and copies to an exact key
+
+Run for 0.2.0 on a throwaway Amazon S3 bucket (us-east-1), an R2 bucket and a B2 bucket, each with a bucket-scoped key and no CORS rule (nothing ran in a browser).
+
+The provider integration suite ([below](#the-provider-suite-against-real-buckets)) passed on all three: a plain link took a `PUT` with another `Content-Type`, one with none and a second `PUT`, while a hardened link refused another type (403) on all three, and a second `PUT` (412) on Amazon S3 and R2 (B2 doesn't claim `conditionalPut`); a server-side copy without a type kept the source's stored type and one with a type wrote the new one.
+
+The component end to end, from a self-hosted Convex backend reaching the three buckets, once per store:
+
+| Check | `s3` | `r2` | `b2` |
+| --- | --- | --- | --- |
+| `plainPut` upload with no declared type, sent with only `Content-Type: image/png` | signed `host` only; `ready`, 18 bytes, type `image/png` recorded | the same | the same |
+| A second `PUT` to the used plain link within `uploadTtl` (the documented residual) | 200, the new bytes and type stored | 200 | 200 |
+| `copy` to an exact key in the same store with `to.contentType` (server-side `REPLACE`) | `ready`, the provider reports the new type | the same | the same |
+| `copy` to an exact key in another provider, no `to.contentType` (streamed) | to `r2`: `ready`, bytes equal, the source's type | to `b2`: the same | to `s3`: the same |
+| `copy` to the source's own key | `KEY_TAKEN` at the call | the same | the same |
+
+A first run copied after re-sending the source's bytes through its plain link: every copy failed its item, as the source's pinned ETag (`If-Match`) intends.
+
 ## Checked so far
 
 Against real MinIO and MaxIO servers (the local containers `scripts/s3-up.sh` starts), by the provider integration suite (`bun run test:integration`):
@@ -57,7 +75,6 @@ On the example app with a local deployment: single and multipart browser uploads
 
 ## Not yet verified live
 
-- **Plain links and copies to an exact key on real buckets**: CI proves them on MinIO and MaxIO only. Amazon S3, R2 and B2 have not yet been probed with `plainPut` or `to.key`.
 - **DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage** and `custom` stores: not probed yet; each stays experimental until its probe passes.
 - **Convex storage's upload size limit**: `maxSinglePut` is a 2 GiB placeholder, not a verified limit. The component refuses a larger single upload; an upload Convex itself refuses stores nothing (a new object stays `pending` until the sweep discards it, a replace keeps its previous version, a move's item fails).
 - **MaxIO CORS**: MaxIO answered the example page's CORS preflight with 403, so browser uploads to it are unverified, and MaxIO stays experimental.
