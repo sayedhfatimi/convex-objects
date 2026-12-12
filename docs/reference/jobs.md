@@ -322,7 +322,7 @@ Register the objects already in a store under a prefix, as a job. It works from 
 - An adopted object has no `contentType`, because a listing doesn't return one. Set it with [`updateMetadata`](register.md#updatemetadata).
 - Skipped and counted in `progress.skipped`: keys the register can't take (a folder placeholder such as `dir/`, an empty segment), keys the owner query maps to `null`, and keys a delete still holds.
 - Registered objects of `tenant` under the prefix that the provider no longer has become `missing` items in [`jobItems`](#jobitems).
-- A second run registers nothing new, so it is safe to repeat. An owner query that answers a list of another length than its keys fails the job.
+- A second run registers nothing new, so it is safe to repeat. An owner query that answers a list of another length than its keys, or an answer for a key that is not a string, an `AdoptOwner` or `null`, fails the job: its `error` reads `the owner query must answer one owner (a string, { owner, tenant? }, or null to skip the key) per key: asked for <n>`.
 - An owner query's `AdoptOwner` answer sets that key's tenant, for the object and for the quota it is counted in: its `tenant`, or none for `tenant: null`. Left out, the key takes the job's `tenant`.
 - Tenants per key assume one bucket the tenants share: the job lists the provider with the job `tenant`'s credentials, whatever tenant each key gets. The `missing` report still covers only the job's `tenant`.
 

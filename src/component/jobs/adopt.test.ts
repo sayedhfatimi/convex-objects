@@ -495,4 +495,110 @@ describe("a listing gone stale before the step registers it", () => {
       progress: { objects: 0, skipped: 1 },
     });
   });
+
+  test("an owner query may answer, per key, an owner with its own tenant; left out, the job's", async () => {
+    const { t, fake, objects, rows, settle } = setup({
+      files: { ...minio, quota: { perTenant: { bytes: "1 GB" } } },
+    });
+    for (const [i, k] of ["a", "b", "c", "d", "e"].entries()) {
+      seed(fake.objects, `u/${k}.bin`, 10 * (i + 1), i + 1);
+    }
+    script.owners = (keys) =>
+      keys.map(
+        (k) =>
+          ({
+            "u/a.bin": "alice",
+            "u/b.bin": { owner: "bob", tenant: "t1" },
+            "u/c.bin": { owner: "carol", tenant: null },
+            "u/d.bin": null,
+            "u/e.bin": { owner: "dave" },
+          })[k],
+      );
+    const jobId = await t.run((ctx) =>
+      objects.adopt(ctx, {
+        store: "files",
+        prefix: "u/",
+        owner: owners,
+        tenant: "t0",
+      }),
+    );
+    await settle();
+    const all = await rows("objects");
+    const byKey = new Map(all.map((r) => [r.key, r]));
+    expect(byKey.size).toBe(4);
+    expect(byKey.get("u/a.bin")).toMatchObject({
+      owner: "alice",
+      tenant: "t0",
+    });
+    expect(byKey.get("u/b.bin")).toMatchObject({ owner: "bob", tenant: "t1" });
+    expect(byKey.get("u/c.bin")).toMatchObject({ owner: "carol" });
+    expect(byKey.get("u/c.bin")?.tenant).toBeUndefined();
+    expect(byKey.get("u/e.bin")).toMatchObject({ owner: "dave", tenant: "t0" });
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 4, bytes: 10 + 20 + 30 + 50, skipped: 1 },
+    });
+    // Each key is counted in its own tenant's quota.
+    const usage = (tenant?: string) =>
+      t.run((ctx) =>
+        objects.usage(ctx, {
+          store: "files",
+          owner: "x",
+          ...(tenant === undefined ? {} : { tenant }),
+        }),
+      );
+    expect((await usage("t0"))?.tenant).toMatchObject({ bytes: 60, count: 2 });
+    expect((await usage("t1"))?.tenant).toMatchObject({ bytes: 20, count: 1 });
+    expect((await usage())?.tenant).toMatchObject({ bytes: 30, count: 1 });
+  });
+
+  test("with per-key tenants, the missing report still covers only the job's tenant", async () => {
+    const { t, fake, objects, settle, ready } = setup({ files: minio });
+    const mine = await ready({ key: "u/mine.png", tenant: "t0" });
+    const theirs = await ready({ key: "u/theirs.png", tenant: "t1" });
+    fake.objects.delete(mine.key);
+    fake.objects.delete(theirs.key);
+    seed(fake.objects, "u/new.bin", 3, 1);
+    script.owners = (keys) => keys.map(() => ({ owner: "o", tenant: "t1" }));
+    const jobId = await t.run((ctx) =>
+      objects.adopt(ctx, {
+        store: "files",
+        prefix: "u/",
+        owner: owners,
+        tenant: "t0",
+      }),
+    );
+    await settle();
+    const items = await t.run((ctx) =>
+      objects.jobItems(ctx, jobId, { status: "missing", paginationOpts: page }),
+    );
+    expect(items.page).toMatchObject([{ key: "u/mine.png" }]);
+    expect(
+      await t.run((ctx) => objects.getByKey(ctx, "files", "u/new.bin", "t1")),
+    ).toMatchObject({ owner: "o", tenant: "t1" });
+  });
+
+  test("a malformed object answer fails the job as a wrong count does", async () => {
+    const answers: unknown[] = [
+      { owner: 5 },
+      { tenant: "t1" },
+      { owner: "a", tenant: 3 },
+      [],
+      7,
+    ];
+    for (const answer of answers) {
+      const { t, fake, objects, rows, settle } = setup({ files: minio });
+      seed(fake.objects, "u/a.bin", 2, 1);
+      script.owners = () => [answer];
+      const jobId = await t.run((ctx) =>
+        objects.adopt(ctx, { store: "files", prefix: "u/", owner: owners }),
+      );
+      await settle();
+      expect(await rows("objects")).toEqual([]);
+      const job = await t.run((ctx) => objects.job(ctx, jobId));
+      expect(job).toMatchObject({ status: "failed" });
+      expect(job?.error).toMatch(/one owner .* per key/);
+      resetAdapters();
+    }
+  });
 });

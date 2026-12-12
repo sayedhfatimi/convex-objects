@@ -22,8 +22,8 @@ export const script: {
   deleted: Record<string, unknown>[];
   /** Every batch the test app's owner query was asked for, in order. */
   ownerCalls: { store: string; keys: string[] }[];
-  /** What the owner query answers for a batch of keys. */
-  owners: (keys: string[]) => (string | null)[];
+  /** What the owner query answers for a batch of keys (anything, to test a malformed answer). */
+  owners: (keys: string[]) => unknown[];
 } = {
   calls: [],
   respond: () => TEST_CREDENTIALS,
