@@ -25,7 +25,7 @@ Register one upload as `pending` and return where its bytes go. It works from a 
   - `metadata` (`Record<string, unknown>`), optional. Your own data, kept in the register only.
   - `expiresAt` (`number`), optional. When the object is deleted, in epoch milliseconds. Wins over the store's [`expireAfter`](stores.md#storesexpireafter).
   - `contentDisposition` (`string`), optional. The object's own `Content-Disposition`, which every download then carries. Needs `storedHeaders`.
-  - `plainPut` (`boolean`), optional. Sign a plain link: only `host` is signed, so the uploader may send any headers (no `content-type`, `content-length` or `If-None-Match` is required), and the target's `headers` list the `content-type` as advice. Default `false`. A store with `cacheControl`, an `immutable` store, a `contentDisposition` and an upload that needs multipart are refused. Convex storage takes it and returns its upload URL as usual.
+  - `plainPut` (`boolean`), optional. Sign a plain link: only `host` is signed, so the uploader may send any headers (no `content-type`, `content-length` or `If-None-Match` is required), and the target's `headers` list the `content-type` as advice. Default `false`. A re-`PUT` through a used plain link leaves the register's ETag stale, so a later copy or move of that object fails its item until the object is replaced. A store with `cacheControl`, an `immutable` store, a `contentDisposition` and an upload that needs multipart are refused. Convex storage takes it and returns its upload URL as usual.
 
 **Returns:** `Promise<{ id: ObjectId; target: UploadTarget }>`: the new object's id ([`ObjectId`](types.md#objectid)) and where its bytes go ([`UploadTarget`](types.md#uploadtarget)).
 
@@ -112,7 +112,8 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
 - `createBatch takes at most`: from a mutation, `items` has more than 500 entries. A plain `Error`; call it from an action to split a longer list.
 - `is not supported by this store`: the store is on Convex storage, which has no `appKeys`. The code is `CAPABILITY`; the message reads `app-chosen keys is not supported by this store (appKeys)`.
 - `has a quota, so every item needs a size`: an item has no `size` on a store with a quota. The code is `QUOTA`.
-- `multipart uploads start from an action`: an item is at or past the store's `multipartThreshold`. The code is `CAPABILITY`, from a mutation or an action alike: every item must fit one `PUT`. Use `createUpload` from an action for larger files. With `plainPut` an item at or past the `multipartThreshold` on a store with multipart, or past the provider's single-`PUT` limit, throws `CAPABILITY` naming `plainPut`.
+- `multipart uploads start from an action`: an item is at or past the store's `multipartThreshold`. The code is `CAPABILITY`, from a mutation or an action alike: every item must fit one `PUT`. Use `createUpload` from an action for larger files.
+- `is not supported by this store`: with `plainPut`, an item at or past the `multipartThreshold` on a store with multipart, or past the provider's single-`PUT` limit. The code is `CAPABILITY`; the message names `plainPut`.
 
 **Behaviour:**
 
