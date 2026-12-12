@@ -495,15 +495,6 @@ export const uploadTarget = mutation({
       );
     }
     const { store } = found;
-    // Re-signing never keeps an upload open past its own `pendingTtl`
-    // from creation: the quota and the key it holds are bounded.
-    const now = Date.now();
-    if (now > row.createdAt + store.config.pendingTtl * 1000) {
-      throw new ObjectsError(
-        "NOT_READY",
-        `upload ${raw} is past its pendingTtl: start a new upload`,
-      );
-    }
     // `startMultipart` inserts the row before it stores the `uploadId`, so
     // the size decides too.
     if (
@@ -512,6 +503,15 @@ export const uploadTarget = mutation({
         needsMultipart(store, row.declaredSize))
     ) {
       throw capabilityError("multipart", "re-signing a multipart upload");
+    }
+    // Re-signing never keeps an upload open past its own `pendingTtl`
+    // from creation: the quota and the key it holds are bounded.
+    const now = Date.now();
+    if (now > row.createdAt + store.config.pendingTtl * 1000) {
+      throw new ObjectsError(
+        "NOT_READY",
+        `upload ${raw} is past its pendingTtl: start a new upload`,
+      );
     }
     const s3 = adapterKindOf(store.config) === "s3";
     const pendingExpiresAt = Math.max(

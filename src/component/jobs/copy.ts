@@ -320,7 +320,8 @@ export const copy = mutation({
     }
     // A key copy registers its destination now: any refusal (the key
     // taken, the quota used up) throws here, and nothing is kept. The
-    // source is pinned as it is now; `begin` checks it is still so.
+    // source's version (etag, size, type) is pinned as it is now, and a
+    // move's place too; `begin` checks they are still so.
     refuseChanging(row);
     if (to.contentType === undefined && row.contentType === undefined) {
       checkTypeless(dest, row);

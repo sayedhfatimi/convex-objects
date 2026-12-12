@@ -175,7 +175,11 @@ export const begin = internalMutation({
         row.size !== item.size ||
         (row.contentType ?? null) !== item.srcType
       ) {
-        await failItem(ctx, id, "the source changed before the copy began");
+        await failItem(
+          ctx,
+          id,
+          `the source changed before the ${job.kind === "move" ? "move" : "copy"} began`,
+        );
         return null;
       }
       await ctx.db.patch(id, base);

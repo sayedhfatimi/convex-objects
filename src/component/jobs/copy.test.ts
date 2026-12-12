@@ -1058,8 +1058,8 @@ describe("copy to an exact key", () => {
     );
     await settle();
     expect(await rows("jobItems")).toMatchObject([
-      { status: "failed", error: "the source changed before the copy began" },
-      { status: "failed", error: "the source changed before the copy began" },
+      { status: "failed", error: "the source changed before the move began" },
+      { status: "failed", error: "the source changed before the move began" },
     ]);
     expect(await row(changed.id)).toMatchObject({
       store: "files",
