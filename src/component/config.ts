@@ -1,6 +1,7 @@
 import { adapterKindOf } from "../providers/presets.js";
 import { adapterFor } from "../providers/registry.js";
 import type { ObjectAdapter } from "../providers/types.js";
+import { keyUnderPrefix } from "../shared/keys.js";
 import {
   type Capabilities,
   ObjectsError,
@@ -92,4 +93,14 @@ export async function configForRow(
     .first();
   if (!found?.config.stores[row.store]) return null;
   return { config: found.config, store: storeOf(found.config, row.store) };
+}
+
+/** Throws `KEY_INVALID` unless `prefix` is under the store's `keyPrefix`. */
+export function assertPrefix(store: NamedStore, prefix: string): void {
+  if (!keyUnderPrefix(prefix, store.config.keyPrefix)) {
+    throw new ObjectsError(
+      "KEY_INVALID",
+      `invalid prefix: "${prefix}" is not under store "${store.name}"'s prefix "${store.config.keyPrefix}"`,
+    );
+  }
 }

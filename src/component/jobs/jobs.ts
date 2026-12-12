@@ -4,14 +4,12 @@ import {
   paginationResultValidator,
 } from "convex/server";
 import { v } from "convex/values";
-import { keyUnderPrefix } from "../../shared/keys.js";
-import {
-  type JobItem,
-  type JobKind,
-  type JobStatus,
-  type ObjectId,
-  ObjectsError,
-  type RuntimeConfig,
+import type {
+  JobItem,
+  JobKind,
+  JobStatus,
+  ObjectId,
+  RuntimeConfig,
 } from "../../shared/types.js";
 import {
   vJobItem,
@@ -25,7 +23,6 @@ import {
   type QueryCtx,
   query,
 } from "../_generated/server.js";
-import type { NamedStore } from "../config.js";
 import { RETRY } from "../verify.js";
 
 /**
@@ -65,15 +62,7 @@ export async function createJob(
   });
 }
 
-/** Throws `KEY_INVALID` unless `prefix` is under the store's `keyPrefix`. */
-export function assertPrefix(store: NamedStore, prefix: string): void {
-  if (!keyUnderPrefix(prefix, store.config.keyPrefix)) {
-    throw new ObjectsError(
-      "KEY_INVALID",
-      `invalid prefix: "${prefix}" is not under store "${store.name}"'s prefix "${store.config.keyPrefix}"`,
-    );
-  }
-}
+export { assertPrefix } from "../config.js";
 
 /** Ends a job that can't go on: `failed` with the reason (a step's retries ran out). */
 export async function failJob(

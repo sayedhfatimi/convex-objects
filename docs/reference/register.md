@@ -138,9 +138,9 @@ The registered objects whose key starts with a prefix, of one tenant, a page at 
 
 - It reads the register, never the provider: what [`listProvider`](server-side.md#listprovider) lists may hold bytes nobody registered, and miss objects whose bytes are gone.
 - Every status is listed, as [`list`](#list) lists them: `pending`, `failed` and tombstones too, until a tombstone is purged. Of the objects ever registered at one key for the tenant, each is listed.
-- Objects come in key order. A page may hold fewer objects than `numItems`, even none, while `isDone` is `false`: the other tenants' objects in the range are read and left out. Keep paging with `continueCursor` until `isDone`.
+- Objects come in key order. A page may hold fewer objects than `numItems` while `isDone` is `false` (the rows moves leave behind are read and left out): keep paging with `continueCursor` until `isDone`. Other tenants' objects are never read.
 - The row a move leaves behind is never listed.
-- On a store with a `keyPrefix`, every key starts with it, so `""` and the `keyPrefix` itself list the same objects.
+- `""` lists every object of the tenant in the store, those registered under an earlier `keyPrefix` too; a prefix must be under the current one.
 - It lists any tenant you pass: decide first whether the caller may see that tenant's objects.
 
 **See also:** [`list`](#list), [`deletePrefix`](server-side.md#deleteprefix), [`listProvider`](server-side.md#listprovider).
