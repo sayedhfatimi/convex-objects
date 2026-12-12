@@ -19,7 +19,7 @@ Register one upload as `pending` and return where its bytes go. It works from a 
   - `store` (`string`), required. A store name from the [`stores`](objects-client.md#stores) option.
   - `owner` (`string`), required. Whom the object belongs to, from your app's own authorisation, never from client arguments. Quotas count per owner.
   - `tenant` (`string`), optional. The object's tenant. Without it the object has none.
-  - `contentType` (`string`), required unless `plainPut` is `true`. The declared type, of the form `type/subtype`. The store's [`accept`](stores.md#storesaccept) must take it, and the bytes must be stored with it. Left out with `plainPut`, nothing is compared: verification records the type the provider stored (none if it reports none), and a store with `accept` refuses the upload.
+  - `contentType` (`string`), optional. Required unless `plainPut` is `true`. The declared type, of the form `type/subtype`. The store's [`accept`](stores.md#storesaccept) must take it, and the bytes must be stored with it. Left out with `plainPut`, nothing is compared: verification records the type the provider stored (none if it reports none), and a store with `accept` refuses the upload.
   - `size` (`number`), required. The declared size in bytes, a whole number. Checked against [`maxSize`](stores.md#storesmaxsize) and the quota now, and against the real size at verification.
   - `key` (`string`), optional. A key your app chooses, under the store's [`keyPrefix`](stores.md#storeskeyprefix). Without it the component chooses: `keyPrefix` followed by the object's id on an S3 store, the storage id on Convex storage.
   - `metadata` (`Record<string, unknown>`), optional. Your own data, kept in the register only.
@@ -102,7 +102,7 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
   - `plainPut` (`boolean`), optional. Sign every link plain, as [`createUpload`](#createupload)'s `plainPut` does. Default `false`.
   - `items` (`{ key: string; contentType?: string; size?: number }[]`), required. One per upload; `contentType` may be left out only with `plainPut: true` (see [`UploadLinksInput`](types.md#uploadlinksinput)):
     - `key` (`string`), required. A key under the store's `keyPrefix`.
-    - `contentType` (`string`), required unless `plainPut` is `true`. The declared type; see [`createUpload`](#createupload).
+    - `contentType` (`string`), optional. Required unless `plainPut` is `true`. The declared type; see [`createUpload`](#createupload).
     - `size` (`number`), optional. The declared size in bytes. Required on a store with a quota.
 
 **Returns:** `Promise<{ ids: ObjectId[]; targets: UploadTarget[] }>`: an id and a `kind: "put"` target for each item, in the order of `items`.
