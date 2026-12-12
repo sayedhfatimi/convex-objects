@@ -640,3 +640,54 @@ describe("provider errors carry structured data", () => {
     });
   });
 });
+
+describe("presignPut with plain", () => {
+  const s3: StoreConfig = {
+    ...store("s3"),
+    region: "eu-west-1",
+    addressing: "path",
+  };
+
+  test("signs host only, even with a type, a length and ifNoneMatch, and advises the type", async () => {
+    const adapter = adapterFor(s3);
+    const ctx: AdapterContext = { target: resolveTarget(s3, creds, "x") };
+    const { url, headers } = await adapter.presignPut(ctx, "u/a.json", {
+      ttl: 900,
+      signedAt,
+      contentType: "application/json",
+      contentLength: 2,
+      ifNoneMatch: true,
+      plain: true,
+    });
+    expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe("host");
+    expect(headers).toEqual({ "content-type": "application/json" });
+  });
+
+  test("with no type there is nothing to advise", async () => {
+    const adapter = adapterFor(s3);
+    const ctx: AdapterContext = { target: resolveTarget(s3, creds, "x") };
+    const { url, headers } = await adapter.presignPut(ctx, "u/a.bin", {
+      ttl: 900,
+      signedAt,
+      plain: true,
+    });
+    expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe("host");
+    expect(headers).toEqual({});
+  });
+
+  test("without plain the link is signed as before", async () => {
+    const adapter = adapterFor(s3);
+    const ctx: AdapterContext = { target: resolveTarget(s3, creds, "x") };
+    const { url } = await adapter.presignPut(ctx, "u/a.json", {
+      ttl: 900,
+      signedAt,
+      contentType: "application/json",
+      contentLength: 2,
+      ifNoneMatch: true,
+      plain: false,
+    });
+    expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "content-length;content-type;host;if-none-match",
+    );
+  });
+});

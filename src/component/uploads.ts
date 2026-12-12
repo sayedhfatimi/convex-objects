@@ -31,6 +31,7 @@ import {
 import { sweepConvexWrites } from "./orphans.js";
 import { keyHeld, rowsAtKey } from "./queries.js";
 import {
+  checkPlainPut,
   checkSinglePut,
   checkSize,
   checkType,
@@ -178,16 +179,28 @@ const vCreateArgs = {
 };
 
 /**
+ * `create`'s arguments. `plainPut` (a link signing only `host`) is the one
+ * upload that never goes multipart, so `startMultipart` and `insertMultipart`
+ * keep `vCreateArgs` and don't take it.
+ */
+const vCreateOneArgs = { ...vCreateArgs, plainPut: v.optional(v.boolean()) };
+
+/**
  * Registers one upload as `pending` and returns where to send its bytes, in
  * one transaction. Single PUTs and Convex uploads only: past the store's
  * multipart threshold the upload starts from an action (`startMultipart`).
+ * With `plainPut` the link signs only `host`, and a multipart-sized upload
+ * throws `CAPABILITY plainPut` whatever the caller.
  */
 export const create = mutation({
-  args: vCreateArgs,
+  args: vCreateOneArgs,
   returns: v.object({ id: v.string(), target: vUploadTarget }),
-  handler: async (ctx, { config, store: name, ...input }) => {
+  handler: async (ctx, { config, store: name, plainPut, ...input }) => {
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
+    if (plainPut) {
+      checkPlainPut(store, input.size, input.contentDisposition);
+    }
     // Any throw below rolls the whole transaction back, row included.
     const { id, key, fresh } = await insertPending(ctx, config.hash, store, {
       ...input,
@@ -198,7 +211,11 @@ export const create = mutation({
     const sign = await signer(ctx, config, store, input.tenant);
     return {
       id: id as unknown as ObjectId,
-      target: await sign(key, input, { size: input.size, fresh }),
+      target: await sign(key, input, {
+        size: input.size,
+        fresh,
+        ...(plainPut ? { plain: true } : {}),
+      }),
     };
   },
 });
@@ -207,7 +224,8 @@ export const create = mutation({
  * Registers many uploads to app-chosen keys (a worker's hour of part files)
  * and signs a PUT for each, in one transaction of at most 500 (the client's
  * `uploadLinks` splits bigger lists across mutations when called from an
- * action). `size` may be left out only on a store without a quota.
+ * action). `size` may be left out only on a store without a quota. With
+ * `plainPut` every link signs only `host`.
  */
 export const createBatch = mutation({
   args: {
@@ -215,6 +233,7 @@ export const createBatch = mutation({
     store: v.string(),
     owner: v.string(),
     tenant: v.optional(v.string()),
+    plainPut: v.optional(v.boolean()),
     items: v.array(
       v.object({
         key: v.string(),
@@ -227,7 +246,10 @@ export const createBatch = mutation({
     ids: v.array(v.string()),
     targets: v.array(vUploadTarget),
   }),
-  handler: async (ctx, { config, store: name, owner, tenant, items }) => {
+  handler: async (
+    ctx,
+    { config, store: name, owner, tenant, plainPut, items },
+  ) => {
     if (items.length > MAX_BATCH) {
       throw new Error(
         `createBatch takes at most ${MAX_BATCH} items, got ${items.length}: call uploadLinks from an action to split a longer list`,
@@ -246,6 +268,7 @@ export const createBatch = mutation({
         );
       }
       checkSize(store, item.size);
+      if (plainPut) checkPlainPut(store, item.size);
       checkSinglePut(store, item.size);
       bytes += item.size ?? 0;
     }
@@ -267,6 +290,7 @@ export const createBatch = mutation({
         await sign(key, item, {
           ...(item.size === undefined ? {} : { size: item.size }),
           fresh,
+          ...(plainPut ? { plain: true } : {}),
         }),
       );
     }

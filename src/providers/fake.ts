@@ -193,6 +193,17 @@ export function createFakeAdapter(opts?: {
       if (o.contentDisposition !== undefined) {
         headers["content-disposition"] = o.contentDisposition;
       }
+      if (o.plain) {
+        // A plain link signs host only and advises the write headers.
+        return {
+          url: fakeUrl("put", key, {
+            ttl: o.ttl,
+            signedAt: o.signedAt,
+            signedHeaders: "host",
+          }),
+          headers,
+        };
+      }
       if (o.contentLength !== undefined && capabilities.signedContentLength) {
         headers["content-length"] = String(o.contentLength);
       }

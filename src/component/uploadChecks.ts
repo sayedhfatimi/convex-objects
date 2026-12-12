@@ -169,6 +169,49 @@ export function partPlan(
   return { partSize, count: Math.max(1, Math.ceil(size / partSize)) };
 }
 
+/**
+ * Throws `CAPABILITY plainPut` unless the store can give a plain link (one
+ * that signs only `host`) for this upload: not one that sets `Cache-Control`
+ * or is `immutable` (the object's headers or key must be pinned by a signed
+ * link), not one with its own `Content-Disposition`, and one that fits a
+ * single PUT. Convex storage's upload URL is always plain, so it passes.
+ * Run before `checkSinglePut`, so a multipart-sized upload names `plainPut`.
+ */
+export function checkPlainPut(
+  store: NamedStore,
+  size: number | undefined,
+  contentDisposition?: string,
+): void {
+  if (store.adapter.uploadUrl) return;
+  if (store.config.cacheControl !== undefined) {
+    throw capabilityError(
+      "plainPut",
+      "a plain upload link to a store that sets Cache-Control",
+    );
+  }
+  if (store.config.immutable) {
+    throw capabilityError(
+      "plainPut",
+      "a plain upload link to an immutable store",
+    );
+  }
+  if (contentDisposition !== undefined) {
+    throw capabilityError(
+      "plainPut",
+      "a plain upload link with its own Content-Disposition",
+    );
+  }
+  if (
+    size !== undefined &&
+    (size > store.caps.maxSinglePut || size >= store.config.multipartThreshold)
+  ) {
+    throw capabilityError(
+      "plainPut",
+      `a plain upload link for ${size} bytes (it needs a multipart upload)`,
+    );
+  }
+}
+
 export type Signer = (
   key: string | undefined,
   headers: { contentType: string; contentDisposition?: string },
@@ -184,6 +227,8 @@ export type Signer = (
      * never sign the condition.
      */
     fresh: boolean;
+    /** A plain link: signs only `host` (see `plainPut`). */
+    plain?: boolean;
   },
 ) => Promise<UploadTarget>;
 
@@ -234,6 +279,7 @@ export async function signer(
         : { contentDisposition: headers.contentDisposition }),
       ...(guard.size === undefined ? {} : { contentLength: guard.size }),
       ...(guard.fresh ? { ifNoneMatch: true } : {}),
+      ...(guard.plain ? { plain: true } : {}),
     });
     return { kind: "put", ...signed, expiresAt: now + ttl * 1000 };
   };

@@ -394,6 +394,12 @@ export type CreateUploadInput = {
   expiresAt?: number;
   /** The object's own `Content-Disposition`; needs `storedHeaders`. */
   contentDisposition?: string;
+  /**
+   * A plain link: signs only `host`, so the uploader may send any headers.
+   * Refused on a store with `cacheControl` or `immutable`, with
+   * `contentDisposition`, and for a multipart-sized upload.
+   */
+  plainPut?: boolean;
 };
 ```
 
@@ -408,6 +414,8 @@ export type UploadLinksInput = {
   store: string;
   owner: string;
   tenant?: string;
+  /** Every link signs only `host`; refused as `CreateUploadInput.plainPut` is. */
+  plainPut?: boolean;
   /** `size` may be left out only on a store without a quota. */
   items: { key: string; contentType: string; size?: number }[];
 };

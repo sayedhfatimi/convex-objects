@@ -561,3 +561,189 @@ describe("createBatch", () => {
     ).rejects.toMatchObject({ data: { code: "QUOTA" } });
   });
 });
+
+describe("plainPut", () => {
+  const create = (
+    objects: Objects,
+    t: ReturnType<typeof setup>["t"],
+    extra: Record<string, unknown> = {},
+    size = 1234,
+  ) =>
+    t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "user_1",
+        contentType: "image/png",
+        size,
+        plainPut: true,
+        ...extra,
+      }),
+    );
+
+  test("createUpload signs only host, advises the type, and keeps the uploadTtl", async () => {
+    const { t, objects, row } = setup({ files: { ...minio, keyPrefix: "u/" } });
+    const { id, target } = await create(objects, t);
+    if (target.kind !== "put") throw new Error("expected a put target");
+    const url = new URL(target.url);
+    expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("host");
+    expect(url.searchParams.get("X-Amz-Expires")).toBe("900");
+    expect(target.headers).toEqual({ "content-type": "image/png" });
+    expect(target.expiresAt).toBe(NOW + 900 * 1000);
+    expect(await row(id)).toMatchObject({
+      status: "pending",
+      declaredSize: 1234,
+      linkIssuedAt: NOW,
+    });
+    await t.finishInProgressScheduledFunctions();
+  });
+
+  test("uploadLinks signs only host for every item", async () => {
+    registerAdapter("s3", createFakeAdapter());
+    const { t, objects, row } = setup({ parts: { ...minio, keyPrefix: "p/" } });
+    const { ids, targets } = await t.run((ctx) =>
+      objects.uploadLinks(ctx, {
+        store: "parts",
+        owner: "w",
+        plainPut: true,
+        items: [
+          { key: "p/1", contentType: "text/plain", size: 5 },
+          { key: "p/2", contentType: "text/plain", size: 6 },
+        ],
+      }),
+    );
+    for (const target of targets) {
+      if (target.kind !== "put") throw new Error("expected a put target");
+      expect(target.url).toContain("signedHeaders=host");
+      expect(target.headers).toEqual({ "content-type": "text/plain" });
+    }
+    expect(await row(ids[0] as ObjectId)).toMatchObject({
+      status: "pending",
+      linkIssuedAt: NOW,
+    });
+  });
+
+  test("without plainPut the links are signed as in 0.1.2", async () => {
+    const { t, objects } = setup({ files: minio });
+    const { target } = await create(objects, t, { plainPut: false });
+    if (target.kind !== "put") throw new Error("expected a put target");
+    expect(
+      new URL(target.url).searchParams.get("X-Amz-SignedHeaders"),
+    ).toContain("content-length");
+  });
+
+  test("a store with cacheControl refuses it", async () => {
+    const { t, objects, rows } = setup({
+      files: { ...minio, cacheControl: "private" },
+    });
+    await expect(create(objects, t)).rejects.toMatchObject({
+      data: {
+        code: "CAPABILITY",
+        capability: "plainPut",
+        message: expect.stringContaining("is not supported by this store"),
+      },
+    });
+    expect(await rows("objects")).toHaveLength(0);
+  });
+
+  test("an immutable store refuses it", async () => {
+    const { t, objects } = setup({ files: { ...minio, immutable: true } });
+    await expect(create(objects, t)).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "plainPut" },
+    });
+  });
+
+  test("contentDisposition refuses it", async () => {
+    const { t, objects } = setup({ files: minio });
+    await expect(
+      create(objects, t, { contentDisposition: 'attachment; filename="a"' }),
+    ).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "plainPut" },
+    });
+  });
+
+  test("a multipart-sized upload is refused from a mutation and from an action", async () => {
+    const { t, objects, rows } = setup({ files: minio });
+    await expect(create(objects, t, {}, 200 * MiB)).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "plainPut" },
+    });
+    const err = await t
+      .action((ctx) =>
+        objects.createUpload(ctx, {
+          store: "files",
+          owner: "o",
+          contentType: "video/mp4",
+          size: 200 * MiB,
+          plainPut: true,
+        }),
+      )
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      data: { code: "CAPABILITY", capability: "plainPut" },
+    });
+    expect(await rows("objects")).toHaveLength(0);
+  });
+
+  test("uploadLinks refuses a multipart-sized item", async () => {
+    const { t, objects } = setup({ files: minio });
+    await expect(
+      t.run((ctx) =>
+        objects.uploadLinks(ctx, {
+          store: "files",
+          owner: "o",
+          plainPut: true,
+          items: [{ key: "a", contentType: "video/mp4", size: 200 * MiB }],
+        }),
+      ),
+    ).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "plainPut" },
+    });
+  });
+
+  test("maxSize, accept, key rules and KEY_TAKEN still refuse", async () => {
+    const { t, objects } = setup({
+      files: {
+        ...minio,
+        keyPrefix: "u/",
+        maxSize: 100,
+        accept: ["image/*"],
+      },
+    });
+    await expect(create(objects, t)).rejects.toMatchObject({
+      data: { code: "TOO_LARGE" },
+    });
+    await expect(
+      create(objects, t, { contentType: "text/plain" }, 10),
+    ).rejects.toMatchObject({ data: { code: "TYPE_REFUSED" } });
+    await expect(
+      create(objects, t, { key: "other/a.png" }, 10),
+    ).rejects.toMatchObject({ data: { code: "KEY_INVALID" } });
+    await create(objects, t, { key: "u/a.png" }, 10);
+    await expect(
+      create(objects, t, { key: "u/a.png" }, 10),
+    ).rejects.toMatchObject({ data: { code: "KEY_TAKEN" } });
+  });
+
+  test("the quota still refuses", async () => {
+    const { t, objects } = setup({
+      files: { ...minio, quota: { perOwner: { count: 1 } } },
+    });
+    await create(objects, t, {}, 10);
+    await expect(create(objects, t, {}, 10)).rejects.toMatchObject({
+      data: { code: "QUOTA" },
+    });
+  });
+
+  test("a Convex store takes it and returns its upload URL", async () => {
+    const { t, objects } = setup({ media: { provider: "convex" } });
+    const { target } = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "media",
+        owner: "o",
+        contentType: "image/png",
+        size: 10,
+        plainPut: true,
+      }),
+    );
+    expect(target.kind).toBe("convex");
+  });
+});
