@@ -4,6 +4,7 @@ import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import appSchema from "../../test/app/schema.js";
 import { resetScript, script } from "../../test/app/script.js";
+import { setup as fakeSetup } from "../../test/harness.js";
 import { Objects, type ObjectsOptions } from "../client/index.js";
 import { createFakeAdapter } from "../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
@@ -869,5 +870,250 @@ describe("plainPut without a declared type", () => {
         }),
       ),
     ).rejects.toThrow("contentType is required unless plainPut is set");
+  });
+});
+
+describe("uploadTarget", () => {
+  const MIN = 60_000;
+  const reSign = (
+    objects: Objects,
+    t: ReturnType<typeof setup>["t"],
+    input: Parameters<Objects["uploadTarget"]>[1],
+  ) => t.run((ctx) => objects.uploadTarget(ctx, input));
+
+  test("re-signs a hardened upload: same key, headers and conditions, a fresh expiry", async () => {
+    const { t, objects, row } = setup({ files: { ...minio, keyPrefix: "u/" } });
+    const first = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "image/png",
+        size: 1234,
+      }),
+    );
+    vi.setSystemTime(NOW + 10 * MIN);
+    const target = await reSign(objects, t, { id: first.id, owner: "o" });
+    if (target.kind !== "put" || first.target.kind !== "put") {
+      throw new Error("expected put targets");
+    }
+    const url = new URL(target.url);
+    expect(url.pathname).toBe(new URL(first.target.url).pathname);
+    expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe(
+      "content-length;content-type;host;if-none-match",
+    );
+    expect(target.headers).toEqual(first.target.headers);
+    expect(target.expiresAt).toBe(NOW + 10 * MIN + 900 * 1000);
+    expect(await row(first.id)).toMatchObject({
+      status: "pending",
+      linkIssuedAt: NOW + 10 * MIN,
+    });
+  });
+
+  test("re-signs a plain upload plain, from createUpload and uploadLinks alike", async () => {
+    const { t, objects, row } = setup({ files: minio });
+    const one = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        size: 3,
+        plainPut: true,
+      }),
+    );
+    const many = await t.run((ctx) =>
+      objects.uploadLinks(ctx, {
+        store: "files",
+        owner: "o",
+        plainPut: true,
+        items: [{ key: "a.txt", contentType: "text/plain", size: 3 }],
+      }),
+    );
+    expect(await row(one.id)).toMatchObject({ plainLink: true });
+    for (const id of [one.id, many.ids[0] as ObjectId]) {
+      const target = await reSign(objects, t, { id, owner: "o" });
+      if (target.kind !== "put") throw new Error("expected a put target");
+      expect(new URL(target.url).searchParams.get("X-Amz-SignedHeaders")).toBe(
+        "host",
+      );
+    }
+  });
+
+  test("a hardened upload is not recorded plain", async () => {
+    const { t, objects, row } = setup({ files: minio });
+    const { id } = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "text/plain",
+        size: 3,
+      }),
+    );
+    expect((await row(id))?.plainLink).toBeUndefined();
+  });
+
+  test("re-signs a Convex upload with a new upload URL", async () => {
+    const { t, objects, row } = setup({ media: { provider: "convex" } });
+    const { id } = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "media",
+        owner: "o",
+        contentType: "image/png",
+        size: 10,
+      }),
+    );
+    const target = await reSign(objects, t, { id, owner: "o" });
+    expect(target).toMatchObject({ kind: "convex", url: expect.any(String) });
+    expect((await row(id))?.linkIssuedAt).toBeUndefined();
+  });
+
+  test("refuses another owner's or tenant's upload NOT_FOUND", async () => {
+    const { t, objects } = setup({ files: minio });
+    const mine = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        contentType: "text/plain",
+        size: 3,
+      }),
+    );
+    const theirs = await t.run((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "o",
+        tenant: "t1",
+        contentType: "text/plain",
+        size: 3,
+      }),
+    );
+    for (const input of [
+      { id: mine.id, owner: "someone else" },
+      { id: mine.id, owner: "o", tenant: "t1" },
+      { id: theirs.id, owner: "o" },
+      { id: theirs.id, owner: "o", tenant: "t2" },
+      { id: "not an id" as ObjectId, owner: "o" },
+    ]) {
+      await expect(reSign(objects, t, input)).rejects.toMatchObject({
+        data: { code: "NOT_FOUND" },
+      });
+    }
+    await expect(
+      reSign(objects, t, { id: theirs.id, owner: "o", tenant: "t1" }),
+    ).resolves.toMatchObject({ kind: "put" });
+  });
+});
+
+describe("uploadTarget over time", () => {
+  const MIN = 60_000;
+  const files = { ...minio, pendingTtl: "20m", uploadTtl: "15m" };
+
+  test("moves the link's issue time and pushes the pending expiry back to cover it", async () => {
+    const { t, objects, row, dues, create, until } = fakeSetup({ files });
+    const { id } = await create();
+    await until(NOW + 10 * MIN);
+    const at = Date.now();
+    await t.run((ctx) => objects.uploadTarget(ctx, { id, owner: "user_1" }));
+    const r = await row(id);
+    const issued = r?.linkIssuedAt as number;
+    expect(issued - at).toBeGreaterThanOrEqual(0);
+    expect(issued - at).toBeLessThan(1000);
+    expect(r?.pendingExpiresAt).toBe(issued + 15 * MIN);
+    expect(await dues(id)).toContain(issued + 15 * MIN);
+  });
+
+  test("a pending expiry already later than the new link stays", async () => {
+    const { t, objects, row, create, until } = fakeSetup({
+      files: { ...minio, pendingTtl: "1h", uploadTtl: "15m" },
+    });
+    const { id } = await create();
+    await until(NOW + 10 * MIN);
+    await t.run((ctx) => objects.uploadTarget(ctx, { id, owner: "user_1" }));
+    expect(await row(id)).toMatchObject({ pendingExpiresAt: NOW + 60 * MIN });
+  });
+
+  test("the sweep waits for the new link, then still runs: bytes sent through it are accepted", async () => {
+    const { t, objects, row, create, until, upload } = fakeSetup({ files });
+    const { id, key } = await create();
+    await until(NOW + 10 * MIN);
+    await t.run((ctx) => objects.uploadTarget(ctx, { id, owner: "user_1" }));
+    // Past the old pending expiry: the upload is not swept yet.
+    await until(NOW + 21 * MIN);
+    expect(await row(id)).toMatchObject({ status: "pending" });
+    expect((await row(id))?.completedBy).toBeUndefined();
+    await upload(key, "hello", "image/png");
+    // Past the new one: the sweep runs and verifies the bytes.
+    await until(NOW + 26 * MIN);
+    expect(await row(id)).toMatchObject({ status: "ready" });
+  });
+
+  test("an upload never sent through the new link is swept once it expires", async () => {
+    const { t, objects, row, create, until } = fakeSetup({ files });
+    const { id } = await create();
+    await until(NOW + 10 * MIN);
+    await t.run((ctx) => objects.uploadTarget(ctx, { id, owner: "user_1" }));
+    await until(NOW + 21 * MIN);
+    expect(await row(id)).toMatchObject({ status: "pending" });
+    // The sweep finds nothing and removes the upload from the register.
+    await until(NOW + 26 * MIN);
+    expect(await row(id)).toBeNull();
+  });
+
+  test("completeUpload after a re-signed PUT verifies as usual", async () => {
+    const { t, objects, row, create, settle, upload } = fakeSetup({ files });
+    const { id, key } = await create();
+    await t.run((ctx) => objects.uploadTarget(ctx, { id, owner: "user_1" }));
+    await upload(key, "hello", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "ready", size: 5 });
+  });
+
+  test("refuses an upload that isn't pending, is reported, or is a transfer's destination NOT_READY", async () => {
+    const { t, objects, create, ready, upload } = fakeSetup({ files });
+    const target = (id: ObjectId) =>
+      t.run((ctx) => objects.uploadTarget(ctx, { id, owner: "user_1" }));
+    const done = await ready();
+    await expect(target(done.id)).rejects.toMatchObject({
+      data: { code: "NOT_READY" },
+    });
+    const sent = await create();
+    await upload(sent.key, "hello", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id: sent.id }));
+    await expect(target(sent.id)).rejects.toMatchObject({
+      data: { code: "NOT_READY" },
+    });
+    await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: done.id,
+        to: { store: "files", key: "c.png" },
+      }),
+    );
+    const dest = await t.run((ctx) => objects.getByKey(ctx, "files", "c.png"));
+    expect(dest?.status).toBe("pending");
+    await expect(target(dest?.id as ObjectId)).rejects.toMatchObject({
+      data: { code: "NOT_READY" },
+    });
+  });
+
+  test("refuses a multipart upload CAPABILITY multipart, with or without its uploadId yet", async () => {
+    const { t, objects, inComponent } = fakeSetup({
+      files: { ...files, multipartThreshold: "32 MiB" },
+    });
+    const { id } = await t.action((ctx) =>
+      objects.createUpload(ctx, {
+        store: "files",
+        owner: "user_1",
+        contentType: "video/mp4",
+        size: 40 * MiB,
+      }),
+    );
+    const target = () =>
+      t.run((ctx) => objects.uploadTarget(ctx, { id, owner: "user_1" }));
+    await expect(target()).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "multipart" },
+    });
+    // As between `startMultipart`'s insert and its `setUploadId`.
+    await inComponent((ctx) => ctx.db.patch(id, { uploadId: undefined }));
+    await expect(target()).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "multipart" },
+    });
   });
 });

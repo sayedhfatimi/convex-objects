@@ -177,7 +177,11 @@ Re-sign an open upload: a fresh target for an upload whose link has expired, or 
 
 **Errors:**
 
-- `is not supported by this store`: the upload is multipart. The code is `CAPABILITY`, with `data.capability` `multipart`. Start a new upload instead.
+- `of this owner and tenant`: `id` names no upload of this `owner` and `tenant`: unknown, or another owner's or tenant's. The code is `NOT_FOUND`; the message reads `no upload with id <id> of this owner and tenant`.
+- `only a pending upload can be re-signed`: the object is not `pending` (it is `ready`, `failed` or deleted, or a replacement of it is open). The code is `NOT_READY`.
+- `only an upload can be re-signed`: the object is a copy's or a move's destination. The code is `NOT_READY`.
+- `has been reported: it is being verified`: [`completeUpload`](#completeupload) was called for it, or the sweep took it up. The code is `NOT_READY`.
+- `is not supported by this store`: the upload is multipart. The code is `CAPABILITY`, with `data.capability` `multipart`; the message reads `re-signing a multipart upload is not supported by this store (multipart)`. Start a new upload instead.
 - `credentials callback failed`: your [`credentials`](hooks.md#credentials) query threw. The code is `CREDENTIALS`.
 
 **Behaviour:**
