@@ -648,14 +648,14 @@ describe("copy to an exact key", () => {
               to,
             }),
           ),
-        /one-object copy/,
+        /^to\.key and to\.contentType are for a one-object copy, not a prefix copy$/,
       );
       await refused(
         () =>
           t.run((ctx) =>
             objects.move(ctx, { from: { store: "files", prefix: "a/" }, to }),
           ),
-        /one-object move/,
+        /^to\.key and to\.contentType are for a one-object move, not a prefix move$/,
       );
     }
     expect(await snapshot()).toEqual(before);
@@ -960,7 +960,12 @@ describe("copy to an exact key", () => {
     const cases: [Record<string, unknown>, Record<string, unknown>][] = [
       [
         { store: "media", key: "x" },
-        { code: "CAPABILITY", capability: "appKeys" },
+        {
+          code: "CAPABILITY",
+          capability: "appKeys",
+          message:
+            "moving to a chosen key is not supported by this store (appKeys)",
+        },
       ],
       [{ store: "backup", key: "b/../x" }, { code: "KEY_INVALID" }],
       [{ store: "backup", key: "x/y" }, { code: "KEY_INVALID" }],
@@ -1096,5 +1101,26 @@ describe("copy to an exact key", () => {
       ),
     ).rejects.toThrow("pass to.key or to.keyPrefix, not both");
     expect(await snapshot()).toEqual(before);
+  });
+
+  test("a key copy whose source moved (same version) before its first step still copies, as in 0.2.1", async () => {
+    const { t, fake, objects, ready, rows, inComponent, settle } = keyed();
+    const { id, key } = await ready({}, "hello");
+    await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "backup", key: "b/k" } }),
+    );
+    // Elsewhere with the same bytes before the first step (as a single-part
+    // server-side move keeps the etag).
+    const bytes = fake.objects.get(key);
+    if (bytes === undefined) throw new Error("no source bytes");
+    fake.objects.set("a/elsewhere", bytes);
+    fake.objects.delete(key);
+    await inComponent((ctx) => ctx.db.patch(id, { key: "a/elsewhere" }));
+    await settle();
+    expect(await rows("jobItems")).toMatchObject([{ status: "done" }]);
+    expect(
+      (await rows("objects")).find((r) => r.store === "backup"),
+    ).toMatchObject({ key: "b/k", status: "ready" });
+    expect(text(fake.objects.get("b/k")?.body)).toBe("hello");
   });
 });

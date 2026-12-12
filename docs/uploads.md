@@ -225,7 +225,7 @@ export const refreshUploadLink = mutation({
 });
 ```
 
-Only an upload that is `pending` and not yet reported gets one; a multipart upload doesn't (start a new one). The upload's `pendingTtl` is pushed back so the sweep waits for the new link. If the first `PUT` did land, a hardened link to a fresh key answers HTTP 412 to a second one: report the upload with `completeUpload` instead.
+Only an upload that is `pending` and not yet reported gets one; a multipart upload doesn't (start a new one). The upload's `pendingTtl` is pushed back so the sweep waits for the new link; once `pendingTtl` from the upload's creation has passed, it is refused (`NOT_READY`), so a re-signed upload is never held open much past it. If the first `PUT` did land, a hardened link to a fresh key answers HTTP 412 to a second one: report the upload with `completeUpload` instead.
 
 ## Replacing an object
 

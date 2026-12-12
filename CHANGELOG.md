@@ -6,7 +6,7 @@
 
 - `updateMetadata` sets or clears an object's expiry: `expiresAt` (ms since the epoch) deletes the object then, `null` clears it. Only for a `ready` object; allowed on an `immutable` store.
 - `listPrefix(ctx, { store, prefix, tenant?, paginationOpts })`: the registered objects under a key prefix, of one tenant, in key order and every status. Needs `appKeys`.
-- `uploadTarget(ctx, { id, owner, tenant? })`: a fresh target for an open upload (`pending`, not yet reported, not multipart), of the same kind as the first: plain, hardened or a Convex upload URL. The upload's pending expiry moves so the sweep waits for the new link. Uploads now record whether their link is plain (`plainLink`); a `plainPut` upload still open from before this release is re-signed hardened.
+- `uploadTarget(ctx, { id, owner, tenant? })`: a fresh target for an open upload (`pending`, not yet reported, not multipart), of the same kind as the first: plain, hardened or a Convex upload URL. The upload's pending expiry moves so the sweep waits for the new link; once the store's `pendingTtl` from the upload's creation has passed, a re-sign is refused (`NOT_READY`). Uploads now record whether their link is plain (`plainLink`); a `plainPut` upload still open from before this release is re-signed hardened.
 - `move` of one object to an exact key (`to.key`, needs `appKeys`) and with a new content type (`to.contentType`), with `copy`'s rules and refusals at the call. The object keeps its id; within one store this is a rename.
 - `uploadLinks`: each item may set its object's `expiresAt`, and `overwrite: true` turns an item whose key holds a `ready` object of the same owner, at an app-chosen key, into a replace of that object (its id kept, in place). Any other taken key is still `KEY_TAKEN`, as is a key named twice in one batch. Refused on an `immutable` store and with `plainPut`.
 - `adopt`'s owner query may answer, per key, an `AdoptOwner` (`{ owner, tenant? }`): the key's object and its quota count take that tenant (`null`: none) instead of the job's. The `missing` report still covers only the job's tenant; per-key tenants assume one bucket the tenants share.
@@ -18,7 +18,10 @@
 ### Changed
 
 - Types: `MoveInput.to` is `CopyInput["to"]`, and `AdoptInput.owner`'s query type answers `(string | AdoptOwner | null)[]`. An owner query typed as answering `(string | null)[]` still fits.
-- A key named twice in one `uploadLinks` call is refused before anything is registered (`KEY_TAKEN`, the message ending `(named twice in this batch)`), also across the transactions an action splits a long list into. `to.key` or `to.contentType` with a prefix `from` now throws `to.key and to.contentType are for a one-object copy, not a prefix one` (`move` for a move).
+- A key named twice in one `uploadLinks` call is refused before anything is registered (`KEY_TAKEN`, the message ending `(named twice in this batch)`), also across the transactions an action splits a long list into.
+- A new index on the component's `objects` table, `by_store_tenant_key` (for `listPrefix`), is built when 0.3.0 is deployed, and adds one index entry to every write of an object.
+- Downgrading: once 0.3.0 has written an upload's `plainLink` or a `retiredKeys` row, 0.2.1's schema no longer validates them, so a deploy of 0.2.1 over that data fails its schema check. Upgrade only once you mean to stay.
+- An `adopt` owner query's answer that is not a string or `null` (or, now, an `AdoptOwner`) fails the job with an error naming the key and what is wrong, instead of the count message.
 
 ### Docs
 

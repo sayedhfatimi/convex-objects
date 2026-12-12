@@ -162,11 +162,15 @@ export const begin = internalMutation({
       srcType: row.contentType ?? null,
     };
     if (item.destId !== undefined) {
-      // Registered at the call with the source's place, size and type
-      // then (items registered before `srcStore` was recorded have none).
+      // Registered at the call with the source's size and type then. A
+      // copy reads the object wherever it is now (as in 0.2.1); a move
+      // repoints the object, so it must still be where the call saw it.
+      const moved =
+        job.kind === "move" &&
+        ((item.srcStore !== undefined && row.store !== item.srcStore) ||
+          row.key !== item.key);
       if (
-        (item.srcStore !== undefined && row.store !== item.srcStore) ||
-        row.key !== item.key ||
+        moved ||
         row.etag !== item.srcEtag ||
         row.size !== item.size ||
         (row.contentType ?? null) !== item.srcType

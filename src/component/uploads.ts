@@ -351,21 +351,29 @@ export const createBatch = mutation({
     let bytes = 0;
     let count = 0;
     for (const [i, item] of items.entries()) {
-      if (item.contentType === undefined && !plainPut) throw new Error(NO_TYPE);
-      if (replaces.has(i)) continue;
+      if (replaces.has(i)) {
+        if (item.contentType === undefined) throw new Error(NO_TYPE);
+        continue;
+      }
+      // In 0.2.1's order: the quota's size rule, then the type.
       if (item.size === undefined && store.config.quota) {
         throw new ObjectsError(
           "QUOTA",
           `store "${name}" has a quota, so every item needs a size`,
         );
       }
+      if (item.contentType === undefined && !plainPut) throw new Error(NO_TYPE);
       checkSize(store, item.size);
       if (plainPut) checkPlainPut(store, item.size);
       checkSinglePut(store, item.size);
       bytes += item.size ?? 0;
       count++;
     }
-    if (count > 0) await reserve(ctx, store, tenant, owner, bytes, count);
+    // An empty batch still checks the owner's count, as in 0.2.1; a batch
+    // of replaces only reserves nothing here (each reserves its bytes).
+    if (count > 0 || items.length === 0) {
+      await reserve(ctx, store, tenant, owner, bytes, count);
+    }
     const sign = await signer(ctx, config, store, tenant);
     // A replaced object is signed under the config it was created under.
     const signers = new Map<string, Signer>();
@@ -487,6 +495,15 @@ export const uploadTarget = mutation({
       );
     }
     const { store } = found;
+    // Re-signing never keeps an upload open past its own `pendingTtl`
+    // from creation: the quota and the key it holds are bounded.
+    const now = Date.now();
+    if (now > row.createdAt + store.config.pendingTtl * 1000) {
+      throw new ObjectsError(
+        "NOT_READY",
+        `upload ${raw} is past its pendingTtl: start a new upload`,
+      );
+    }
     // `startMultipart` inserts the row before it stores the `uploadId`, so
     // the size decides too.
     if (
@@ -496,7 +513,6 @@ export const uploadTarget = mutation({
     ) {
       throw capabilityError("multipart", "re-signing a multipart upload");
     }
-    const now = Date.now();
     const s3 = adapterKindOf(store.config) === "s3";
     const pendingExpiresAt = Math.max(
       row.pendingExpiresAt ?? now,

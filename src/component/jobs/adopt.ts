@@ -350,21 +350,28 @@ export const unregistered = internalQuery({
 /** One key's answer: its owner and, from an `AdoptOwner`, its own tenant (`null`: none). */
 type OwnerAnswer = { owner: string; tenant?: string | null } | null;
 
-/** Whether `o` is an owner query's answer for one key: a string, `{ owner, tenant? }` or `null`. */
-function isOwnerAnswer(o: unknown): boolean {
-  if (o === null || typeof o === "string") return true;
-  if (typeof o !== "object" || Array.isArray(o)) return false;
+/**
+ * What is wrong with `o` as an owner query's answer for one key (a string,
+ * `{ owner, tenant? }` or `null`); `null` when nothing is.
+ */
+function answerProblem(o: unknown): string | null {
+  if (o === null || typeof o === "string") return null;
+  if (typeof o !== "object" || Array.isArray(o)) {
+    return "it is not a string, { owner, tenant? } or null";
+  }
   const { owner, tenant, ...rest } = o as {
     owner?: unknown;
     tenant?: unknown;
   };
   // Any other field is a mistake (a misspelt tenant) that would silently
   // give the key the job's tenant.
-  return (
-    Object.keys(rest).length === 0 &&
-    typeof owner === "string" &&
-    (tenant === undefined || tenant === null || typeof tenant === "string")
-  );
+  const extra = Object.keys(rest)[0];
+  if (extra !== undefined) return `field "${extra}" is not "owner" or "tenant"`;
+  if (typeof owner !== "string") return `"owner" is not a string`;
+  if (tenant !== undefined && tenant !== null && typeof tenant !== "string") {
+    return `"tenant" is not a string or null`;
+  }
+  return null;
 }
 
 /**
@@ -382,14 +389,18 @@ async function ownersOf(
     handle as FunctionHandle<"query">,
     { store, keys },
   );
-  if (
-    !Array.isArray(owners) ||
-    owners.length !== keys.length ||
-    !owners.every(isOwnerAnswer)
-  ) {
+  if (!Array.isArray(owners) || owners.length !== keys.length) {
     throw new Error(
       `the owner query must answer one owner (a string, { owner, tenant? }, or null to skip the key) per key: asked for ${keys.length}`,
     );
+  }
+  for (const [i, answer] of owners.entries()) {
+    const problem = answerProblem(answer);
+    if (problem !== null) {
+      throw new Error(
+        `the owner query's answer for key "${keys[i]}" is not an owner: ${problem}`,
+      );
+    }
   }
   return (owners as (string | OwnerAnswer)[]).map((o) =>
     typeof o === "string" ? { owner: o } : o,

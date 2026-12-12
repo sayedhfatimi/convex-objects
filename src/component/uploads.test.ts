@@ -875,6 +875,7 @@ describe("plainPut without a declared type", () => {
 
 describe("uploadTarget", () => {
   const MIN = 60_000;
+  const HOUR = 60 * MIN;
   const reSign = (
     objects: Objects,
     t: ReturnType<typeof setup>["t"],
@@ -963,6 +964,41 @@ describe("uploadTarget", () => {
     const target = await reSign(objects, t, { id, owner: "o" });
     expect(target).toMatchObject({ kind: "convex", url: expect.any(String) });
     expect((await row(id))?.linkIssuedAt).toBeUndefined();
+  });
+
+  test("re-signs until the upload's pendingTtl from its creation has passed, then refuses NOT_READY", async () => {
+    const { t, objects, row } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const upload = () =>
+      t.run((ctx) =>
+        objects.createUpload(ctx, {
+          store: "files",
+          owner: "o",
+          contentType: "text/plain",
+          size: 3,
+        }),
+      );
+    const before = await upload();
+    const after = await upload();
+    const deadline = ((await row(before.id))?.createdAt as number) + HOUR;
+    vi.setSystemTime(deadline - 1);
+    await expect(
+      reSign(objects, t, { id: before.id, owner: "o" }),
+    ).resolves.toMatchObject({ kind: "put" });
+    vi.setSystemTime(((await row(after.id))?.createdAt as number) + HOUR + 1);
+    await expect(
+      reSign(objects, t, { id: after.id, owner: "o" }),
+    ).rejects.toMatchObject({
+      data: {
+        code: "NOT_READY",
+        message: expect.stringContaining("pendingTtl"),
+      },
+    });
+    // The first one too, though its re-sign pushed its sweep back.
+    await expect(
+      reSign(objects, t, { id: before.id, owner: "o" }),
+    ).rejects.toMatchObject({ data: { code: "NOT_READY" } });
   });
 
   test("refuses another owner's or tenant's upload NOT_FOUND", async () => {
@@ -1368,5 +1404,35 @@ describe("uploadLinks expiresAt and overwrite", () => {
         items: [{ key: "a.txt", contentType: "text/plain", size: 1 }],
       }),
     ).rejects.toMatchObject({ data: { code: "NOT_READY" } });
+  });
+
+  test("as in 0.2.1, a missing size on a quota store is QUOTA before a missing type", async () => {
+    const h = fakeSetup({
+      files: { ...files, quota: { perOwner: { bytes: 100 } } },
+    });
+    await expect(
+      links(h, { items: [{ key: "a" } as never] }),
+    ).rejects.toMatchObject({ data: { code: "QUOTA" } });
+  });
+
+  test("as in 0.2.1, an empty batch still checks the owner's count against a lowered limit", async () => {
+    const h = fakeSetup({
+      files: { ...files, quota: { perOwner: { count: 2 } } },
+    });
+    await h.ready({ key: "a.txt", contentType: "text/plain" });
+    await h.ready({ key: "b.txt", contentType: "text/plain" });
+    const lowered = new Objects(h.objects.component, {
+      ...h.objects.options,
+      stores: { files: { ...files, quota: { perOwner: { count: 1 } } } },
+    });
+    await expect(
+      h.t.run((ctx) =>
+        lowered.uploadLinks(ctx, {
+          store: "files",
+          owner: "user_1",
+          items: [],
+        }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "QUOTA" } });
   });
 });
