@@ -391,14 +391,14 @@ async function ownersOf(
   );
   if (!Array.isArray(owners) || owners.length !== keys.length) {
     throw new Error(
-      `the owner query must answer one owner (a string, { owner, tenant? }, or null to skip the key) per key: asked for ${keys.length}`,
+      `the owner query must answer one owner (a string, or null to skip the key) per key: asked for ${keys.length}`,
     );
   }
   for (const [i, answer] of owners.entries()) {
     const problem = answerProblem(answer);
     if (problem !== null) {
       throw new Error(
-        `the owner query's answer for key "${keys[i]}" is not an owner: ${problem}`,
+        `the owner query's answer for key ${JSON.stringify(keys[i])} is not an owner: ${problem}`,
       );
     }
   }

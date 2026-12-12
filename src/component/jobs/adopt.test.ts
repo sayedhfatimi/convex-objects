@@ -262,7 +262,10 @@ describe("adoption", () => {
     expect(await rows("objects")).toEqual([]);
     const job = await t.run((ctx) => objects.job(ctx, jobId));
     expect(job).toMatchObject({ status: "failed" });
-    expect(job?.error).toMatch(/one owner .* per key/);
+    // As in 0.2.1, word for word.
+    expect(job?.error).toBe(
+      "the adoption failed: the owner query must answer one owner (a string, or null to skip the key) per key: asked for 2",
+    );
   });
 
   test("a register row whose object is gone appears as a missing item", async () => {
@@ -599,7 +602,7 @@ describe("a listing gone stale before the step registers it", () => {
       const job = await t.run((ctx) => objects.job(ctx, jobId));
       expect(job).toMatchObject({ status: "failed" });
       expect(job?.error).toContain(
-        'the owner query\'s answer for key "u/a.bin"',
+        'the owner query\'s answer for key "u/a.bin" is not an owner',
       );
       expect(job?.error).toMatch(why);
       expect(job?.error).not.toMatch(/per key: asked for/);

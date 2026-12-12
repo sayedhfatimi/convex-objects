@@ -1146,6 +1146,11 @@ describe("uploadTarget over time", () => {
     await expect(target()).rejects.toMatchObject({
       data: { code: "CAPABILITY", capability: "multipart" },
     });
+    // Past its pendingTtl too, a multipart upload is refused as multipart.
+    vi.setSystemTime(Date.now() + 2 * 3_600_000);
+    await expect(target()).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "multipart" },
+    });
     // As between `startMultipart`'s insert and its `setUploadId`.
     await inComponent((ctx) => ctx.db.patch(id, { uploadId: undefined }));
     await expect(target()).rejects.toMatchObject({
