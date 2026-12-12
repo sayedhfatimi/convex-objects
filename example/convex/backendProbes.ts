@@ -141,6 +141,16 @@ async function rangeMatches(
   };
 }
 
+/**
+ * A mutation that writes nothing. The driver runs it until the backend takes
+ * mutations again after the deploy's own writes (`writesSettled` in
+ * `example/scripts/backend-probes.ts`).
+ */
+export const noop = internalMutation({
+  args: {},
+  handler: async (): Promise<null> => null,
+});
+
 // ---------------------------------------------------------------------------
 // Links signed in a mutation and a query (the `objects` mount, MinIO store).
 

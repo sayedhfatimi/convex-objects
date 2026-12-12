@@ -218,6 +218,37 @@ const utf8Order = (keys: string[]) =>
 
 // ---------------------------------------------------------------------------
 
+/**
+ * Waits until the backend takes mutations again after the deploy. A deploy
+ * to a fresh backend commits about 5 MB in one transaction, more than the
+ * backend's write limit (4 MiB in any 1 s window) on its own, so every
+ * mutation in the next second is refused with "Too many writes per second".
+ * The backend retries a refused mutation only 4 times, with jittered backoff
+ * that can end inside that second, so the first probe failed now and then.
+ * Only that refusal is retried, and only here: a probe that hits the limit
+ * with its own writes still fails.
+ */
+async function writesSettled(): Promise<void> {
+  const started = Date.now();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await call("backendProbes:noop");
+      info("the deploy's writes settled", {
+        attempts: attempt,
+        waitedMs: Date.now() - started,
+      });
+      return;
+    } catch (e) {
+      const limited =
+        e instanceof Error && e.message.includes("Too many writes per second");
+      if (!limited || attempt >= 30) throw e;
+      await sleep(1000);
+    }
+  }
+}
+
+await probe("the deploy's writes settle", writesSettled);
+
 let convexObject = "";
 
 await probe("links signed in a mutation and a query", async () => {
