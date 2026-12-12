@@ -43,6 +43,24 @@ export const startScratchUpload = mutation({
 
 `expireAfter` counts from when the first upload is verified, and applies at the first upload only. A [`replace`](reference/uploads.md#replace) keeps the expiry the object had (or none) unless it passes its own `expiresAt`, which takes effect once the new version is verified. A move keeps the object's expiry too.
 
+[`updateMetadata`](reference/register.md#updatemetadata) changes a `ready` object's expiry later: a new `expiresAt` moves it, earlier or later, and `null` clears it. The store's `expireAfter` is not applied again:
+
+```ts
+/** Keeps the caller's file for `days` more from now, or for good with `null`. */
+export const keepFile = mutation({
+  args: { id: v.string(), days: v.union(v.number(), v.null()) },
+  handler: async (ctx, { id, days }): Promise<null> => {
+    await requireMine(ctx, id);
+    await objects.updateMetadata(ctx, id as ObjectId, {
+      expiresAt: days === null ? null : Date.now() + days * 24 * 60 * 60_000,
+    });
+    return null;
+  },
+});
+```
+
+A time already past deletes the object at once. On an [`immutable`](reference/stores.md#storesimmutable) store an expiry is allowed too: the object is deleted then, and its key stays taken.
+
 ## Deletes and tombstones
 
 `delete` (and [`deleteMany`](reference/register.md#deletemany), 500 per transaction, split from an action) takes ids or `{ store, key, tenant? }` refs:

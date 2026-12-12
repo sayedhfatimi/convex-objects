@@ -28,7 +28,7 @@ Guides: [profile pictures, large video uploads, and a worker writing many files]
 - **Verified uploads.** An object is `ready` only once the provider holds it within the store's size limit and with the declared type; anything else is deleted. Upload links are narrowed where the provider allows: the size signed in, a fresh key writable once, a short lifetime.
 - **Reactive download links.** Links are signed in queries, so pages update when objects do, and `useTimeBucket()` keeps a long-open page's links valid.
 - **Server-side work.** `put` a small object, `read` a range, `head`, list the bucket, from your actions.
-- **Copy and move across providers**, as jobs that stream large objects in resumable parts; a copy of one object can go to an exact key with its own content type. A move keeps each object's id, so changing provider is a data job, not a code change.
+- **Copy and move across providers**, as jobs that stream large objects in resumable parts; a copy or a move of one object can go to an exact key with its own content type. A move keeps each object's id, so changing provider is a data job, not a code change.
 - **Adoption.** Register what is already in a bucket, and find objects the bucket has lost.
 - **A bucket check** that says what to fix in the provider's dashboard: credentials, the bucket, write, read, delete, the clock, CORS.
 - **Tenants, quotas and expiry**, with tombstones and a sweep that completes uploads a worker never reported.

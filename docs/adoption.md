@@ -44,6 +44,37 @@ An adopted object has **no `contentType`**: a listing doesn't return one. Your a
 
 Adoption needs a provider that can list; Convex storage can't. It registers objects for one `tenant` (none: tenantless objects); run it once per tenant whose files live under their own prefix.
 
+### Tenants per key
+
+Where the tenants' files share one bucket under one prefix, the owner query can give each key its own tenant: answer an [`AdoptOwner`](reference/types.md#adoptowner), `{ owner, tenant }`, instead of a plain owner. The key's object, and the quota it is counted in, take that tenant; `tenant: null` makes it tenantless, and left out, the key takes the job's `tenant`:
+
+```ts
+/** Registers `shared/`, where every tenant's files sit in one bucket: each key names its tenant. */
+export const adoptShared = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<string> =>
+    await objects.adopt(ctx, {
+      store: "uploads",
+      prefix: "shared/",
+      owner: internal.readmeExamples.sharedOwners,
+    }),
+});
+
+/** `shared/<tenant>/<userId>/<file>`: the owner and the key's own tenant. `null` skips a key. */
+export const sharedOwners = internalQuery({
+  args: { store: v.string(), keys: v.array(v.string()) },
+  handler: async (_ctx, { keys }): Promise<(AdoptOwner | null)[]> =>
+    keys.map((key) => {
+      const [, tenant, userId, ...file] = key.split("/");
+      return tenant && userId && file.length > 0
+        ? { owner: userId, tenant }
+        : null;
+    }),
+});
+```
+
+The job lists the bucket with the credentials of the job's `tenant`, whatever tenant each key gets, so per-key tenants assume one bucket the tenants share. The `missing` report still covers only the job's `tenant`.
+
 ## Find drift
 
 `reconcile` runs the same listing without writing a row, and reports the drift both ways: keys adoption would register (counted in `progress.objects`) and skip (`progress.skipped`), and registered objects whose bytes the provider no longer has, as `missing` items in [`jobItems`](reference/jobs.md#jobitems):

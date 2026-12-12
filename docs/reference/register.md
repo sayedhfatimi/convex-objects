@@ -143,6 +143,27 @@ The registered objects whose key starts with a prefix, of one tenant, a page at 
 - `""` lists every object of the tenant in the store, those registered under an earlier `keyPrefix` too; a prefix must be under the current one.
 - It lists any tenant you pass: decide first whether the caller may see that tenant's objects.
 
+**Example:**
+
+```ts
+/** The tenant's registered files under one project, by key, a page at a time. */
+export const projectFiles = query({
+  args: { project: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (
+    ctx,
+    { project, paginationOpts },
+  ): Promise<PaginationResult<ObjectInfo>> => {
+    const { tenant } = await memberOf(ctx);
+    return await objects.listPrefix(ctx, {
+      store: "team",
+      prefix: `${tenant}/projects/${project}/`,
+      tenant,
+      paginationOpts,
+    });
+  },
+});
+```
+
 **See also:** [`list`](#list), [`deletePrefix`](server-side.md#deleteprefix), [`listProvider`](server-side.md#listprovider).
 
 ## `usage`
@@ -232,7 +253,23 @@ Replace a `ready` object's app metadata, change its content type, set or clear i
 - A new `expiresAt` is written in the call's own transaction, and the object is deleted at that time, as [`delete`](#delete) deletes it. A time already past deletes it at once, in the background, and a type change passed with it is not written. A cleared expiry, or one moved later, leaves the object in place past its old time. The store's [`expireAfter`](stores.md#storesexpireafter) is not applied again.
 - An expiry is allowed on an [`immutable`](stores.md#storesimmutable) store: the object is deleted then, and its key stays taken.
 
-**See also:** [`ObjectInfo`](types.md#objectinfo), [Adoption](../adoption.md#adopt-what-is-already-there).
+**Example:**
+
+```ts
+/** Keeps the caller's file for `days` more from now, or for good with `null`. */
+export const keepFile = mutation({
+  args: { id: v.string(), days: v.union(v.number(), v.null()) },
+  handler: async (ctx, { id, days }): Promise<null> => {
+    await requireMine(ctx, id);
+    await objects.updateMetadata(ctx, id as ObjectId, {
+      expiresAt: days === null ? null : Date.now() + days * 24 * 60 * 60_000,
+    });
+    return null;
+  },
+});
+```
+
+**See also:** [`ObjectInfo`](types.md#objectinfo), [Adoption](../adoption.md#adopt-what-is-already-there), [Expiry](../housekeeping.md#expiry).
 
 ## `delete`
 
