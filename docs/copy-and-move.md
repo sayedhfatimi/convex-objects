@@ -48,6 +48,37 @@ export const jobProgress = query({
 });
 ```
 
+### Copy to an exact key
+
+A copy of one object can name its exact key with `to.key` and its content type with `to.contentType`, say to publish an upload at an address your app chose and serve it with a type the uploader didn't send:
+
+```ts
+/** Publishes the caller's notes on the CDN at a key you choose, served as Markdown. */
+export const publishNotes = mutation({
+  args: { id: v.string(), slug: v.string() },
+  handler: async (ctx, { id, slug }): Promise<string> => {
+    const { owner } = await requireMine(ctx, id);
+    const jobId = await objects.copy(ctx, {
+      from: id as ObjectId,
+      to: {
+        store: "assets",
+        key: `notes/${slug}.md`, // refused if any object holds it
+        contentType: "text/markdown",
+      },
+    });
+    await ctx.db.insert("jobs", { owner, jobId });
+    return jobId;
+  },
+});
+```
+
+- `to.key` needs a store with app-chosen keys (not Convex storage), follows the same key rules as an upload's `key`, and must be free in the destination store: held by no object of any tenant, the source included. It can't be combined with `to.keyPrefix` or a prefix `from`.
+- The copy is registered at the call, its quota reserved, so a taken key, a refused type or a used-up quota throws there and no job starts. If the copy then fails (its source deleted or replaced before it ran, say), the key is freed once the failed copy is cleaned up, as for any failed upload.
+- `to.contentType` must be taken by the destination's `accept`; the server-side copy writes it, and the source keeps its own type. It also works without `to.key`.
+- A source with no content type (a [`plainPut`](reference/uploads.md#createupload) upload that declared none) copied with `to.key` and no `to.contentType` stays without one. Into a store with `accept` or `cacheControl`, or when the source has its own `Content-Disposition`, pass `to.contentType`: the copy is refused otherwise (`TYPE_REFUSED`).
+
+The full rules and errors are under [`copy`](reference/jobs.md#copy).
+
 ## Move
 
 [`move`](reference/jobs.md#move) is a copy that keeps each object's id: the object is repointed to the destination once its bytes there are verified, and then its source is deleted. Every reference your app holds (ids in your tables, links it signs later) stays valid:
