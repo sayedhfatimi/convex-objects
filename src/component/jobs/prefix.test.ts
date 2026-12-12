@@ -345,4 +345,21 @@ describe("deletePrefix", () => {
       ),
     ).rejects.toMatchObject({ data: { code: "KEY_INVALID" } });
   });
+
+  test("a prefix with a lone surrogate is KEY_INVALID, and no job starts", async () => {
+    const { t, objects, rows } = setup({
+      files: { ...minio, keyPrefix: "app/" },
+    });
+    await expect(
+      t.run((ctx) =>
+        objects.deletePrefix(ctx, { store: "files", prefix: "app/\uD800" }),
+      ),
+    ).rejects.toMatchObject({
+      data: {
+        code: "KEY_INVALID",
+        message: "invalid prefix: not well-formed Unicode (a lone surrogate)",
+      },
+    });
+    expect(await rows("jobs")).toEqual([]);
+  });
 });

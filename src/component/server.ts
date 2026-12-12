@@ -1,7 +1,6 @@
 import { v } from "convex/values";
 import { adapterFor } from "../providers/registry.js";
 import type { AdapterContext, ObjectMeta } from "../providers/types.js";
-import { keyUnderPrefix } from "../shared/keys.js";
 import { type ObjectId, ObjectsError } from "../shared/types.js";
 import {
   vObjectRef,
@@ -14,7 +13,7 @@ import {
   internalMutation,
   internalQuery,
 } from "./_generated/server.js";
-import { recordConfig, storeOf } from "./config.js";
+import { assertPrefix, recordConfig, storeOf } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { SERVED } from "./downloads.js";
 import { LIVE, resolveRef } from "./queries.js";
@@ -499,12 +498,7 @@ export const list = action({
   }),
   handler: async (ctx, { config, store: name, prefix, cursor, limit }) => {
     const store = storeOf(config, name);
-    if (!keyUnderPrefix(prefix, store.config.keyPrefix)) {
-      throw new ObjectsError(
-        "KEY_INVALID",
-        `invalid prefix: "${prefix}" is not under store "${name}"'s prefix "${store.config.keyPrefix}"`,
-      );
-    }
+    assertPrefix(store, prefix);
     const n = limit ?? MAX_LIST;
     if (!Number.isInteger(n) || n < 1 || n > MAX_LIST) {
       throw new Error(`limit must be a whole number from 1 to ${MAX_LIST}`);

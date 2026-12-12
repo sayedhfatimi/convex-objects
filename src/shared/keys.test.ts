@@ -1,11 +1,36 @@
 import { describe, expect, test } from "vitest";
 import {
   assertSafeKey,
+  assertWellFormedPrefix,
   compareUtf8,
   keyUnderPrefix,
   prefixRange,
 } from "./keys.js";
 import { ObjectsError } from "./types.js";
+
+describe("assertWellFormedPrefix", () => {
+  test("refuses a lone surrogate anywhere, KEY_INVALID, naming the argument", () => {
+    for (const prefix of ["a\uD800", "\uDC00", "u/\uD83D", "x\uDFFFy/"]) {
+      expect(
+        () => assertWellFormedPrefix(prefix),
+        JSON.stringify(prefix),
+      ).toThrow("invalid prefix: not well-formed Unicode (a lone surrogate)");
+    }
+    expect(() => assertWellFormedPrefix("\uD800", "key prefix")).toThrow(
+      "invalid key prefix: not well-formed Unicode (a lone surrogate)",
+    );
+    try {
+      assertWellFormedPrefix("\uD800");
+    } catch (e) {
+      expect((e as ObjectsError).data.code).toBe("KEY_INVALID");
+    }
+  });
+  test('takes a pair, "" and any other prefix', () => {
+    for (const prefix of ["", "u/😀", "a/\u{10FFFF}", "a", "/", "a//"]) {
+      expect(() => assertWellFormedPrefix(prefix)).not.toThrow();
+    }
+  });
+});
 
 describe("assertSafeKey", () => {
   test("accepts spaces, plus, unicode, = and %", () => {

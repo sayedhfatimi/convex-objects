@@ -1,7 +1,7 @@
 import { adapterKindOf } from "../providers/presets.js";
 import { adapterFor } from "../providers/registry.js";
 import type { ObjectAdapter } from "../providers/types.js";
-import { keyUnderPrefix } from "../shared/keys.js";
+import { assertWellFormedPrefix, keyUnderPrefix } from "../shared/keys.js";
 import { storeNamed } from "../shared/linkStore.js";
 import {
   type Capabilities,
@@ -95,8 +95,12 @@ export async function configForRow(
   return { config: found.config, store: storeOf(found.config, row.store) };
 }
 
-/** Throws `KEY_INVALID` unless `prefix` is under the store's `keyPrefix`. */
+/**
+ * Throws `KEY_INVALID` unless `prefix` is well-formed Unicode (no lone
+ * surrogate, as in a key) and under the store's `keyPrefix`.
+ */
 export function assertPrefix(store: NamedStore, prefix: string): void {
+  assertWellFormedPrefix(prefix);
   if (!keyUnderPrefix(prefix, store.config.keyPrefix)) {
     throw new ObjectsError(
       "KEY_INVALID",

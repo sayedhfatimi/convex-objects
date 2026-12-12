@@ -201,6 +201,31 @@ describe("listPrefix", () => {
     ).rejects.toMatchObject({ data: { code: "KEY_INVALID" } });
   });
 
+  test("a prefix with a lone surrogate is KEY_INVALID, under the keyPrefix or not", async () => {
+    const { t, objects } = setup(stores);
+    for (const [store, prefix] of [
+      ["files", "a\uD800"],
+      ["files", "\uDC00"],
+      ["media", "m/\uD83D"],
+    ] as const) {
+      await expect(
+        t.run((ctx) =>
+          objects.listPrefix(ctx, {
+            store,
+            prefix,
+            paginationOpts: { numItems: 10, cursor: null },
+          }),
+        ),
+        JSON.stringify(prefix),
+      ).rejects.toMatchObject({
+        data: {
+          code: "KEY_INVALID",
+          message: "invalid prefix: not well-formed Unicode (a lone surrogate)",
+        },
+      });
+    }
+  });
+
   test("a key with a character past U+FFFF right after the prefix is listed", async () => {
     const { t, objects, ready } = setup(stores);
     await ready({ key: "e/😀" });

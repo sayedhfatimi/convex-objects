@@ -515,6 +515,51 @@ describe("copy and move", () => {
       }),
     );
   });
+
+  test("a source prefix or a destination keyPrefix with a lone surrogate is KEY_INVALID, with no job", async () => {
+    const { t, objects, ready, rows } = stores();
+    const { id } = await ready({ key: "a/x" }, "x");
+    const jobsBefore = (await rows("jobs")).length;
+    for (const [verb, call] of [
+      ["copy", objects.copy.bind(objects)],
+      ["move", objects.move.bind(objects)],
+    ] as const) {
+      // The source prefix needn't be under the store's keyPrefix, so ""
+      // and "\uD800" alike reach the register's range.
+      for (const prefix of ["a/\uD800", "\uDC00"]) {
+        await expect(
+          t.run((ctx) =>
+            call(ctx, {
+              from: { store: "files", prefix },
+              to: { store: "backup" },
+            }),
+          ),
+          `${verb} from ${JSON.stringify(prefix)}`,
+        ).rejects.toMatchObject({
+          data: {
+            code: "KEY_INVALID",
+            message:
+              "invalid prefix: not well-formed Unicode (a lone surrogate)",
+          },
+        });
+      }
+      for (const from of [{ store: "files", prefix: "a/" }, id]) {
+        await expect(
+          t.run((ctx) =>
+            call(ctx, { from, to: { store: "backup", keyPrefix: "b/\uD83D" } }),
+          ),
+          `${verb} to a keyPrefix`,
+        ).rejects.toMatchObject({
+          data: {
+            code: "KEY_INVALID",
+            message:
+              "invalid key prefix: not well-formed Unicode (a lone surrogate)",
+          },
+        });
+      }
+    }
+    expect(await rows("jobs")).toHaveLength(jobsBefore);
+  });
 });
 
 describe("copy to an exact key", () => {

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A prefix holding a lone surrogate (so not well-formed Unicode, which no key may be) is refused with `KEY_INVALID` before anything is read or started: `listPrefix`, `listProvider`, `deletePrefix`, `adopt`, `reconcile` and a prefix `copy` or `move` throw `invalid prefix: not well-formed Unicode (a lone surrogate)`, and a `copy` or `move` with such a `to.keyPrefix` throws `invalid key prefix: …`. 0.3.0 took such a prefix and read the register over a range with a malformed upper bound.
+
 ## 0.3.0 — 2026-12-12
 
 ### Added

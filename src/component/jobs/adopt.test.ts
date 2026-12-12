@@ -374,6 +374,30 @@ describe("adoption", () => {
       ),
     ).rejects.toMatchObject({ data: { code: "KEY_INVALID" } });
   });
+
+  test("a prefix with a lone surrogate is KEY_INVALID for adopt and reconcile", async () => {
+    const { t, objects } = setup({ files: { ...minio, keyPrefix: "app/" } });
+    const refused = {
+      data: {
+        code: "KEY_INVALID",
+        message: "invalid prefix: not well-formed Unicode (a lone surrogate)",
+      },
+    };
+    await expect(
+      t.run((ctx) =>
+        objects.adopt(ctx, {
+          store: "files",
+          prefix: "app/\uDBFF",
+          owner: "sys",
+        }),
+      ),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      t.run((ctx) =>
+        objects.reconcile(ctx, { store: "files", prefix: "app/x\uDC00" }),
+      ),
+    ).rejects.toMatchObject(refused);
+  });
 });
 
 /** Runs a component function directly, as its pool or scheduler would. */
