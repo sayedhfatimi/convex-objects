@@ -17,9 +17,11 @@ Start copying one object, or every registered object under a prefix, to a store,
 - `ctx` (`MutationCtx | ActionCtx`), required.
 - `input` ([`CopyInput`](types.md#copyinput)), required. Its fields:
   - `from` (`ObjectRef | { store: string; prefix: string; tenant?: string }`), required. One object, by id or `{ store, key, tenant? }`, or every registered object under `prefix` in `store` whose tenant is `tenant`. Without `tenant`, a prefix copy takes only objects without a tenant, as lookups by key see them; another tenant's objects under the prefix are left alone.
-  - `to` (`{ store: string; keyPrefix?: string }`), required. Where the copies go:
+  - `to` (`{ store: string; keyPrefix?: string; key?: string; contentType?: string }`), required. Where the copies go:
     - `store` (`string`), required. The destination store, which may be the source's.
-    - `keyPrefix` (`string`), optional. Put in front of each source key to make the copy's key (a prefix copy swaps `prefix` for it). It must be under the destination's `keyPrefix`, and needs `appKeys`. Without it the destination chooses each key.
+    - `keyPrefix` (`string`), optional. Put in front of each source key to make the copy's key (a prefix copy swaps `prefix` for it). It must be under the destination's `keyPrefix`, and needs `appKeys`. Without it, or `key`, the destination chooses each key.
+    - `key` (`string`), optional. The copy's exact key, for a one-object `from` only, and not with `keyPrefix`. It follows the key rules of [`createUpload`](uploads.md#createupload), must be under the destination's `keyPrefix`, needs `appKeys`, and must not be registered in the destination store by any tenant, the source's own key included. The copy is registered at the call, so a key taken or a quota used up throws here and no job starts.
+    - `contentType` (`string`), optional. The copy's content type, for a one-object `from` only, with or without `key`. It must be `type/subtype`, at most 255 characters, and taken by the destination's `accept`. Defaults to the source's type. A copy with `key` of a source that has no type has none either; into a store with `accept` or `cacheControl`, or for a source with its own `Content-Disposition`, such a copy needs `contentType`. Without `key`, a source with no type is copied as `application/octet-stream`.
   - `owner` (`string`), optional. The copies' owner. Defaults to each source's owner.
 
 **Returns:** `Promise<string>`: the job's id. Watch it with [`job`](#job) and [`jobItems`](#jobitems).
@@ -27,17 +29,29 @@ Start copying one object, or every registered object under a prefix, to a store,
 **Errors:** the job is not started when the call throws.
 
 - `unknown store "`: the destination (or a prefix copy's source store) is not declared. The code is `NOT_FOUND`.
-- `is not supported by this store`: `to.keyPrefix` on a destination without `appKeys` (Convex storage). The code is `CAPABILITY`; the message reads `copying to a chosen key prefix is not supported by this store (appKeys)`. For one object, also `storedHeaders` when it has its own `Content-Disposition` and the destination drops it, and `multipart` when it is past the single-upload limit of a destination without multipart.
+- `pass to.key or to.keyPrefix, not both`: both were given. A plain `Error`.
+- `to.key and to.contentType are for a one-object copy`: either was given with a prefix `from`. A plain `Error`.
+- `is not supported by this store`: `to.keyPrefix` or `to.key` on a destination without `appKeys` (Convex storage). The code is `CAPABILITY`; the message reads `copying to a chosen key prefix is not supported by this store (appKeys)`, or `copying to a chosen key …` for `to.key`. For one object, also `storedHeaders` when it has its own `Content-Disposition` and the destination drops it, and `multipart` when it is past the single-upload limit of a destination without multipart.
 - `invalid key prefix: "`: `to.keyPrefix` is not under the destination's `keyPrefix`. The code is `KEY_INVALID`.
+- `invalid key:`: `to.key` breaks a key rule, or is not under the destination's `keyPrefix`. The code is `KEY_INVALID`.
+- `is already registered in store`: `to.key` is taken in the destination store, by any tenant or by the source itself. The code is `KEY_TAKEN`.
 - `the destination keys would fall under the source prefix "`: a prefix copy within one store whose copies' keys would be read again as sources. A plain `Error`.
 - `no object at`: a one-object `from` names no registered object. The code is `NOT_FOUND`.
 - `only a ready object can be transferred`: a one-object `from` is not `ready`. The code is `NOT_READY`.
+- `is being replaced`: with `to.key`, the object has a replacement open. The code is `NOT_READY`.
+- `a content type change is in progress`: with `to.key`, a type change through [`updateMetadata`](register.md#updatemetadata) is still queued or running. The code is `NOT_READY`.
 - `bytes is over store "`: a one-object `from` is over the destination's `maxSize`. The code is `TOO_LARGE`.
-- `" does not accept`: the destination's `accept` doesn't take a one-object `from`'s type. The code is `TYPE_REFUSED`.
+- `" does not accept`: the destination's `accept` doesn't take a one-object `from`'s type, or `to.contentType`. The code is `TYPE_REFUSED`.
+- `is not a content type`: `to.contentType` is not of the form `type/subtype`. The code is `TYPE_REFUSED`.
+- `a content type is at most`: `to.contentType` is longer than 255 characters. The code is `TYPE_REFUSED`.
+- `has no content type: pass to.contentType`: with `to.key` and no `to.contentType`, the source has no type and the destination has `accept` or `cacheControl`, or the source has its own `Content-Disposition`. The code is `TYPE_REFUSED`.
+- `'s quota of`: with `to.key`, the copy would take its owner or tenant over the destination's quota. The code is `QUOTA`.
 
 **Behaviour:**
 
-- Each copy is a new object (`origin: "copy"`) in the source's tenant, with the source's type and metadata, owned by `owner` or the source's owner. It is checked against the destination's limits, types and quota as an upload is, and becomes `ready`, with [`onUploaded`](hooks.md#onuploaded), once its bytes there are verified. The source is untouched.
+- Each copy is a new object (`origin: "copy"`) in the source's tenant, with the source's type (or `to.contentType`) and metadata, owned by `owner` or the source's owner. It is checked against the destination's limits, types and quota as an upload is, and becomes `ready`, with [`onUploaded`](hooks.md#onuploaded), once its bytes there are verified. The source is untouched.
+- A copy with `to.key` is registered `pending` at the call, its quota reserved, so the key is the copy's from then on. If its item later fails (the source deleted, or changed before the copy began, or mid-copy) the copy is `failed` and its key freed once the failure's cleanup has run, as for any failed upload.
+- A server-side copy writes the copy's registered type, with the destination's `cacheControl` and the object's own `Content-Disposition` (an S3 metadata `REPLACE`). A copy with `to.key` of a source with no type is copied with the source's metadata as it is (no `REPLACE`); a streamed or multipart copy of one sends no `Content-Type`, so the provider stores its default.
 - A prefix copy reads the register under the prefix, 100 objects a page, and copies each `ready` one of its tenant. An item that fails (over a limit, a refused type, a source replaced mid-copy or having its content type changed) is recorded in [`jobItems`](#jobitems) and the job carries on.
 - Same provider and same access key: the provider copies server-side, with no bytes through Convex. Otherwise the bytes stream through an action, never held in memory: in one `PUT` up to the destination store's [`streamCopyMax`](stores.md#storesstreamcopymax), past it as a multipart upload, one part per step, resuming after a failure without re-sending finished parts.
 - Every copy pins its source with `If-Match` on the ETag it started from, so a source replaced while it is copied fails that item rather than mixing two versions.
@@ -66,7 +80,7 @@ export const archiveCopy = mutation({
 ## `move`
 
 ```ts
-move(ctx: MutationCtx | ActionCtx, input: Omit<CopyInput, "owner">): Promise<string>;
+move(ctx: MutationCtx | ActionCtx, input: MoveInput): Promise<string>;
 ```
 
 Start moving one object, or every registered object under a prefix, to a store, as a job that keeps each object's id. It works from a mutation or an action, and returns the job's id.
@@ -74,13 +88,16 @@ Start moving one object, or every registered object under a prefix, to a store, 
 **Parameters:**
 
 - `ctx` (`MutationCtx | ActionCtx`), required.
-- `input` ([`CopyInput`](types.md#copyinput) without `owner`), required. Its fields:
+- `input` ([`MoveInput`](types.md#moveinput)), required. Its fields:
   - `from` (`ObjectRef | { store: string; prefix: string; tenant?: string }`), required. As for [`copy`](#copy): a prefix move takes only that tenant's objects.
-  - `to` (`{ store: string; keyPrefix?: string }`), required. As for `copy`.
+  - `to` (`{ store: string; keyPrefix?: string }`), required. As for `copy`, without `key` or `contentType`: a move keeps the object's type.
 
 **Returns:** `Promise<string>`: the job's id.
 
-**Errors:** as for [`copy`](#copy).
+**Errors:** as for [`copy`](#copy), and these:
+
+- `a move takes no to.key or to.contentType`: either was passed anyway (outside TypeScript). A plain `Error`.
+- `a move keeps the object's owner: pass no owner`: an `owner` was passed anyway. A plain `Error`.
 
 **Behaviour:**
 

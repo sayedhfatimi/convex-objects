@@ -88,18 +88,15 @@ export type CopyItem = {
   /** The destination key; absent for a Convex destination (Convex chooses it). */
   toKey?: string;
   size: number;
-  /** The destination's write headers (stream, multipart). */
-  headers: WriteHeaders & { contentType: string };
+  /** The destination's write headers (stream, multipart); no type for a type-less copy (the provider's default). */
+  headers: WriteHeaders;
   /**
    * A server-side copy's metadata `REPLACE`: the object's type and own
    * disposition with the destination store's `cacheControl`, exactly what
-   * the register says the copy is.
+   * the register says the copy is. Empty for a type-less copy, whose
+   * metadata is copied as it is (no `REPLACE`).
    */
-  copyHeaders: {
-    contentType: string;
-    cacheControl?: string;
-    contentDisposition?: string;
-  };
+  copyHeaders: WriteHeaders;
   /**
    * The source's etag as the item began (S3 sources): every read is
    * conditional on it, so a source overwritten mid-copy fails the copy

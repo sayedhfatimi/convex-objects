@@ -432,3 +432,219 @@ describe("streamCopy", () => {
     }
   });
 });
+
+describe("streamCopy to an exact key", () => {
+  test("a same-provider key copy is one server copy to the key, pinned to the source's etag", async () => {
+    const { t, fake, objects, ready, row, settle } = twoProviders();
+    const { id } = await ready({}, "hello");
+    const etag = (await row(id))?.etag;
+    const copy = vi.spyOn(fake, "copy");
+    await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "backup", key: "b/k" } }),
+    );
+    await settle();
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(copy.mock.calls[0]?.[2]).toBe("b/k");
+    expect(copy.mock.calls[0]?.[3]).toMatchObject({
+      ifMatch: etag,
+      contentType: "image/png",
+    });
+    expect(fake.objects.has("b/k")).toBe(true);
+  });
+
+  test("past 5 GiB a same-provider key copy joins server-side part copies", async () => {
+    const h = setup({
+      files: { ...minio, keyPrefix: "a/" },
+      backup: { ...minio, bucket: "bkt2", keyPrefix: "b/", partSize: "1 GiB" },
+    });
+    const made = await h.ready({}, "abcdefgh");
+    const size = 6 * GiB;
+    await h.inComponent((ctx) => ctx.db.patch(made.id, { size }));
+    const src = h.fake.objects.get(made.key);
+    if (src) src.size = size;
+    const complete = h.fake.completeMultipart.bind(h.fake);
+    h.fake.completeMultipart = async (ctx, key, uploadId, parts) => {
+      const r = await complete(ctx, key, uploadId, parts);
+      const obj = h.fake.objects.get(key);
+      if (obj) obj.size = size;
+      return r;
+    };
+    const etag = (await h.row(made.id))?.etag;
+    const partCopy = vi.spyOn(h.fake, "uploadPartCopy");
+    const copy = vi.spyOn(h.fake, "copy");
+    const create = vi.spyOn(h.fake, "createMultipart");
+    await h.t.run((ctx) =>
+      h.objects.copy(ctx, {
+        from: made.id,
+        to: { store: "backup", key: "b/big", contentType: "video/mp4" },
+      }),
+    );
+    await h.settle();
+    expect(copy).not.toHaveBeenCalled();
+    expect(create.mock.calls[0]?.[1]).toBe("b/big");
+    expect(create.mock.calls[0]?.[2]).toMatchObject({
+      contentType: "video/mp4",
+    });
+    expect(partCopy).toHaveBeenCalledTimes(6);
+    expect(partCopy.mock.calls.every((c) => c[6]?.ifMatch === etag)).toBe(true);
+    expect(
+      (await h.rows("objects")).find((r) => r.store === "backup"),
+    ).toMatchObject({
+      key: "b/big",
+      status: "ready",
+      size,
+      contentType: "video/mp4",
+    });
+  });
+
+  test("a cross-provider key copy streams to the key with the new type, reads pinned", async () => {
+    const { t, fake, far, objects, ready, row, settle } = twoProviders();
+    const { id } = await ready({}, "hello");
+    const etag = (await row(id))?.etag;
+    const get = vi.spyOn(fake, "get");
+    const put = vi.spyOn(far, "put");
+    await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: id,
+        to: { store: "other", key: "k", contentType: "image/webp" },
+      }),
+    );
+    await settle();
+    expect(get.mock.calls[0]?.[2]).toMatchObject({ ifMatch: etag });
+    expect(put.mock.calls[0]?.[1]).toBe("k");
+    expect(put.mock.calls[0]?.[3]).toMatchObject({
+      contentType: "image/webp",
+    });
+    expect(far.objects.get("k")?.contentType).toBe("image/webp");
+  });
+
+  test("a cross-provider key copy of a type-less source writes no type", async () => {
+    const { t, far, objects, ready, inComponent, rows, settle } =
+      twoProviders();
+    const { id } = await ready({}, "hello");
+    await inComponent((ctx) => ctx.db.patch(id, { contentType: undefined }));
+    const put = vi.spyOn(far, "put");
+    await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "other", key: "raw" } }),
+    );
+    await settle();
+    expect(put.mock.calls[0]?.[3]?.contentType).toBeUndefined();
+    const dest = (await rows("objects")).find((r) => r.store === "other");
+    expect(dest).toMatchObject({ key: "raw", status: "ready" });
+    expect(dest?.contentType).toBeUndefined();
+  });
+
+  test("past streamCopyMax a cross-provider key copy goes multipart to the key", async () => {
+    const { t, far, objects, big, rows, settle, joinAs } = twoProviders({
+      streamCopyMax: "5 MiB",
+      partSize: "5 MiB",
+    });
+    const { id } = await big(20 * MiB);
+    joinAs(20 * MiB);
+    const create = vi.spyOn(far, "createMultipart");
+    await t.run((ctx) =>
+      objects.copy(ctx, {
+        from: id,
+        to: { store: "other", key: "parts", contentType: "video/mp4" },
+      }),
+    );
+    await settle();
+    expect(create.mock.calls[0]?.[1]).toBe("parts");
+    expect(create.mock.calls[0]?.[2]).toMatchObject({
+      contentType: "video/mp4",
+    });
+    expect(
+      (await rows("objects")).find((r) => r.store === "other"),
+    ).toMatchObject({
+      key: "parts",
+      status: "ready",
+      contentType: "video/mp4",
+    });
+  });
+
+  test("a source replaced mid-copy fails the key copy and cleans only its destination", async () => {
+    const { t, fake, far, objects, big, row, rows, settle, joinAs } =
+      twoProviders({ streamCopyMax: "5 MiB", partSize: "5 MiB" });
+    const { id, key } = await big(20 * MiB);
+    joinAs(20 * MiB);
+    const uploadPart = far.uploadPart.bind(far);
+    far.uploadPart = async (ctx, k, uploadId, n, body, length) => {
+      const etag = await uploadPart(ctx, k, uploadId, n, body, length);
+      const src = fake.objects.get(key);
+      if (n === 2 && src) {
+        fake.objects.set(key, {
+          ...src,
+          body: new Uint8Array(3),
+          etag: '"v2"',
+        });
+      }
+      return etag;
+    };
+    const jobId = await t.run((ctx) =>
+      objects.copy(ctx, { from: id, to: { store: "other", key: "k" } }),
+    );
+    await settle();
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "failed",
+      error: expect.stringMatching(/source changed during the copy/),
+    });
+    expect(
+      (await rows("objects")).find((r) => r.store === "other"),
+    ).toMatchObject({ key: "k", status: "failed" });
+    expect(far.uploads.size).toBe(0);
+    expect([...far.objects.keys()]).toEqual([]);
+    // The source is left alone.
+    expect(await row(id)).toMatchObject({ status: "ready", key });
+    expect(fake.objects.has(key)).toBe(true);
+  });
+
+  for (const [source, contentType] of [
+    ["typed", "image/avif"],
+    ["type-less", "image/avif"],
+    ["type-less", undefined],
+  ] as const) {
+    test(`a key copy ${contentType === undefined ? "without" : "with"} a new type fails if a content type change on its ${source} source completes mid-copy`, async () => {
+      const h = twoProviders();
+      const { t, far, objects, ready, inComponent, row, rows, settle } = h;
+      const { id } = await ready({ contentType: "image/png" }, "hello");
+      if (source === "type-less") {
+        await inComponent((ctx) =>
+          ctx.db.patch(id, { contentType: undefined }),
+        );
+      }
+      far.fail(
+        "head",
+        1,
+        new ObjectsError("PROVIDER", "InternalError (HTTP 500)", undefined, {
+          status: 500,
+        }),
+      );
+      const heads = vi.spyOn(far, "head");
+      const jobId = await t.run((ctx) =>
+        objects.copy(ctx, {
+          from: id,
+          to: {
+            store: "other",
+            key: "k",
+            ...(contentType === undefined ? {} : { contentType }),
+          },
+        }),
+      );
+      for (let i = 0; i < 1000 && heads.mock.calls.length === 0; i++) {
+        await settle(10);
+        vi.advanceTimersByTime(10);
+      }
+      await t.run((ctx) =>
+        objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+      );
+      await settle();
+      expect(await row(id)).toMatchObject({ contentType: "image/webp" });
+      expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+        status: "failed",
+      });
+      expect(await rows("jobItems")).toMatchObject([
+        { status: "failed", error: "the source changed during the copy" },
+      ]);
+    });
+  }
+});

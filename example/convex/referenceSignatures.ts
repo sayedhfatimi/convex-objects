@@ -20,6 +20,7 @@ import type {
   JobStatus,
   ListArgs,
   ListProviderInput,
+  MoveInput,
   ObjectId,
   ObjectInfo,
   ObjectRef,
@@ -67,7 +68,7 @@ interface ObjectsMethods {
   listProvider(ctx: ActionCtx, input: ListProviderInput): Promise<{ items: { key: string; size: number; etag: string; lastModified: number }[]; cursor?: string }>;
   check(ctx: ActionCtx, input: CheckInput): Promise<CheckReport>;
   copy(ctx: MutationCtx | ActionCtx, input: CopyInput): Promise<string>;
-  move(ctx: MutationCtx | ActionCtx, input: Omit<CopyInput, "owner">): Promise<string>;
+  move(ctx: MutationCtx | ActionCtx, input: MoveInput): Promise<string>;
   copyToUrl(ctx: ActionCtx, ref: ObjectRef, target: UrlTarget & { headers?: Record<string, string> }): Promise<string>;
   restoreFromUrl(ctx: ActionCtx, ref: ObjectRef, source: UrlTarget): Promise<string>;
   createFromUrl(ctx: ActionCtx, input: CreateFromUrlInput): Promise<{ jobId: string; id: ObjectId }>;

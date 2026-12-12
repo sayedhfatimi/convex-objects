@@ -256,6 +256,12 @@ export default defineSchema({
     /** The source's store and etag when the item began: a move repoints only an unchanged source. */
     srcStore: v.optional(v.string()),
     srcEtag: v.optional(v.string()),
+    /**
+     * The source's content type when the item began (`null`: it had none):
+     * a copy or move finishes only from a source still of this type. Items
+     * begun before it was recorded compare with the destination's type.
+     */
+    srcType: v.optional(v.union(v.string(), v.null())),
     /** The bytes to transfer. */
     size: v.optional(v.number()),
     /** The destination row (a copy's new object, or a move's until it is repointed) and key. */

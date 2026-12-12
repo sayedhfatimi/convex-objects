@@ -305,13 +305,32 @@ export type ListProviderInput = {
  * whose tenant is `tenant` (none: only objects without a tenant), and where
  * it goes. `to.keyPrefix` (needs `appKeys`) is put in front of each key (a
  * prefix copy swaps `prefix` for it); without it the destination chooses
- * each key.
+ * each key. A one-object copy may instead name its exact key (`to.key`,
+ * needs `appKeys`, not with `keyPrefix`) and its content type
+ * (`to.contentType`).
  */
 export type CopyInput = {
   from: ObjectRef | { store: string; prefix: string; tenant?: string };
-  to: { store: string; keyPrefix?: string };
+  to: {
+    store: string;
+    keyPrefix?: string;
+    /** The copy's exact key, for one object. */
+    key?: string;
+    /** The copy's content type, for one object; default the source's. */
+    contentType?: string;
+  };
   /** The copies' owner; default each source's. */
   owner?: string;
+};
+
+/**
+ * What `move` takes: as `CopyInput`, without `owner` (a move keeps it) or
+ * `to.key` and `to.contentType` (a move keeps the object's type, and its
+ * key under `to.keyPrefix`).
+ */
+export type MoveInput = {
+  from: CopyInput["from"];
+  to: { store: string; keyPrefix?: string };
 };
 
 /**
@@ -999,10 +1018,7 @@ export class Objects {
    * destination once its bytes there are verified, then its source is
    * deleted. References the app holds stay valid.
    */
-  async move(
-    ctx: RunMutationCtx,
-    input: Omit<CopyInput, "owner">,
-  ): Promise<string> {
+  async move(ctx: RunMutationCtx, input: MoveInput): Promise<string> {
     return await asMutation(ctx).runMutation(this.component.jobs.copy.copy, {
       config: await this.config(),
       ...input,

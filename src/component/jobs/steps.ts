@@ -1,7 +1,7 @@
 import { vOnCompleteArgs } from "@convex-dev/workpool";
 import { v } from "convex/values";
 import { adapterKindOf } from "../../providers/presets.js";
-import { ObjectsError, type ObjectsErrorData } from "../../shared/types.js";
+import type { ObjectsErrorData } from "../../shared/types.js";
 import { vJobKind } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
 import type { Doc, Id } from "../_generated/dataModel.js";
@@ -14,11 +14,13 @@ import {
 import { configForRow, storeOf } from "../config.js";
 import { scrubError } from "../credentials.js";
 import { addStray, scheduleStrays, syncStrayKeys } from "../strays.js";
-import { refuseWhileRetyping } from "../uploadChecks.js";
-import { insertPending, type PendingInput } from "../uploads.js";
-import { reserve } from "../usage.js";
 import { acceptUpload, rejectUpload } from "../verify.js";
-import { type CopyParams, isPrefix } from "./copy.js";
+import {
+  type CopyParams,
+  destInput,
+  refuseChanging,
+  registerDest,
+} from "./copy.js";
 import { addBytes, enqueueStep, jobConfig, settleItem } from "./jobs.js";
 import { repoint } from "./move.js";
 import {
@@ -29,7 +31,6 @@ import {
   side,
   sideOf,
   sourceUnchanged,
-  typeOf,
   vMethod,
   vSide,
 } from "./sides.js";
@@ -80,11 +81,13 @@ export const load = internalQuery({
     const object =
       item.objectId === undefined ? null : await ctx.db.get(item.objectId);
     // Once begun, every step writes the type the destination row was
-    // registered with, not the source's current one (a type change may
-    // complete meanwhile; `sourceUnchanged` then fails the item).
+    // registered with (none for a type-less key copy), not the source's
+    // current one (a type change may complete meanwhile; `sourceUnchanged`
+    // then fails the item).
     const destRow =
       item.destId === undefined ? null : await ctx.db.get(item.destId);
-    const contentType = destRow?.contentType ?? object?.contentType;
+    const contentType =
+      destRow === null ? object?.contentType : destRow.contentType;
     const own = object === null ? null : await configForRow(ctx, object);
     let source: SideInfo | undefined;
     let dest: SideInfo | undefined;
@@ -121,11 +124,13 @@ export const load = internalQuery({
  * then marks it `running`. The destination row is inserted as a pending
  * upload would be (the destination's limits, types, key rules and quota;
  * the source's size, type and disposition), held by the job
- * (`completedBy: "app"`) so the sweep leaves it to the job. An object gone
- * meanwhile settles the item as `missing`. One being replaced, or anything
- * the destination refuses, throws (nothing is written): the step then
- * fails the item at once (`NOT_READY`, `KEY_TAKEN`, `QUOTA` and the rest
- * are permanent).
+ * (`completedBy: "app"`) so the sweep leaves it to the job (`registerDest`).
+ * A key copy registered it at the call: its source must be as it was then.
+ * An object gone meanwhile settles the item as `missing`. One being
+ * replaced, or anything the destination refuses, throws (nothing is
+ * written): the step then fails the item at once (`NOT_READY`,
+ * `KEY_TAKEN`, `QUOTA` and the rest are permanent), cleaning up a
+ * destination registered at the call.
  */
 export const begin = internalMutation({
   args: { item: v.id("jobItems") },
@@ -142,61 +147,51 @@ export const begin = internalMutation({
       row.key === undefined ||
       (row.status !== "ready" && row.status !== "replacing")
     ) {
-      await settleItem(ctx, id, {
-        status: "missing",
-        error: "the object is gone",
-      });
+      await failItem(ctx, id, "the object is gone", "missing");
       return null;
     }
     // A replacement is open (in place, its bytes are neither version):
     // the transfer waits for it to settle, as `finish` would refuse it.
-    if (row.status === "replacing" || row.replacing !== undefined) {
-      throw new ObjectsError(
-        "NOT_READY",
-        `object ${row._id} is being replaced`,
-      );
-    }
-    refuseWhileRetyping(row);
+    refuseChanging(row);
     const base = {
       status: "running" as const,
       key: row.key,
       srcStore: row.store,
       ...(row.etag === undefined ? {} : { srcEtag: row.etag }),
       ...(row.size === undefined ? {} : { size: row.size }),
+      srcType: row.contentType ?? null,
     };
+    if (item.destId !== undefined) {
+      // Registered at the call with the source's size and type then.
+      if (
+        row.etag !== item.srcEtag ||
+        row.size !== item.size ||
+        (row.contentType ?? null) !== item.srcType
+      ) {
+        await failItem(ctx, id, "the source changed before the copy began");
+        return null;
+      }
+      await ctx.db.patch(id, base);
+      return null;
+    }
     const config = await jobConfig(ctx, job);
     if (config === null) {
       throw new Error(
         `job ${job._id}: the config it was started under is missing`,
       );
     }
-    const { from, to, owner } = job.params as CopyParams;
-    const dest = storeOf(config, to.store);
-    const rest =
-      isPrefix(from) && row.key.startsWith(from.prefix)
-        ? row.key.slice(from.prefix.length)
-        : row.key;
-    const input: PendingInput = {
-      owner: job.kind === "copy" ? (owner ?? row.owner) : row.owner,
-      contentType: typeOf(row),
-      ...(row.size === undefined ? {} : { size: row.size }),
-      ...(row.tenant === undefined ? {} : { tenant: row.tenant }),
-      ...(to.keyPrefix === undefined ? {} : { key: to.keyPrefix + rest }),
-      ...(job.kind === "copy" && row.metadata !== undefined
-        ? { metadata: row.metadata }
-        : {}),
-      ...(row.contentDisposition === undefined
-        ? {}
-        : { contentDisposition: row.contentDisposition }),
-    };
-    const { id: destId, key } = await insertPending(
+    const params = job.params as CopyParams;
+    const dest = storeOf(config, params.to.store);
+    const { id: destId, key } = await registerDest(
       ctx,
       job.configHash,
       dest,
-      input,
+      destInput(
+        job.kind === "copy" ? "copy" : "move",
+        row as typeof row & { key: string },
+        params,
+      ),
     );
-    await reserve(ctx, dest, input.tenant, input.owner, row.size ?? 0, 1);
-    await ctx.db.patch(destId, { origin: "copy", completedBy: "app" });
     await ctx.db.patch(id, {
       ...base,
       destId,
@@ -298,12 +293,14 @@ export const recordKey = internalMutation({
  * Cleans up what a failing item wrote: a destination row still pending
  * fails (its quota released, its bytes deleted and any open multipart
  * aborted by its cleanup, now); one deleted meanwhile gets the written key
- * as a stray. Then the item settles as `failed`.
+ * as a stray. Then the item settles as `failed` (`missing` for an object
+ * gone before the item began).
  */
 async function failItem(
   ctx: MutationCtx,
   id: Id<"jobItems">,
   reason: string,
+  status: "failed" | "missing" = "failed",
 ): Promise<void> {
   const item = await ctx.db.get(id);
   if (
@@ -327,7 +324,7 @@ async function failItem(
       await scheduleStrays(ctx, dest._id, [s], Date.now());
     }
   }
-  await settleItem(ctx, id, { status: "failed", error: reason });
+  await settleItem(ctx, id, { status, error: reason });
 }
 
 /** A step met a failure retrying won't fix: the item fails with the reason. */
@@ -447,15 +444,19 @@ export const step = internalAction({
       const src = await side(ctx, job.source, remember);
       const dst = await side(ctx, job.dest, remember);
       const size = job.size ?? 0;
-      const contentType = job.contentType ?? "application/octet-stream";
+      const { contentType } = job;
       const { cacheControl } = dst.config;
       const headers = {
-        contentType,
+        ...(contentType === undefined ? {} : { contentType }),
         ...(cacheControl === undefined ? {} : { cacheControl }),
         ...(job.contentDisposition === undefined
           ? {}
           : { contentDisposition: job.contentDisposition }),
       };
+      // A typed copy replaces the metadata with what the register says;
+      // a type-less one (a key copy of a source without a type, refused
+      // where a store or the object needs headers written) copies it.
+      const copyHeaders = contentType === undefined ? {} : headers;
       const outcome = await streamCopy(
         src,
         dst,
@@ -464,7 +465,7 @@ export const step = internalAction({
           ...(job.destKey === undefined ? {} : { toKey: job.destKey }),
           size,
           headers,
-          copyHeaders: headers,
+          copyHeaders,
           // A Convex file never changes under its id (its etag is a sha256).
           ...(job.srcEtag === undefined ||
           adapterKindOf(src.config) === "convex"

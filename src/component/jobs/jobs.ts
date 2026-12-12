@@ -104,6 +104,7 @@ export async function insertItem(
     size?: number;
     srcStore?: string;
     srcEtag?: string;
+    srcType?: string | null;
   },
 ): Promise<Id<"jobItems">> {
   return await ctx.db.insert("jobItems", {

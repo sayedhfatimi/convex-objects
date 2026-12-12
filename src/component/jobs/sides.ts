@@ -107,8 +107,9 @@ export function mismatch(
 /**
  * Whether a transfer's source is as it was when the item began (`begin`):
  * still ready, no replacement or content type change open, at the same
- * store and key with the same etag, and of the type the destination was
- * registered with (`destType`, pinned at `begin`). A copy or move of
+ * store and key with the same etag, and of the type it had then
+ * (`item.srcType`; an item begun before that was pinned compares with the
+ * type the destination was registered with, `destType`). A copy or move of
  * anything else would record bytes, or a type, that are neither version.
  * The type is checked apart from the etag: a self-copy with a new type
  * keeps a single-part object's etag (an MD5 of the same bytes).
@@ -118,6 +119,10 @@ export function sourceUnchanged(
   item: Doc<"jobItems">,
   destType: string | undefined,
 ): boolean {
+  const sameType =
+    item.srcType !== undefined
+      ? (object.contentType ?? null) === item.srcType
+      : destType === undefined || typeOf(object) === destType;
   return (
     object.status === "ready" &&
     object.replacing === undefined &&
@@ -125,7 +130,7 @@ export function sourceUnchanged(
     object.store === item.srcStore &&
     object.key === item.key &&
     object.etag === item.srcEtag &&
-    (destType === undefined || typeOf(object) === destType)
+    sameType
   );
 }
 
