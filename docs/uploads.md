@@ -178,6 +178,55 @@ A `replace` of an app-chosen key has a window of its own, whatever the provider.
 
 [`uploadLinks`](reference/uploads.md#uploadlinks) registers many uploads to app-chosen keys and signs a `PUT` for each, in order; `completeUpload({ ids })` reports a batch. One transaction takes at most 500. From an action, a longer list is split into transactions of 500, committed one by one, so a failure partway (a `KEY_TAKEN` in the third chunk, say) leaves the earlier chunks registered: their objects stay `pending`, holding quota, until their `pendingTtl` runs out and the sweep completes or discards them. The [worker outputs guide](guides/worker-outputs.md) shows a worker doing this.
 
+Each item may set its object's `expiresAt`. With `overwrite: true`, an item whose key already holds one of the owner's own `ready` objects, at a key your app chose, replaces that object instead of being refused: it keeps its id, and the provider overwrites it in place, as [`replace`](#replacing-an-object) does at an app key. Every other item registers a new upload, and a key held any other way (another owner's or tenant's object, a `pending` upload, a key the component chose) is still `KEY_TAKEN`:
+
+```ts
+/** Saves the caller's drafts by name: a name saved before is replaced, keeping its id. */
+export const saveDrafts = mutation({
+  args: {
+    files: v.array(
+      v.object({ name: v.string(), contentType: v.string(), size: v.number() }),
+    ),
+  },
+  handler: async (
+    ctx,
+    { files },
+  ): Promise<{ ids: ObjectId[]; targets: UploadTarget[] }> => {
+    const owner = await ownerOf(ctx);
+    return await objects.uploadLinks(ctx, {
+      store: "uploads",
+      owner,
+      overwrite: true, // the caller's own ready drafts become replaces
+      items: files.map(({ name, contentType, size }) => ({
+        key: `drafts/${owner}/${name}`,
+        contentType,
+        size,
+        expiresAt: Date.now() + 30 * 24 * 60 * 60_000,
+      })),
+    });
+  },
+});
+```
+
+`overwrite` is refused on an `immutable` store and with `plainPut`. An item it turns into a replace needs its `size`, and its `expiresAt` works as `replace`'s: from when the new version is verified, and left out, the object keeps the expiry it had.
+
+## Re-signing an upload
+
+An upload link lives for the store's [`uploadTtl`](reference/stores.md#storesuploadttl). When it runs out before the bytes are sent (a slow start, a retry after a long pause), [`uploadTarget`](reference/uploads.md#uploadtarget) gives the same upload a fresh target, for the same key, type and size, of the same kind as the first (plain, hardened, or a Convex upload URL):
+
+```ts
+/** A fresh link for the caller's upload whose link expired before the bytes were sent. */
+export const refreshUploadLink = mutation({
+  args: { id: v.string() },
+  handler: async (ctx, { id }): Promise<UploadTarget> => {
+    const owner = await ownerOf(ctx); // another owner's upload is NOT_FOUND
+    return await objects.uploadTarget(ctx, { id: id as ObjectId, owner });
+  },
+});
+```
+
+Only an upload that is `pending` and not yet reported gets one; a multipart upload doesn't (start a new one). The upload's `pendingTtl` is pushed back so the sweep waits for the new link. If the first `PUT` did land, a hardened link to a fresh key answers HTTP 412 to a second one: report the upload with `completeUpload` instead.
+
 ## Replacing an object
 
 `replace` starts a new version of a `ready` object and returns where it goes; report it with `completeUpload({ id })` as for an upload. The object keeps its id, and runs `onUploaded` with `replaced: true` once the new version is verified:

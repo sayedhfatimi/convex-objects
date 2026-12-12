@@ -18,6 +18,11 @@
 ### Changed
 
 - Types: `MoveInput.to` is `CopyInput["to"]`, and `AdoptInput.owner`'s query type answers `(string | AdoptOwner | null)[]`. An owner query typed as answering `(string | null)[]` still fits.
+- A key named twice in one `uploadLinks` call is refused before anything is registered (`KEY_TAKEN`, the message ending `(named twice in this batch)`), also across the transactions an action splits a long list into. `to.key` or `to.contentType` with a prefix `from` now throws `to.key and to.contentType are for a one-object copy, not a prefix one` (`move` for a move).
+
+### Docs
+
+- Uploads: re-signing an upload, and `overwrite` and per-item expiry in batches. Copy and move: a move to an exact key (rename). Adoption: tenants per key. Housekeeping: changing an expiry. The reference has `listPrefix`, `uploadTarget`, `AdoptOwner`, `ListPrefixInput` and `UploadTargetInput`.
 
 ## 0.2.1 — 2026-12-12
 

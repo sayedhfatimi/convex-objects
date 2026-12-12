@@ -103,6 +103,30 @@ export const archiveMove = mutation({
 - Under a quota, a move within one store counts the object twice until it finishes.
 - To change provider for a whole store, move its objects: [Changing provider](providers/changing-provider.md).
 
+### Move to an exact key
+
+A move of one object may name its exact new key (`to.key`) and a new content type (`to.contentType`), with the same rules and refusals at the call as a [copy to an exact key](#copy-to-an-exact-key): the key must be free in the destination store, the object's own key included. Within one store this renames the object, keeping its id:
+
+```ts
+/** Renames the caller's file in place: a move to an exact key in the same store, same id. */
+export const renameFile = mutation({
+  args: { id: v.string(), name: v.string() },
+  handler: async (ctx, { id, name }): Promise<string> => {
+    const { owner, store } = await requireMine(ctx, id);
+    const jobId = await objects.move(ctx, {
+      from: id as ObjectId,
+      to: { store, key: `users/${owner}/${name}` }, // refused if any object holds it
+    });
+    await ctx.db.insert("jobs", { owner, jobId });
+    return jobId;
+  },
+});
+```
+
+- The destination is registered at the call, so a taken key or a used-up quota throws there and no job starts.
+- Left out, `to.contentType` keeps the object's type, none included. With it, the object takes the new type once its bytes are verified at the new key.
+- An object at a key the component chose takes the key your app chose, so a later [`replace`](reference/uploads.md#replace) overwrites it in place.
+
 ## How the bytes travel
 
 - **Same provider, same access key:** the provider copies server-side (`CopyObject`, and `UploadPartCopy` for large objects where the provider has it). No bytes pass through Convex.

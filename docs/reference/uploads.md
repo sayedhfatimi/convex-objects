@@ -197,7 +197,20 @@ Re-sign an open upload: a fresh target for an upload whose link has expired, or 
 - If the first `PUT` did land, a hardened re-signed link that signs `If-None-Match: *` answers HTTP 412 to a second one. Call `completeUpload` instead: the bytes that are there are verified.
 - It re-signs only for the `owner` and `tenant` you pass: take them from `ctx.auth`, never from the caller's arguments.
 
-**See also:** [`createUpload`](#createupload), [`completeUpload`](#completeupload), [Uploads](../uploads.md).
+**Example:**
+
+```ts
+/** A fresh link for the caller's upload whose link expired before the bytes were sent. */
+export const refreshUploadLink = mutation({
+  args: { id: v.string() },
+  handler: async (ctx, { id }): Promise<UploadTarget> => {
+    const owner = await ownerOf(ctx); // another owner's upload is NOT_FOUND
+    return await objects.uploadTarget(ctx, { id: id as ObjectId, owner });
+  },
+});
+```
+
+**See also:** [`createUpload`](#createupload), [`completeUpload`](#completeupload), [Re-signing an upload](../uploads.md#re-signing-an-upload).
 
 ## `completeUpload`
 

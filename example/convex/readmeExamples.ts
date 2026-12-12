@@ -27,6 +27,7 @@ import {
 } from "convex/server";
 import { v } from "convex/values";
 import {
+  type AdoptOwner,
   type CheckReport,
   type CredentialsArgs,
   credentialsArgs,
@@ -489,6 +490,41 @@ export const startPlainUpload = mutation({
   },
 });
 
+/** A fresh link for the caller's upload whose link expired before the bytes were sent. */
+export const refreshUploadLink = mutation({
+  args: { id: v.string() },
+  handler: async (ctx, { id }): Promise<UploadTarget> => {
+    const owner = await ownerOf(ctx); // another owner's upload is NOT_FOUND
+    return await objects.uploadTarget(ctx, { id: id as ObjectId, owner });
+  },
+});
+
+/** Saves the caller's drafts by name: a name saved before is replaced, keeping its id. */
+export const saveDrafts = mutation({
+  args: {
+    files: v.array(
+      v.object({ name: v.string(), contentType: v.string(), size: v.number() }),
+    ),
+  },
+  handler: async (
+    ctx,
+    { files },
+  ): Promise<{ ids: ObjectId[]; targets: UploadTarget[] }> => {
+    const owner = await ownerOf(ctx);
+    return await objects.uploadLinks(ctx, {
+      store: "uploads",
+      owner,
+      overwrite: true, // the caller's own ready drafts become replaces
+      items: files.map(({ name, contentType, size }) => ({
+        key: `drafts/${owner}/${name}`,
+        contentType,
+        size,
+        expiresAt: Date.now() + 30 * 24 * 60 * 60_000,
+      })),
+    });
+  },
+});
+
 /** Starts a new version of the caller's file; finish it with `finishUpload`. Its id stays the same. */
 export const startReplace = mutation({
   args: { id: v.string(), contentType: v.string(), size: v.number() },
@@ -540,6 +576,18 @@ export const startScratchUpload = mutation({
       size,
       expiresAt: Date.now() + 24 * 60 * 60_000,
     });
+  },
+});
+
+/** Keeps the caller's file for `days` more from now, or for good with `null`. */
+export const keepFile = mutation({
+  args: { id: v.string(), days: v.union(v.number(), v.null()) },
+  handler: async (ctx, { id, days }): Promise<null> => {
+    await requireMine(ctx, id);
+    await objects.updateMetadata(ctx, id as ObjectId, {
+      expiresAt: days === null ? null : Date.now() + days * 24 * 60 * 60_000,
+    });
+    return null;
   },
 });
 
@@ -654,6 +702,20 @@ export const archiveMove = mutation({
   },
 });
 
+/** Renames the caller's file in place: a move to an exact key in the same store, same id. */
+export const renameFile = mutation({
+  args: { id: v.string(), name: v.string() },
+  handler: async (ctx, { id, name }): Promise<string> => {
+    const { owner, store } = await requireMine(ctx, id);
+    const jobId = await objects.move(ctx, {
+      from: id as ObjectId,
+      to: { store, key: `users/${owner}/${name}` }, // refused if any object holds it
+    });
+    await ctx.db.insert("jobs", { owner, jobId });
+    return jobId;
+  },
+});
+
 /** A job's progress, for the caller who started it; `null` for anyone else. */
 export const jobProgress = query({
   args: { jobId: v.string() },
@@ -746,6 +808,29 @@ export const legacyOwners = internalQuery({
     keys.map((key) => {
       const [, userId, ...file] = key.split("/");
       return userId && file.length > 0 ? userId : null;
+    }),
+});
+
+/** Registers `shared/`, where every tenant's files sit in one bucket: each key names its tenant. */
+export const adoptShared = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<string> =>
+    await objects.adopt(ctx, {
+      store: "uploads",
+      prefix: "shared/",
+      owner: internal.readmeExamples.sharedOwners,
+    }),
+});
+
+/** `shared/<tenant>/<userId>/<file>`: the owner and the key's own tenant. `null` skips a key. */
+export const sharedOwners = internalQuery({
+  args: { store: v.string(), keys: v.array(v.string()) },
+  handler: async (_ctx, { keys }): Promise<(AdoptOwner | null)[]> =>
+    keys.map((key) => {
+      const [, tenant, userId, ...file] = key.split("/");
+      return tenant && userId && file.length > 0
+        ? { owner: userId, tenant }
+        : null;
     }),
 });
 
@@ -853,6 +938,23 @@ export const teamUsage = query({
   handler: async (ctx): Promise<QuotaUsage | null> => {
     const { owner, tenant } = await memberOf(ctx);
     return await objects.usage(ctx, { store: "team", owner, tenant });
+  },
+});
+
+/** The tenant's registered files under one project, by key, a page at a time. */
+export const projectFiles = query({
+  args: { project: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (
+    ctx,
+    { project, paginationOpts },
+  ): Promise<PaginationResult<ObjectInfo>> => {
+    const { tenant } = await memberOf(ctx);
+    return await objects.listPrefix(ctx, {
+      store: "team",
+      prefix: `${tenant}/projects/${project}/`,
+      tenant,
+      paginationOpts,
+    });
   },
 });
 

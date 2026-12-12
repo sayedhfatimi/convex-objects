@@ -124,7 +124,7 @@ export const moveAllToArchive = internalMutation({
 });
 ```
 
-**See also:** [`copy`](#copy), [Move](../copy-and-move.md#move), [Changing provider](../providers/changing-provider.md).
+**See also:** [`copy`](#copy), [Move](../copy-and-move.md#move), [Move to an exact key](../copy-and-move.md#move-to-an-exact-key), [Changing provider](../providers/changing-provider.md).
 
 ## `copyToUrl`
 
@@ -341,7 +341,7 @@ export const adoptLegacy = internalMutation({
 });
 ```
 
-**See also:** [`reconcile`](#reconcile), [Adoption](../adoption.md).
+**See also:** [`reconcile`](#reconcile), [Adoption](../adoption.md), [Tenants per key](../adoption.md#tenants-per-key).
 
 ## `reconcile`
 

@@ -590,4 +590,117 @@ describe("README and topic-page samples", () => {
       await t.query(api.readmeExamples.assetUrl, { key: "logo.svg" }),
     ).toBeNull();
   });
+
+  test("refreshUploadLink re-signs the caller's open upload, and nobody else's", async () => {
+    const { ann, bob, send, settle, info } = setup();
+    const { id } = await ann.mutation(api.readmeExamples.startUpload, {
+      contentType: "text/plain",
+      size: 5,
+    });
+    const target = await ann.mutation(api.readmeExamples.refreshUploadLink, {
+      id,
+    });
+    await expect(
+      bob.mutation(api.readmeExamples.refreshUploadLink, { id }),
+    ).rejects.toThrow(/of this owner/);
+    await send(target, "hello", "text/plain");
+    await ann.mutation(api.readmeExamples.finishUpload, { id });
+    await settle();
+    expect(await info(id)).toMatchObject({ status: "ready", size: 5 });
+  });
+
+  test("saveDrafts replaces a draft saved before, keeping its id, and registers a new one", async () => {
+    const { ann, send, settle, info } = setup();
+    const first = await ann.mutation(api.readmeExamples.saveDrafts, {
+      files: [{ name: "a.txt", contentType: "text/plain", size: 1 }],
+    });
+    await send(first.targets[0] as UploadTarget, "a", "text/plain");
+    await ann.mutation(api.readmeExamples.finishUpload, {
+      id: first.ids[0] as string,
+    });
+    await settle();
+    const again = await ann.mutation(api.readmeExamples.saveDrafts, {
+      files: [
+        { name: "a.txt", contentType: "text/plain", size: 2 },
+        { name: "b.txt", contentType: "text/plain", size: 1 },
+      ],
+    });
+    expect(again.ids[0]).toBe(first.ids[0]);
+    expect(await info(again.ids[1] as string)).toMatchObject({
+      key: "drafts/ann/b.txt",
+      status: "pending",
+    });
+    expect(await info(again.ids[0] as string)).toMatchObject({
+      status: "replacing",
+    });
+  });
+
+  test("keepFile sets, then clears, the caller's file's expiry", async () => {
+    const { ann, bob, info, annFile } = setup();
+    const id = await annFile();
+    const at = Date.now();
+    await ann.mutation(api.readmeExamples.keepFile, { id, days: 2 });
+    const expiresAt = (await info(id))?.expiresAt as number;
+    expect(expiresAt - (at + 48 * HOUR)).toBeGreaterThanOrEqual(0);
+    expect(expiresAt - (at + 48 * HOUR)).toBeLessThan(1000);
+    await expect(
+      bob.mutation(api.readmeExamples.keepFile, { id, days: null }),
+    ).rejects.toThrow(/no such file/);
+    await ann.mutation(api.readmeExamples.keepFile, { id, days: null });
+    expect((await info(id))?.expiresAt).toBeUndefined();
+  });
+
+  test("renameFile moves the caller's file to a key of their own, same id", async () => {
+    const { ann, info, settle, annFile } = setup();
+    const id = await annFile();
+    await ann.mutation(api.readmeExamples.renameFile, {
+      id,
+      name: "renamed.txt",
+    });
+    await settle();
+    expect(await info(id)).toMatchObject({
+      key: "users/ann/renamed.txt",
+      status: "ready",
+    });
+  });
+
+  test("adoptShared gives each key the owner and tenant it names", async () => {
+    const { t, fake, settle } = setup();
+    await fake.put({}, "shared/acme/user-9/a.txt", "a", { contentLength: 1 });
+    await fake.put({}, "shared/stray.txt", "b", { contentLength: 1 });
+    const jobId = await t.mutation(internal.readmeExamples.adoptShared, {});
+    await settle();
+    expect(
+      await t.run((ctx) =>
+        objects.getByKey(ctx, "uploads", "shared/acme/user-9/a.txt", "acme"),
+      ),
+    ).toMatchObject({ owner: "user-9", tenant: "acme", origin: "adopted" });
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 1, skipped: 1 },
+    });
+  });
+
+  test("projectFiles lists the tenant's files under one project, by key", async () => {
+    const { t, as, send, settle, join } = setup();
+    await join("dee", "acme");
+    const dee = as("dee");
+    for (const name of ["projects/p1/b.txt", "projects/p1/a.txt", "x.txt"]) {
+      const { id, target } = await dee.mutation(
+        api.readmeExamples.startTeamUpload,
+        { name, contentType: "text/plain", size: 1 },
+      );
+      await send(target, "a", "text/plain");
+      await t.run((ctx) => objects.completeUpload(ctx, { id: id as ObjectId }));
+    }
+    await settle();
+    const page = await dee.query(api.readmeExamples.projectFiles, {
+      project: "p1",
+      paginationOpts: { numItems: 10, cursor: null },
+    });
+    expect(page.page.map((o: ObjectInfo) => o.key)).toEqual([
+      "acme/projects/p1/a.txt",
+      "acme/projects/p1/b.txt",
+    ]);
+  });
 });
