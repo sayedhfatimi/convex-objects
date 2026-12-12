@@ -49,6 +49,8 @@ export default defineSchema({
      * it is cleaned once more then.
      */
     linkIssuedAt: v.optional(v.number()),
+    /** The upload's link was signed plain (`plainPut`): a re-signed link is too. */
+    plainLink: v.optional(v.literal(true)),
     expiresAt: v.optional(v.number()),
     deletedAt: v.optional(v.number()),
     failure: v.optional(v.string()),

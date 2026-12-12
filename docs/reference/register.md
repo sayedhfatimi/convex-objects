@@ -109,6 +109,42 @@ export const myObjects = query({
 
 **See also:** [`get`](#get), [`listProvider`](server-side.md#listprovider).
 
+## `listPrefix`
+
+```ts
+listPrefix(ctx: QueryCtx | MutationCtx | ActionCtx, input: ListPrefixInput): Promise<PaginationResult<ObjectInfo>>;
+```
+
+The registered objects whose key starts with a prefix, of one tenant, a page at a time, in key order and every status. It works from a query, a mutation or an action.
+
+**Parameters:**
+
+- `ctx` (`QueryCtx | MutationCtx | ActionCtx`), required.
+- `input` ([`ListPrefixInput`](types.md#listprefixinput)), required. Its fields:
+  - `store` (`string`), required. A store name from the `stores` option.
+  - `prefix` (`string`), required. An absolute key prefix: `""` lists the whole store, and any other prefix must be under the store's [`keyPrefix`](stores.md#storeskeyprefix).
+  - `tenant` (`string`), optional. Whose objects to list. Without it, only objects without a tenant, as lookups by key see them.
+  - `paginationOpts` (`PaginationOptions`), required. Convex's pagination options, `{ numItems, cursor }`.
+
+**Returns:** `Promise<PaginationResult<ObjectInfo>>`: Convex's page shape, `{ page, isDone, continueCursor }`, with each object as an [`ObjectInfo`](types.md#objectinfo).
+
+**Errors:**
+
+- `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
+- `is not supported by this store`: the store is on Convex storage, whose keys are storage ids. The code is `CAPABILITY`, with `data.capability` `appKeys`.
+- `invalid prefix: "`: `prefix` is not `""` and not under the store's `keyPrefix`. The code is `KEY_INVALID`.
+
+**Behaviour:**
+
+- It reads the register, never the provider: what [`listProvider`](server-side.md#listprovider) lists may hold bytes nobody registered, and miss objects whose bytes are gone.
+- Every status is listed, as [`list`](#list) lists them: `pending`, `failed` and tombstones too, until a tombstone is purged. Of the objects ever registered at one key for the tenant, each is listed.
+- Objects come in key order. A page may hold fewer objects than `numItems`, even none, while `isDone` is `false`: the other tenants' objects in the range are read and left out. Keep paging with `continueCursor` until `isDone`.
+- The row a move leaves behind is never listed.
+- On a store with a `keyPrefix`, every key starts with it, so `""` and the `keyPrefix` itself list the same objects.
+- It lists any tenant you pass: decide first whether the caller may see that tenant's objects.
+
+**See also:** [`list`](#list), [`deletePrefix`](server-side.md#deleteprefix), [`listProvider`](server-side.md#listprovider).
+
 ## `usage`
 
 ```ts
@@ -161,7 +197,7 @@ export const teamUsage = query({
 updateMetadata(ctx: MutationCtx | ActionCtx, ref: ObjectRef, input: UpdateMetadataInput): Promise<void>;
 ```
 
-Replace a `ready` object's app metadata, change its content type, or both. It works from a mutation or an action.
+Replace a `ready` object's app metadata, change its content type, set or clear its expiry, or any of these at once. It works from a mutation or an action.
 
 **Parameters:**
 
@@ -170,8 +206,9 @@ Replace a `ready` object's app metadata, change its content type, or both. It wo
 - `input` ([`UpdateMetadataInput`](types.md#updatemetadatainput)), required. Its fields:
   - `metadata` (`Record<string, unknown>`), optional. The object's new app metadata, replacing the old whole. Left out, it stays as it is.
   - `contentType` (`string`), optional. A new content type. Left out, or the same type as now, the type stays as it is. While a type change is in progress, "now" is the type on its way.
+  - `expiresAt` (`number | null`), optional. When the object is deleted, in epoch milliseconds, or `null` to clear its expiry. Left out, the expiry stays as it is.
 
-**Returns:** `Promise<void>`, once the metadata is written and any type change is queued.
+**Returns:** `Promise<void>`, once the metadata and expiry are written and any type change is queued.
 
 **Errors:**
 
@@ -191,6 +228,8 @@ Replace a `ready` object's app metadata, change its content type, or both. It wo
 - A type change is written on the provider by a server-side copy of the object onto itself with the new type (and the store's `cacheControl`), queued in the background. The object takes the new type, and the copy's ETag, once the copy succeeds. If its retries run out, the type is unchanged and `failure` says why, starting `the content type change failed: `.
 - One type change runs at a time. Until it has succeeded or failed, another type change throws `NOT_READY`, and so do [`replace`](uploads.md#replace), a [`put`](server-side.md#put) to the object's key, [`restoreFromUrl`](jobs.md#restorefromurl), and a [`copy`](jobs.md#copy) or [`move`](jobs.md#move) of the object (its item fails). A copy or move that began before the change fails its item when it finishes, even if the change has completed by then, as for a source replaced mid-transfer; a restore that began before it fails before writing. Deleting the object is not refused.
 - An object [`adopt`](jobs.md#adopt) registered has no `contentType`; this is how to give it one.
+- A new `expiresAt` is written in the call's own transaction, and the object is deleted at that time, as [`delete`](#delete) deletes it. A time already past deletes it at once, in the background. A cleared expiry, or one moved later, leaves the object in place past its old time. The store's [`expireAfter`](stores.md#storesexpireafter) is not applied again.
+- An expiry is allowed on an [`immutable`](stores.md#storesimmutable) store: the object is deleted then, and its key stays taken.
 
 **See also:** [`ObjectInfo`](types.md#objectinfo), [Adoption](../adoption.md#adopt-what-is-already-there).
 

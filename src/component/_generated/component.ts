@@ -1123,6 +1123,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             >;
           };
           contentType?: string;
+          expiresAt?: number | null;
           metadata?: Record<string, any>;
           ref: string | { key: string; store: string; tenant?: string };
         },
@@ -1176,6 +1177,127 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             numItems: number;
           };
           store?: string;
+          tenant?: string;
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            contentType?: string;
+            createdAt: number;
+            declaredSize?: number;
+            deletedAt?: number;
+            etag?: string;
+            expiresAt?: number;
+            failure?: string;
+            id: string;
+            key?: string;
+            metadata?: Record<string, any>;
+            origin: "upload" | "put" | "copy" | "adopted" | "url";
+            owner: string;
+            readyAt?: number;
+            size?: number;
+            status:
+              | "pending"
+              | "ready"
+              | "replacing"
+              | "deleting"
+              | "deleted"
+              | "failed";
+            store: string;
+            tenant?: string;
+          }>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        },
+        Name
+      >;
+      listPrefix: FunctionReference<
+        "query",
+        "internal",
+        {
+          config: {
+            credentialsHandle: string;
+            hash: string;
+            onDeletedHandle?: string;
+            onUploadedHandle?: string;
+            stores: Record<
+              string,
+              {
+                accept?: Array<string>;
+                accountId?: string;
+                addressing?: "path" | "virtual";
+                bucket?: string;
+                cacheControl?: string;
+                capabilities?: {
+                  appKeys?: boolean;
+                  batchDelete?: boolean;
+                  conditionalPut?: boolean;
+                  corsReadable?: boolean;
+                  expiringLinks?: boolean;
+                  list?: boolean;
+                  maxLinkTtl?: number;
+                  maxSinglePut?: number;
+                  multipart?:
+                    | false
+                    | {
+                        equalParts: boolean;
+                        maxPart: number;
+                        maxParts: number;
+                        minPart: number;
+                      };
+                  publicUrls?: boolean;
+                  responseOverrides?: boolean;
+                  serverSideCopy?: boolean;
+                  signedContentLength?: boolean;
+                  signedContentType?: boolean;
+                  storedHeaders?: boolean;
+                  uploadPartCopy?: boolean;
+                };
+                endpoint?: string;
+                expireAfter?: number;
+                immutable: boolean;
+                jurisdiction?: "eu" | "fedramp";
+                keyPrefix: string;
+                linkTtl: number;
+                maxSize?: number;
+                multipartThreshold: number;
+                partSize: number;
+                pendingTtl: number;
+                provider:
+                  | "s3"
+                  | "r2"
+                  | "b2"
+                  | "minio"
+                  | "maxio"
+                  | "spaces"
+                  | "wasabi"
+                  | "railway"
+                  | "gcs"
+                  | "custom"
+                  | "convex";
+                publicBaseUrl?: string;
+                quota?: {
+                  perOwner?: { bytes?: number; count?: number };
+                  perTenant?: { bytes?: number; count?: number };
+                };
+                region?: string;
+                streamCopyMax: number;
+                tombstoneRetention: number;
+                uploadTtl: number;
+              }
+            >;
+          };
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+          prefix: string;
+          store: string;
           tenant?: string;
         },
         {
@@ -2124,7 +2246,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             >;
           };
-          items: Array<{ contentType?: string; key: string; size?: number }>;
+          items: Array<{
+            contentType?: string;
+            expiresAt?: number;
+            key: string;
+            size?: number;
+          }>;
+          overwrite?: boolean;
           owner: string;
           plainPut?: boolean;
           store: string;
@@ -2253,6 +2381,101 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { kind: "convex"; url: string };
         },
+        Name
+      >;
+      uploadTarget: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            credentialsHandle: string;
+            hash: string;
+            onDeletedHandle?: string;
+            onUploadedHandle?: string;
+            stores: Record<
+              string,
+              {
+                accept?: Array<string>;
+                accountId?: string;
+                addressing?: "path" | "virtual";
+                bucket?: string;
+                cacheControl?: string;
+                capabilities?: {
+                  appKeys?: boolean;
+                  batchDelete?: boolean;
+                  conditionalPut?: boolean;
+                  corsReadable?: boolean;
+                  expiringLinks?: boolean;
+                  list?: boolean;
+                  maxLinkTtl?: number;
+                  maxSinglePut?: number;
+                  multipart?:
+                    | false
+                    | {
+                        equalParts: boolean;
+                        maxPart: number;
+                        maxParts: number;
+                        minPart: number;
+                      };
+                  publicUrls?: boolean;
+                  responseOverrides?: boolean;
+                  serverSideCopy?: boolean;
+                  signedContentLength?: boolean;
+                  signedContentType?: boolean;
+                  storedHeaders?: boolean;
+                  uploadPartCopy?: boolean;
+                };
+                endpoint?: string;
+                expireAfter?: number;
+                immutable: boolean;
+                jurisdiction?: "eu" | "fedramp";
+                keyPrefix: string;
+                linkTtl: number;
+                maxSize?: number;
+                multipartThreshold: number;
+                partSize: number;
+                pendingTtl: number;
+                provider:
+                  | "s3"
+                  | "r2"
+                  | "b2"
+                  | "minio"
+                  | "maxio"
+                  | "spaces"
+                  | "wasabi"
+                  | "railway"
+                  | "gcs"
+                  | "custom"
+                  | "convex";
+                publicBaseUrl?: string;
+                quota?: {
+                  perOwner?: { bytes?: number; count?: number };
+                  perTenant?: { bytes?: number; count?: number };
+                };
+                region?: string;
+                streamCopyMax: number;
+                tombstoneRetention: number;
+                uploadTtl: number;
+              }
+            >;
+          };
+          id: string;
+          owner: string;
+          tenant?: string;
+        },
+        | {
+            expiresAt: number;
+            headers: Record<string, string>;
+            kind: "put";
+            url: string;
+          }
+        | {
+            expiresAt: number;
+            kind: "multipart";
+            partSize: number;
+            parts: Array<{ partNumber: number; url: string }>;
+          }
+        | { kind: "convex"; url: string },
         Name
       >;
     };

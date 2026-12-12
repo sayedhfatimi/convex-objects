@@ -19,6 +19,7 @@ import type {
   JobItemStatus,
   JobStatus,
   ListArgs,
+  ListPrefixInput,
   ListProviderInput,
   MoveInput,
   ObjectId,
@@ -35,6 +36,7 @@ import type {
   UploadedEvent,
   UploadLinksInput,
   UploadTarget,
+  UploadTargetInput,
   UrlTarget,
 } from "../../src/client/index.js";
 import type { ComponentApi } from "../../src/component/_generated/component.js";
@@ -53,6 +55,7 @@ interface ObjectsMethods {
   createUpload(ctx: MutationCtx | ActionCtx, input: CreateUploadInput): Promise<{ id: ObjectId; target: UploadTarget }>;
   completeUpload(ctx: MutationCtx | ActionCtx, input: CompleteUploadInput): Promise<void>;
   uploadLinks(ctx: MutationCtx | ActionCtx, input: UploadLinksInput): Promise<{ ids: ObjectId[]; targets: UploadTarget[] }>;
+  uploadTarget(ctx: MutationCtx | ActionCtx, input: UploadTargetInput): Promise<UploadTarget>;
   replace(ctx: MutationCtx | ActionCtx, ref: ObjectRef, input: ReplaceInput): Promise<{ id: ObjectId; target: UploadTarget }>;
   updateMetadata(ctx: MutationCtx | ActionCtx, ref: ObjectRef, input: UpdateMetadataInput): Promise<void>;
   delete(ctx: MutationCtx | ActionCtx, ref: ObjectRef): Promise<void>;
@@ -78,6 +81,7 @@ interface ObjectsMethods {
   job(ctx: QueryCtx | MutationCtx | ActionCtx, jobId: string): Promise<JobStatus | null>;
   jobItems(ctx: QueryCtx | MutationCtx | ActionCtx, jobId: string, args: { status?: JobItemStatus; paginationOpts: PaginationOptions }): Promise<PaginationResult<JobItem>>;
   list(ctx: QueryCtx | MutationCtx | ActionCtx, args: ListArgs): Promise<PaginationResult<ObjectInfo>>;
+  listPrefix(ctx: QueryCtx | MutationCtx | ActionCtx, input: ListPrefixInput): Promise<PaginationResult<ObjectInfo>>;
   usage(ctx: QueryCtx | MutationCtx | ActionCtx, args: { store: string; owner: string; tenant?: string }): Promise<QuotaUsage | null>;
 }
 

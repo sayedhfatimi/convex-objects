@@ -426,13 +426,30 @@ export type UploadLinksInput = {
 } & (
   | {
       /** `size` may be left out only on a store without a quota. */
-      items: { key: string; contentType: string; size?: number }[];
+      items: {
+        key: string;
+        contentType: string;
+        size?: number;
+        /** When the object is deleted (ms since the epoch), as `CreateUploadInput.expiresAt`. */
+        expiresAt?: number;
+      }[];
       /** Every link signs only `host`; refused as `CreateUploadInput.plainPut` is. */
       plainPut?: boolean;
+      /**
+       * An item whose key holds a `ready` object of the same owner at an
+       * app-chosen key replaces it, keeping its id. Refused on an
+       * `immutable` store and with `plainPut`.
+       */
+      overwrite?: boolean;
     }
   | {
       /** A type may be left out of an item: see `CreateUploadInput.contentType`. */
-      items: { key: string; contentType?: string; size?: number }[];
+      items: {
+        key: string;
+        contentType?: string;
+        size?: number;
+        expiresAt?: number;
+      }[];
       plainPut: true;
     }
 );
@@ -441,6 +458,22 @@ export type UploadLinksInput = {
 The argument of [`uploadLinks`](uploads.md#uploadlinks). Each field is documented there, with its rules and defaults.
 
 **See also:** [`uploadLinks`](uploads.md#uploadlinks).
+
+### `UploadTargetInput`
+
+```ts
+export type UploadTargetInput = {
+  id: ObjectId;
+  /** From the app's own authorisation: another owner's upload is `NOT_FOUND`. */
+  owner: string;
+  /** Matched exactly; none: only an upload without a tenant. */
+  tenant?: string;
+};
+```
+
+The argument of [`uploadTarget`](uploads.md#uploadtarget). Each field is documented there.
+
+**See also:** [`uploadTarget`](uploads.md#uploadtarget).
 
 ### `CompleteUploadInput`
 
@@ -488,6 +521,8 @@ export type UpdateMetadataInput = {
   metadata?: Record<string, unknown>;
   /** A new content type, written on the provider by a server-side copy. */
   contentType?: string;
+  /** When the object is deleted (ms since the epoch); `null` clears its expiry. */
+  expiresAt?: number | null;
 };
 ```
 
@@ -565,6 +600,23 @@ The argument of [`list`](register.md#list). Each field is documented there, with
 
 **See also:** [`list`](register.md#list).
 
+### `ListPrefixInput`
+
+```ts
+export type ListPrefixInput = {
+  store: string;
+  /** An absolute key prefix: `""` for the whole store, else under the store's `keyPrefix`. */
+  prefix: string;
+  /** None: only tenantless objects, as key lookups. */
+  tenant?: string;
+  paginationOpts: PaginationOptions;
+};
+```
+
+The argument of [`listPrefix`](register.md#listprefix). Each field is documented there, with its rules and defaults.
+
+**See also:** [`listPrefix`](register.md#listprefix).
+
 ### `ListProviderInput`
 
 ```ts
@@ -624,11 +676,11 @@ The argument of [`copy`](jobs.md#copy). Each field is documented with `copy`.
 ```ts
 export type MoveInput = {
   from: CopyInput["from"];
-  to: { store: string; keyPrefix?: string };
+  to: CopyInput["to"];
 };
 ```
 
-The argument of [`move`](jobs.md#move): as [`CopyInput`](#copyinput) without `owner`, `to.key` or `to.contentType`, since a move keeps the object's owner and type. Each field is documented with `move`.
+The argument of [`move`](jobs.md#move): as [`CopyInput`](#copyinput) without `owner`, since a move keeps the object's owner. A one-object move may name the object's exact new key (`to.key`) and its new content type (`to.contentType`); left out, it keeps its type. Each field is documented with `move`.
 
 **See also:** [`move`](jobs.md#move), [`CopyInput`](#copyinput).
 
@@ -662,6 +714,16 @@ The argument of [`createFromUrl`](jobs.md#createfromurl). Each field is document
 
 **See also:** [`createFromUrl`](jobs.md#createfromurl).
 
+### `AdoptOwner`
+
+```ts
+export type AdoptOwner = { owner: string; tenant?: string | null };
+```
+
+What an [`adopt`](jobs.md#adopt) owner query may answer for a key instead of a plain owner: the key's `owner`, and its `tenant`, which replaces the job's `tenant` for that key. `tenant: null` makes the key's object tenantless; left out, the key takes the job's `tenant`.
+
+**See also:** [`AdoptInput`](#adoptinput), [`adopt`](jobs.md#adopt).
+
 ### `AdoptInput`
 
 ```ts
@@ -670,8 +732,9 @@ export type AdoptInput = {
   prefix: string;
   /**
    * A fixed owner, or the app's internal query mapping a batch of keys (at
-   * most 250) to their owners, `null` to skip a key. Decided by the app's
-   * own rules, never from client arguments.
+   * most 250) to their owners (or an `AdoptOwner`, to give the key its own
+   * tenant), `null` to skip a key. Decided by the app's own rules, never
+   * from client arguments.
    */
   owner:
     | string
@@ -679,7 +742,7 @@ export type AdoptInput = {
         "query",
         "internal",
         { store: string; keys: string[] },
-        (string | null)[]
+        (string | AdoptOwner | null)[]
       >;
   /** The adopted objects' tenant, and whose rows the job reports missing. */
   tenant?: string;

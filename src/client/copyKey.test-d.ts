@@ -10,11 +10,8 @@ test("copy's to takes an exact key and a content type", () => {
   }>();
 });
 
-test("move's input keeps the narrow to, and no owner", () => {
-  expectTypeOf<MoveInput["to"]>().toEqualTypeOf<{
-    store: string;
-    keyPrefix?: string;
-  }>();
+test("move's to is copy's, and it takes no owner", () => {
+  expectTypeOf<MoveInput["to"]>().toEqualTypeOf<CopyInput["to"]>();
   expectTypeOf<MoveInput["from"]>().toEqualTypeOf<CopyInput["from"]>();
   expectTypeOf<keyof MoveInput>().toEqualTypeOf<"from" | "to">();
   expectTypeOf<Parameters<Objects["move"]>[1]>().toEqualTypeOf<MoveInput>();

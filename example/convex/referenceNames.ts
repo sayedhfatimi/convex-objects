@@ -24,6 +24,7 @@ export const OBJECTS_MEMBERS = [
   "createUpload",
   "completeUpload",
   "uploadLinks",
+  "uploadTarget",
   "replace",
   "updateMetadata",
   "delete",
@@ -49,6 +50,7 @@ export const OBJECTS_MEMBERS = [
   "job",
   "jobItems",
   "list",
+  "listPrefix",
   "usage",
 ] as const;
 
@@ -97,6 +99,7 @@ export const CONTEXTS = {
   createUpload: "mutation or action",
   completeUpload: "mutation or action",
   uploadLinks: "mutation or action",
+  uploadTarget: "mutation or action",
   replace: "mutation or action",
   updateMetadata: "mutation or action",
   delete: "mutation or action",
@@ -122,6 +125,7 @@ export const CONTEXTS = {
   job: "query, mutation or action",
   jobItems: "query, mutation or action",
   list: "query, mutation or action",
+  listPrefix: "query, mutation or action",
   usage: "query, mutation or action",
 } as const;
 
