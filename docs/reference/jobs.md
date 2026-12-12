@@ -98,7 +98,7 @@ Start moving one object, or every registered object under a prefix, to a store, 
 
 **Returns:** `Promise<string>`: the job's id.
 
-**Errors:** as for [`copy`](#copy) (a move's messages name a `move`), and this:
+**Errors:** as for [`copy`](#copy) (the refusal of a prefix `from` names a `move`), and this:
 
 - `a move keeps the object's owner: pass no owner`: an `owner` was passed anyway. A plain `Error`.
 

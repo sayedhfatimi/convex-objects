@@ -119,6 +119,7 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
 - `named twice in this batch`: two items name the same key. The code is `KEY_TAKEN`; the message reads `key "<key>" is already registered in store "<store>" (named twice in this batch)`.
 - `uploadLinks can't overwrite its objects`: `overwrite` on an [`immutable`](stores.md#storesimmutable) store. The code is `IMMUTABLE`.
 - `overwrite and plainPut can't be combined`: both were passed. A plain `Error`.
+- `expiresAt must be a finite time`: an item's `expiresAt` is `NaN` or infinite. A plain `Error`.
 - `overwrites an object, so it needs its size`: with `overwrite`, an item that replaces an object has no `size`. A plain `Error`, checked before the quota's rule that every item needs a size.
 - `a content type change is in progress`: with `overwrite`, an item's object has a type change through [`updateMetadata`](register.md#updatemetadata) still queued or running. The code is `NOT_READY`.
 
@@ -128,6 +129,7 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
 - Each new item's link is hardened as `createUpload`'s is; a replaced item's is signed as [`replace`](#replace)'s is at a key your app chose (never `If-None-Match`), under the store declaration the object was registered with. Every link lives for the store's `uploadTtl`.
 - Report the batch with `completeUpload({ ids })`.
 - With `overwrite`, a replaced item works as [`replace`](#replace) does at an app-chosen key: the provider overwrites in place, the object is `replacing` and gets no link until the new version is verified, and the quota holds the larger of the old and new sizes meanwhile. A new item is counted in the quota as without `overwrite`, and a replaced one is not counted again.
+- An item `overwrite` turned into a replace is re-signed by calling [`replace`](#replace) on its id, not [`uploadTarget`](#uploadtarget); calling `uploadLinks` again for its key is `KEY_TAKEN` while the replacement is open.
 - With `overwrite`, a key still taken by anything other than your own `ready` object is `KEY_TAKEN` as before: another owner's or another tenant's object, one that is not `ready` (a `pending` upload of your own included), or one at a key the component chose. So is a key that two items of the batch name.
 
 **Example:**
@@ -184,14 +186,15 @@ Re-sign an open upload: a fresh target for an upload whose link has expired, or 
 
 - `of this owner and tenant`: `id` names no upload of this `owner` and `tenant`: unknown, or another owner's or tenant's. The code is `NOT_FOUND`; the message reads `no upload with id <id> of this owner and tenant`.
 - `only a pending upload can be re-signed`: the object is not `pending` (it is `ready`, `failed` or deleted, or a replacement of it is open). The code is `NOT_READY`.
-- `only an upload can be re-signed`: the object is a copy's or a move's destination. The code is `NOT_READY`.
+- `only an upload can be re-signed`: the object was not made by an upload link: a copy's or a move's destination, a [`put`](server-side.md#put) or a [`createFromUrl`](jobs.md#createfromurl). The code is `NOT_READY`.
 - `has been reported: it is being verified`: [`completeUpload`](#completeupload) was called for it, or the sweep took it up. The code is `NOT_READY`.
 - `is not supported by this store`: the upload is multipart. The code is `CAPABILITY`, with `data.capability` `multipart`; the message reads `re-signing a multipart upload is not supported by this store (multipart)`. Start a new upload instead.
 - `credentials callback failed`: your [`credentials`](hooks.md#credentials) query threw. The code is `CREDENTIALS`.
 
 **Behaviour:**
 
-- Only an upload that is `pending` and not yet reported to [`completeUpload`](#completeupload) gets a new target. A copy's or a move's destination, a replacement and a multipart upload do not.
+- Only an upload that is `pending` and not yet reported to [`completeUpload`](#completeupload) gets a new target. A copy's or a move's destination, a replacement (an item [`uploadLinks`](#uploadlinks) turned into one with `overwrite` included) and a multipart upload do not. Re-sign a replacement not yet reported by calling [`replace`](#replace) again: it supersedes the first.
+- A `plainPut` upload created before 0.3.0 has no record that its link was plain, so it is re-signed hardened.
 - A new S3 link lives for the store's [`uploadTtl`](stores.md#storesuploadttl) from this call. The upload's [`pendingTtl`](stores.md#storespendingttl) is pushed back so it ends no sooner than `uploadTtl` from this call, and the sweep waits for the new link as for the first. Each call pushes it back again. A Convex upload URL lives as long as Convex lets it, which may outlast `uploadTtl`: report the upload before its pushed-back `pendingTtl` ends, or the sweep discards it.
 - The link is signed with the store declaration and credentials the upload was created under, and its headers are the first link's: the declared `content-type` (and `content-disposition`) and the declared size as `content-length`. It signs `If-None-Match: *` (`conditionalPut`) when the key is the component's, or no other object has been registered at it: as the first link did, unless an earlier object's row at the key has been purged since.
 - If the first `PUT` did land, a hardened re-signed link that signs `If-None-Match: *` answers HTTP 412 to a second one. Call `completeUpload` instead: the bytes that are there are verified.
