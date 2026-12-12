@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { adapterFor } from "../providers/registry.js";
 import { capabilityError } from "../providers/s3/errors.js";
 import { ObjectsError, type ObjectsErrorData } from "../shared/types.js";
+import { checkExpiresAt } from "../shared/units.js";
 import {
   vObjectRef,
   vRuntimeConfig,
@@ -54,12 +55,7 @@ export const updateMetadata = mutation({
   returns: v.null(),
   handler: async (ctx, { config, ref, metadata, contentType, expiresAt }) => {
     await recordConfig(ctx, config);
-    // `v.number()` admits NaN and ±Infinity, which no schedule can take.
-    if (typeof expiresAt === "number" && !Number.isFinite(expiresAt)) {
-      throw new Error(
-        `expiresAt must be a finite time (ms since the epoch), got ${expiresAt}`,
-      );
-    }
+    checkExpiresAt(expiresAt);
     if (contentType !== undefined) checkTypeLength(contentType);
     const row = await resolveRef(ctx, ref);
     if (row === null) {

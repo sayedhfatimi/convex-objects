@@ -6,6 +6,7 @@ import {
   type RuntimeConfig,
   type UploadTarget,
 } from "../shared/types.js";
+import { checkExpiresAt } from "../shared/units.js";
 import {
   vObjectRef,
   vRuntimeConfig,
@@ -130,6 +131,7 @@ export async function openReplacement(
 ) {
   const { config, ref, contentType, size, expiresAt } = args;
   await recordConfig(ctx, config);
+  checkExpiresAt(expiresAt);
   const row = await resolveRef(ctx, ref);
   if (row === null) {
     throw new ObjectsError("NOT_FOUND", `no object at ${describeRef(ref)}`);

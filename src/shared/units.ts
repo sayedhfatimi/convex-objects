@@ -47,3 +47,15 @@ export function parseDuration(input: string | number): number {
   }
   return Math.round(seconds);
 }
+
+/**
+ * Throws a plain `Error` for an `expiresAt` that is no finite time:
+ * `v.number()` admits `NaN` and `±Infinity`, which no schedule can take.
+ */
+export function checkExpiresAt(expiresAt: number | null | undefined): void {
+  if (typeof expiresAt === "number" && !Number.isFinite(expiresAt)) {
+    throw new Error(
+      `expiresAt must be a finite time (ms since the epoch), got ${expiresAt}`,
+    );
+  }
+}
