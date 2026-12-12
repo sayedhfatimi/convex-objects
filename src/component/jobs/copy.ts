@@ -263,16 +263,20 @@ export const copy = mutation({
       throw new Error("a move keeps the object's owner: pass no owner");
     }
     const exact = to.key !== undefined || to.contentType !== undefined;
+    const kind = keepSource ? "copy" : "move";
     if (to.key !== undefined && to.keyPrefix !== undefined) {
       throw new Error("pass to.key or to.keyPrefix, not both");
     }
     if (exact && isPrefix(from)) {
       throw new Error(
-        `to.key and to.contentType are for a one-object ${keepSource ? "copy" : "move"}, not a prefix one`,
+        `to.key and to.contentType are for a one-object ${kind}, not a prefix ${kind}`,
       );
     }
     if (to.key !== undefined && !dest.caps.appKeys) {
-      throw capabilityError("appKeys", "copying to a chosen key");
+      throw capabilityError(
+        "appKeys",
+        `${keepSource ? "copying" : "moving"} to a chosen key`,
+      );
     }
     if (to.keyPrefix !== undefined) {
       if (!dest.caps.appKeys) {
@@ -290,7 +294,6 @@ export const copy = mutation({
       to,
       ...(owner === undefined ? {} : { owner }),
     };
-    const kind = keepSource ? "copy" : "move";
     if (isPrefix(from)) {
       storeOf(config, from.store);
       // Destination keys inside the source range would be read again by a

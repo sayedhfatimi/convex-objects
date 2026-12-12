@@ -578,16 +578,16 @@ describe("a listing gone stale before the step registers it", () => {
     ).toMatchObject({ owner: "o", tenant: "t1" });
   });
 
-  test("a malformed object answer fails the job as a wrong count does", async () => {
-    const answers: unknown[] = [
-      { owner: 5 },
-      { tenant: "t1" },
-      { owner: "a", tenant: 3 },
-      { owner: "a", tenantId: "t1" },
-      [],
-      7,
+  test("a malformed answer fails the job, naming the key and what is wrong", async () => {
+    const answers: [unknown, RegExp][] = [
+      [{ owner: 5 }, /"owner" is not a string/],
+      [{ tenant: "t1" }, /"owner" is not a string/],
+      [{ owner: "a", tenant: 3 }, /"tenant" is not a string or null/],
+      [{ owner: "a", tenantId: "t1" }, /"tenantId" is not "owner" or "tenant"/],
+      [[], /not a string, \{ owner, tenant\? \} or null/],
+      [7, /not a string, \{ owner, tenant\? \} or null/],
     ];
-    for (const answer of answers) {
+    for (const [answer, why] of answers) {
       const { t, fake, objects, rows, settle } = setup({ files: minio });
       seed(fake.objects, "u/a.bin", 2, 1);
       script.owners = () => [answer];
@@ -598,7 +598,11 @@ describe("a listing gone stale before the step registers it", () => {
       expect(await rows("objects")).toEqual([]);
       const job = await t.run((ctx) => objects.job(ctx, jobId));
       expect(job).toMatchObject({ status: "failed" });
-      expect(job?.error).toMatch(/one owner .* per key/);
+      expect(job?.error).toContain(
+        'the owner query\'s answer for key "u/a.bin"',
+      );
+      expect(job?.error).toMatch(why);
+      expect(job?.error).not.toMatch(/per key: asked for/);
       resetAdapters();
     }
   });

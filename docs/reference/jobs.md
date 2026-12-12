@@ -30,8 +30,8 @@ Start copying one object, or every registered object under a prefix, to a store,
 
 - `unknown store "`: the destination (or a prefix copy's source store) is not declared. The code is `NOT_FOUND`.
 - `pass to.key or to.keyPrefix, not both`: both were given. A plain `Error`.
-- `to.key and to.contentType are for a one-object`: either was given with a prefix `from`. A plain `Error`; the message reads `to.key and to.contentType are for a one-object copy, not a prefix one`.
-- `is not supported by this store`: `to.keyPrefix` or `to.key` on a destination without `appKeys` (Convex storage). The code is `CAPABILITY`; the message reads `copying to a chosen key prefix is not supported by this store (appKeys)`, or `copying to a chosen key …` for `to.key`. For one object, also `storedHeaders` when it has its own `Content-Disposition` and the destination drops it, and `multipart` when it is past the single-upload limit of a destination without multipart.
+- `to.key and to.contentType are for a one-object`: either was given with a prefix `from`. A plain `Error`; the message reads `to.key and to.contentType are for a one-object copy, not a prefix copy` (`move` for a move).
+- `is not supported by this store`: `to.keyPrefix` or `to.key` on a destination without `appKeys` (Convex storage). The code is `CAPABILITY`; the message reads `copying to a chosen key prefix is not supported by this store (appKeys)`, or `copying to a chosen key …` for `to.key` (`moving to a chosen key …` for a move's). For one object, also `storedHeaders` when it has its own `Content-Disposition` and the destination drops it, and `multipart` when it is past the single-upload limit of a destination without multipart.
 - `invalid key prefix: "`: `to.keyPrefix` is not under the destination's `keyPrefix`. The code is `KEY_INVALID`.
 - `invalid key:`: `to.key` breaks a key rule, or is not under the destination's `keyPrefix`. The code is `KEY_INVALID`.
 - `is already registered in store`: `to.key` is taken in the destination store, by any tenant or by the source itself. The code is `KEY_TAKEN`.
@@ -98,7 +98,7 @@ Start moving one object, or every registered object under a prefix, to a store, 
 
 **Returns:** `Promise<string>`: the job's id.
 
-**Errors:** as for [`copy`](#copy) (the refusal of a prefix `from` names a `move`), and this:
+**Errors:** as for [`copy`](#copy) (the refusals of a prefix `from` and of a `to.key` without `appKeys` name a move), and this:
 
 - `a move keeps the object's owner: pass no owner`: an `owner` was passed anyway. A plain `Error`.
 
@@ -322,7 +322,7 @@ Register the objects already in a store under a prefix, as a job. It works from 
 - An adopted object has no `contentType`, because a listing doesn't return one. Set it with [`updateMetadata`](register.md#updatemetadata).
 - Skipped and counted in `progress.skipped`: keys the register can't take (a folder placeholder such as `dir/`, an empty segment), keys the owner query maps to `null`, keys a delete still holds, and on an [`immutable`](stores.md#storesimmutable) store keys anything was ever registered at.
 - Registered objects of `tenant` under the prefix that the provider no longer has become `missing` items in [`jobItems`](#jobitems).
-- A second run registers nothing new, so it is safe to repeat. An owner query that answers a list of another length than its keys, or an answer for a key that is not a string, an `AdoptOwner` (no other field) or `null`, fails the job: its `error` reads `the owner query must answer one owner (a string, { owner, tenant? }, or null to skip the key) per key: asked for <n>`.
+- A second run registers nothing new, so it is safe to repeat. An owner query that answers a list of another length than its keys fails the job: its `error` reads `the owner query must answer one owner (a string, { owner, tenant? }, or null to skip the key) per key: asked for <n>`. So does an answer for a key that is not a string, an `AdoptOwner` (no other field) or `null`: its `error` reads `the owner query's answer for key "<key>" is not an owner: <what is wrong>`, naming the field at fault.
 - An owner query's `AdoptOwner` answer sets that key's tenant, for the object and for the quota it is counted in: its `tenant`, or none for `tenant: null`. Left out, the key takes the job's `tenant`.
 - Tenants per key assume one bucket the tenants share: the job lists the provider with the job `tenant`'s credentials, whatever tenant each key gets. The `missing` report still covers only the job's `tenant`.
 
