@@ -1,7 +1,8 @@
 import { v } from "convex/values";
 import { capabilityError } from "../../providers/s3/errors.js";
-import { keyUnderPrefix } from "../../shared/keys.js";
+import { assertWellFormedPrefix, keyUnderPrefix } from "../../shared/keys.js";
 import { type ObjectRef, ObjectsError } from "../../shared/types.js";
+import { checkSize, checkType } from "../../shared/uploadRules.js";
 import { vObjectRef, vRuntimeConfig } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
 import type { Doc, Id } from "../_generated/dataModel.js";
@@ -12,7 +13,7 @@ import {
 } from "../_generated/server.js";
 import { type NamedStore, recordConfig, storeOf } from "../config.js";
 import { resolveRef } from "../queries.js";
-import { checkSize, checkType, refuseWhileRetyping } from "../uploadChecks.js";
+import { refuseWhileRetyping } from "../uploadChecks.js";
 import { insertPending, type PendingInput } from "../uploads.js";
 import { reserve } from "../usage.js";
 import {
@@ -299,6 +300,7 @@ export const copy = mutation({
           `${keepSource ? "copying" : "moving"} to a chosen key prefix`,
         );
       }
+      assertWellFormedPrefix(to.keyPrefix, "key prefix");
       if (!keyUnderPrefix(to.keyPrefix, dest.config.keyPrefix)) {
         throw new ObjectsError(
           "KEY_INVALID",
@@ -313,6 +315,9 @@ export const copy = mutation({
     };
     if (isPrefix(from)) {
       storeOf(config, from.store);
+      // Any prefix may be copied (`""` is the whole store), but not one
+      // with a lone surrogate: the register's range would be malformed.
+      assertWellFormedPrefix(from.prefix);
       // Destination keys inside the source range would be read again by a
       // later page, and copied again.
       if (from.store === to.store && rereads(from.prefix, to, dest)) {

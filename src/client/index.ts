@@ -13,7 +13,7 @@ import type { ComponentApi } from "../component/_generated/component.js";
 import { capabilitiesOf } from "../providers/presets.js";
 import { resolveTarget } from "../providers/s3/target.js";
 import { assertSafeKey } from "../shared/keys.js";
-import { checkLinksStore, storeNamed } from "../shared/linkStore.js";
+import { checkLinkItems, storeNamed } from "../shared/linkStore.js";
 import {
   type CheckReport,
   type CredentialPurpose,
@@ -26,7 +26,6 @@ import {
   type ObjectId,
   type ObjectInfo,
   type ObjectRef,
-  ObjectsError,
   type QuotaUsage,
   type RuntimeConfig,
   type S3Credentials,
@@ -34,7 +33,7 @@ import {
   type UploadedEvent,
   type UploadTarget,
 } from "../shared/types.js";
-import { checkExpiresAt, parseDuration, parseSize } from "../shared/units.js";
+import { parseDuration, parseSize } from "../shared/units.js";
 import { vCredentialPurpose } from "../shared/validators.js";
 
 export type {
@@ -746,7 +745,17 @@ export class Objects {
   /**
    * Registers many uploads to app-chosen keys and signs a PUT for each, in
    * order. One mutation takes at most 500; from an action a longer list is
-   * split into mutations of 500 (each its own transaction).
+   * split into mutations of 500 (each its own transaction). Every refusal
+   * the store's declaration alone decides (the store's own, an expiry, a
+   * key named twice, an item's missing type or size, a size, type or key
+   * the store refuses; with `overwrite`, only a missing type) is checked
+   * over the whole list first, so it registers nothing; a coded refusal
+   * has the code and message one transaction would give (a plain `Error`
+   * is thrown here, not wrapped as one from a chunk's mutation). A
+   * refusal that depends on what is
+   * registered (a key taken, the quota used up, an overwritten item's size
+   * or state) comes from the chunk that holds the item, after the earlier
+   * chunks have committed.
    */
   async uploadLinks(
     ctx: RunMutationCtx,
@@ -756,24 +765,24 @@ export class Objects {
     const { items, ...rest } = input;
     const chunks: (typeof items)[] = [];
     if (isAction(ctx) && items.length > MAX_BATCH) {
-      // Each chunk commits on its own: the store's refusals, an expiry that
-      // is no finite time and a key named twice across chunks are refused
-      // before any chunk is sent, in `createBatch`'s order, as one
-      // transaction refuses them. (Other per-item refusals still come from
-      // the chunk that holds the item.)
+      // Each chunk commits on its own, so every refusal the config alone
+      // decides is checked over the whole list before any chunk is sent,
+      // by the check `createBatch` runs first: any length fails on these
+      // in one transaction's order. Refusals that depend on stored state
+      // still come from the chunk that holds the item.
       const store = storeNamed(config, input.store);
-      checkLinksStore(input.store, store, capabilitiesOf(store), input);
-      for (const { expiresAt } of items) checkExpiresAt(expiresAt);
-      const seen = new Set<string>();
-      for (const { key } of items) {
-        if (seen.has(key)) {
-          throw new ObjectsError(
-            "KEY_TAKEN",
-            `key "${key}" is already registered in store "${input.store}" (named twice in this batch)`,
-          );
-        }
-        seen.add(key);
-      }
+      checkLinkItems(
+        {
+          name: input.store,
+          config: store,
+          caps: capabilitiesOf(store),
+          // No upload URL: a store with app keys signs PUTs (a Convex
+          // store has no app keys, which `checkLinkItems` refuses first).
+          adapter: {},
+        },
+        items,
+        input,
+      );
       for (let i = 0; i < items.length; i += MAX_BATCH) {
         chunks.push(items.slice(i, i + MAX_BATCH));
       }

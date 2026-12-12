@@ -32,6 +32,8 @@ Start copying one object, or every registered object under a prefix, to a store,
 - `pass to.key or to.keyPrefix, not both`: both were given. A plain `Error`.
 - `to.key and to.contentType are for a one-object`: either was given with a prefix `from`. A plain `Error`; the message reads `to.key and to.contentType are for a one-object copy, not a prefix copy` (`move` for a move).
 - `is not supported by this store`: `to.keyPrefix` or `to.key` on a destination without `appKeys` (Convex storage). The code is `CAPABILITY`; the message reads `copying to a chosen key prefix is not supported by this store (appKeys)`, or `copying to a chosen key …` for `to.key`. For one object, also `storedHeaders` when it has its own `Content-Disposition` and the destination drops it (`copying an object's own Content-Disposition …`), and `multipart` when it is past the single-upload limit of a destination without multipart (`copying <size> bytes into store "<store>" …`). For a move each reads `moving` in place of `copying`.
+- `invalid prefix: not well-formed`: a prefix `from`'s `prefix` holds a lone surrogate (it is not well-formed Unicode), which no key may hold. Any other prefix may be copied, `""` included. The code is `KEY_INVALID`.
+- `invalid key prefix: not well-formed`: `to.keyPrefix` holds a lone surrogate. The code is `KEY_INVALID`.
 - `invalid key prefix: "`: `to.keyPrefix` is not under the destination's `keyPrefix`. The code is `KEY_INVALID`.
 - `invalid key:`: `to.key` breaks a key rule, or is not under the destination's `keyPrefix`. The code is `KEY_INVALID`.
 - `is already registered in store`: `to.key` is taken in the destination store, by any tenant or by the source itself. The code is `KEY_TAKEN`.
@@ -314,6 +316,7 @@ Register the objects already in a store under a prefix, as a job. It works from 
 
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
 - `is not supported by this store`: the store is on Convex storage, which can't list. The code is `CAPABILITY`; the message reads `adopting objects is not supported by this store (list)`.
+- `invalid prefix: not well-formed`: `prefix` holds a lone surrogate (it is not well-formed Unicode), which no key may hold. The code is `KEY_INVALID`.
 - `invalid prefix: "`: `prefix` is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
 
 **Behaviour:**
@@ -365,6 +368,7 @@ Report the drift between a prefix in a store and the register, as a job that wri
 
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
 - `is not supported by this store`: the store is on Convex storage, which can't list. The code is `CAPABILITY`; the message reads `reconciling the register is not supported by this store (list)`.
+- `invalid prefix: not well-formed`: `prefix` holds a lone surrogate (it is not well-formed Unicode), which no key may hold. The code is `KEY_INVALID`.
 - `invalid prefix: "`: `prefix` is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
 
 **Behaviour:**

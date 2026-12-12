@@ -132,6 +132,7 @@ The registered objects whose key starts with a prefix, of one tenant, a page at 
 
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
 - `is not supported by this store`: the store is on Convex storage, whose keys are storage ids. The code is `CAPABILITY`, with `data.capability` `appKeys`.
+- `invalid prefix: not well-formed`: `prefix` holds a lone surrogate (it is not well-formed Unicode), which no key may hold. The code is `KEY_INVALID`.
 - `invalid prefix: "`: `prefix` is not `""` and not under the store's `keyPrefix`. The code is `KEY_INVALID`.
 
 **Behaviour:**

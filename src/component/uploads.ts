@@ -1,8 +1,8 @@
 import { v } from "convex/values";
 import { adapterKindOf } from "../providers/presets.js";
 import { capabilityError } from "../providers/s3/errors.js";
-import { assertSafeKey, keyUnderPrefix } from "../shared/keys.js";
-import { checkLinksStore } from "../shared/linkStore.js";
+import { assertStoreKey } from "../shared/keys.js";
+import { checkLinkItems, checkNewLinkItem } from "../shared/linkStore.js";
 import {
   MAX_BATCH,
   type ObjectId,
@@ -10,6 +10,15 @@ import {
   type UploadTarget,
 } from "../shared/types.js";
 import { checkExpiresAt } from "../shared/units.js";
+import {
+  checkNoType,
+  checkPlainPut,
+  checkSinglePut,
+  checkSize,
+  checkType,
+  NO_TYPE,
+  needsMultipart,
+} from "../shared/uploadRules.js";
 import {
   vCompletedParts,
   vRuntimeConfig,
@@ -34,18 +43,7 @@ import { sweepConvexWrites } from "./orphans.js";
 import { keyHeld, resolveRef, rowsAtKey } from "./queries.js";
 import { openReplacement } from "./replace.js";
 import { isRetired } from "./retired.js";
-import {
-  checkNoType,
-  checkPlainPut,
-  checkSinglePut,
-  checkSize,
-  checkType,
-  needsMultipart,
-  partPlan,
-  type Signer,
-  signer,
-  signParts,
-} from "./uploadChecks.js";
+import { partPlan, type Signer, signer, signParts } from "./uploadChecks.js";
 import { reserve } from "./usage.js";
 import { awaited, type CompletedParts, enqueueVerify } from "./verify.js";
 
@@ -61,14 +59,7 @@ async function checkAppKey(
 ): Promise<boolean> {
   if (!store.caps.appKeys)
     throw capabilityError("appKeys", "an app-chosen key");
-  assertSafeKey(key);
-  const prefix = store.config.keyPrefix;
-  if (!keyUnderPrefix(key, prefix)) {
-    throw new ObjectsError(
-      "KEY_INVALID",
-      `invalid key: "${key}" is not under store "${store.name}"'s prefix "${prefix}"`,
-    );
-  }
+  assertStoreKey(store, key);
   // Global per (store, key), across tenants: tenants sharing a bucket share
   // its keys, so a second tenant's upload to a key another holds would
   // overwrite the same physical object. Reads by key are tenant-scoped
@@ -206,9 +197,6 @@ const vCreateOneArgs = {
   plainPut: v.optional(v.boolean()),
 };
 
-/** Thrown for a missing `contentType` without `plainPut`. */
-const NO_TYPE = "contentType is required unless plainPut is set";
-
 /**
  * Registers one upload as `pending` and returns where to send its bytes, in
  * one transaction. Single PUTs and Convex uploads only: past the store's
@@ -254,7 +242,9 @@ export const create = mutation({
  * `uploadLinks` splits bigger lists across mutations when called from an
  * action). `size` may be left out only on a store without a quota. With
  * `plainPut` every link signs only `host`. Each item may set its object's
- * `expiresAt`.
+ * `expiresAt`. Every refusal the config alone decides comes first
+ * (`checkLinkItems`, which the client also runs over a long list before
+ * splitting it), then those that read what is stored.
  *
  * With `overwrite`, an item whose key (for `tenant`) holds a `ready` object
  * of `owner` at an app-chosen key, with no replacement open, becomes a
@@ -297,20 +287,12 @@ export const createBatch = mutation({
     }
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
-    checkLinksStore(name, store.config, store.caps, { overwrite, plainPut });
-    for (const item of items) checkExpiresAt(item.expiresAt);
+    // Every refusal the config alone decides, before anything stored is
+    // read: the client runs the same on a long list before splitting it.
+    checkLinkItems(store, items, { overwrite, plainPut });
     // Read-only pre-pass: which items replace an object of the owner's.
-    const seen = new Set<string>();
     const replaces = new Map<number, Doc<"objects">>();
-    for (const [i, item] of items.entries()) {
-      if (seen.has(item.key)) {
-        throw new ObjectsError(
-          "KEY_TAKEN",
-          `key "${item.key}" is already registered in store "${name}" (named twice in this batch)`,
-        );
-      }
-      seen.add(item.key);
-      if (!overwrite) continue;
+    for (const [i, item] of overwrite ? items.entries() : []) {
       const row = await resolveRef(ctx, {
         store: name,
         key: item.key,
@@ -336,21 +318,10 @@ export const createBatch = mutation({
     let bytes = 0;
     let count = 0;
     for (const [i, item] of items.entries()) {
-      if (replaces.has(i)) {
-        if (item.contentType === undefined) throw new Error(NO_TYPE);
-        continue;
-      }
-      // In 0.2.1's order: the quota's size rule, then the type.
-      if (item.size === undefined && store.config.quota) {
-        throw new ObjectsError(
-          "QUOTA",
-          `store "${name}" has a quota, so every item needs a size`,
-        );
-      }
-      if (item.contentType === undefined && !plainPut) throw new Error(NO_TYPE);
-      checkSize(store, item.size);
-      if (plainPut) checkPlainPut(store, item.size);
-      checkSinglePut(store, item.size);
+      if (replaces.has(i)) continue;
+      // With overwrite an item's own rules wait until it is known to be
+      // new; without, `checkLinkItems` has checked them.
+      if (overwrite) checkNewLinkItem(store, item, plainPut);
       bytes += item.size ?? 0;
       count++;
     }

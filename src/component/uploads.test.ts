@@ -1639,6 +1639,271 @@ describe("uploadLinks expiresAt and overwrite", () => {
   });
 });
 
+describe("a long uploadLinks list from an action", () => {
+  const files = { ...minio, keyPrefix: "" };
+  type Item = {
+    key: string;
+    contentType?: string;
+    size?: number;
+    expiresAt?: number;
+  };
+  const good = (i: number) => ({
+    key: `k/${i}`,
+    contentType: "text/plain",
+    size: 1,
+  });
+  /** What a call threw, comparable across lengths: its code (none for a plain `Error`) and message. */
+  const refusal = async (call: Promise<unknown>) => {
+    const e = await call.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    if (e === null) return null;
+    if (e instanceof ObjectsError) {
+      return { code: e.data.code, message: e.data.message };
+    }
+    return { code: undefined, message: (e as Error).message };
+  };
+  const stores = {
+    files,
+    quota: {
+      ...minio,
+      bucket: "q",
+      keyPrefix: "",
+      quota: { perOwner: { bytes: 1e9 } },
+    },
+    small: { ...minio, bucket: "s", keyPrefix: "", maxSize: 10 },
+    typed: { ...minio, bucket: "t", keyPrefix: "", accept: ["image/*"] },
+    under: { ...minio, bucket: "u", keyPrefix: "in/" },
+  };
+  /** The item at `at` breaks a rule; every other item is fine. */
+  const cases: [
+    string,
+    keyof typeof stores,
+    (i: number) => Item,
+    { plainPut?: true; overwrite?: true; code?: string; message: string },
+  ][] = [
+    [
+      "a missing contentType",
+      "files",
+      (i) => ({ key: `k/${i}`, size: 1 }),
+      { message: "contentType is required unless plainPut is set" },
+    ],
+    [
+      "a missing contentType, with overwrite",
+      "files",
+      (i) => ({ key: `k/${i}`, size: 1 }),
+      {
+        overwrite: true,
+        message: "contentType is required unless plainPut is set",
+      },
+    ],
+    [
+      "a missing size on a store with a quota",
+      "quota",
+      (i) => ({ key: `k/${i}`, contentType: "text/plain" }),
+      {
+        code: "QUOTA",
+        message: 'store "quota" has a quota, so every item needs a size',
+      },
+    ],
+    [
+      "a size over the store's maxSize",
+      "small",
+      (i) => ({ ...good(i), size: 11 }),
+      {
+        code: "TOO_LARGE",
+        message: '11 bytes is over store "small"\'s limit of 10',
+      },
+    ],
+    [
+      "a size that is no whole number",
+      "files",
+      (i) => ({ ...good(i), size: 1.5 }),
+      { message: "size must be a whole number of bytes, got 1.5" },
+    ],
+    [
+      "a type the store doesn't accept",
+      "typed",
+      (i) => good(i),
+      {
+        code: "TYPE_REFUSED",
+        message: 'store "typed" does not accept text/plain (accepts image/*)',
+      },
+    ],
+    [
+      "no type with plainPut on a store with accept",
+      "typed",
+      (i) => ({ key: `k/${i}`, size: 1 }),
+      {
+        plainPut: true,
+        code: "TYPE_REFUSED",
+        message:
+          'store "typed" accepts only image/*, so an upload needs a declared content type',
+      },
+    ],
+    [
+      "a multipart-sized item with plainPut",
+      "files",
+      (i) => ({ ...good(i), size: 200 * MiB }),
+      {
+        plainPut: true,
+        code: "CAPABILITY",
+        message: `a plain upload link for ${200 * MiB} bytes (it needs a multipart upload) is not supported by this store (plainPut)`,
+      },
+    ],
+    [
+      "a key with an empty segment",
+      "files",
+      (i) => ({ ...good(i), key: `k//${i}` }),
+      {
+        code: "KEY_INVALID",
+        message: "invalid key: empty segment (leading, trailing or double /)",
+      },
+    ],
+    [
+      "a key with a lone surrogate",
+      "files",
+      (i) => ({ ...good(i), key: `k/${i}\uD800` }),
+      {
+        code: "KEY_INVALID",
+        message: "invalid key: not well-formed Unicode (a lone surrogate)",
+      },
+    ],
+    [
+      "a key outside the store's keyPrefix",
+      "under",
+      (i) => ({ ...good(i), key: `out/${i}` }),
+      {
+        code: "KEY_INVALID",
+        message:
+          'invalid key: "out/LAST" is not under store "under"\'s prefix "in/"',
+      },
+    ],
+  ];
+
+  test.each(cases)(
+    "%s in a later chunk is refused before any chunk commits, as in one transaction",
+    async (_case, store, bad, expected) => {
+      const { plainPut, overwrite, code, message } = expected;
+      const seen: unknown[] = [];
+      for (const length of [10, 501, 1001]) {
+        const h = fakeSetup(stores);
+        const prefix = store === "under" ? "in/" : "";
+        const items = Array.from({ length }, (_, i) => ({
+          ...good(i),
+          key: `${prefix}k/${i}`,
+          // Every other item fits the store.
+          ...(store === "typed" ? { contentType: "image/png" } : {}),
+        })) as Item[];
+        items[length - 1] = bad(length - 1);
+        const call = h.t.action((ctx) =>
+          h.objects.uploadLinks(ctx, {
+            store,
+            owner: "user_1",
+            ...(plainPut ? { plainPut } : {}),
+            ...(overwrite ? { overwrite } : {}),
+            items,
+          } as Parameters<Objects["uploadLinks"]>[1]),
+        );
+        const got = await refusal(call);
+        expect(got, `${length} items`).toEqual({
+          code,
+          message: message.replace("LAST", String(length - 1)),
+        });
+        seen.push({
+          ...got,
+          // The one key that names its item's index.
+          message: message.includes("LAST")
+            ? got?.message.replace(`out/${length - 1}`, "out/LAST")
+            : got?.message,
+        });
+        expect(await h.rows("objects"), `${length} items`).toEqual([]);
+        resetAdapters();
+      }
+      // The one-transaction refusal, word for word in convex-test (on a
+      // deployment a plain Error from a chunk's mutation is wrapped).
+      expect(seen[1]).toEqual(seen[0]);
+      expect(seen[2]).toEqual(seen[0]);
+    },
+  );
+
+  test.each([
+    [
+      "a missing type",
+      (i: number): Item => ({ key: `k/${i}`, size: 1 }),
+      {
+        code: undefined,
+        message: "contentType is required unless plainPut is set",
+      },
+    ],
+    [
+      "an unsafe key",
+      (i: number): Item => ({ ...good(i), key: `k/../${i}` }),
+      { code: "KEY_INVALID", message: 'invalid key: "." or ".." segment' },
+    ],
+  ])(
+    "%s in the last item is refused before an earlier item's key is found taken, in one transaction and across chunks",
+    async (_case, bad, expected) => {
+      for (const length of [10, 501]) {
+        const h = fakeSetup({ files });
+        await h.ready({ key: "k/0", contentType: "text/plain" });
+        const before = await h.rows("objects");
+        const items: Item[] = Array.from({ length }, (_, i) => good(i));
+        items[length - 1] = bad(length - 1);
+        const got = await refusal(
+          h.t.action((ctx) =>
+            h.objects.uploadLinks(ctx, {
+              store: "files",
+              owner: "user_1",
+              items,
+            } as Parameters<Objects["uploadLinks"]>[1]),
+          ),
+        );
+        expect(got, `${length} items`).toEqual(expected);
+        expect(await h.rows("objects")).toEqual(before);
+        resetAdapters();
+      }
+    },
+  );
+
+  test("with overwrite, a new item's size is checked by its chunk: whether it is new is stored state", async () => {
+    const h = fakeSetup(stores);
+    const items: Item[] = Array.from({ length: 501 }, (_, i) => good(i));
+    items[500] = { ...good(500), size: 11 };
+    await expect(
+      h.t.action((ctx) =>
+        h.objects.uploadLinks(ctx, {
+          store: "small",
+          owner: "user_1",
+          overwrite: true,
+          items,
+        } as Parameters<Objects["uploadLinks"]>[1]),
+      ),
+    ).rejects.toMatchObject({ data: { code: "TOO_LARGE" } });
+    expect(await h.rows("objects")).toHaveLength(500);
+  });
+
+  test("a key already registered in a later chunk is refused by that chunk: earlier chunks stay registered", async () => {
+    const h = fakeSetup({ files });
+    await h.ready({ key: "k/700", contentType: "text/plain" });
+    const items = Array.from({ length: 1001 }, (_, i) => good(i));
+    await expect(
+      h.t.action((ctx) =>
+        h.objects.uploadLinks(ctx, { store: "files", owner: "user_1", items }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "KEY_TAKEN" } });
+    // The first chunk (k/0 to k/499) committed; the second and third did not.
+    const pending = (await h.rows("objects")).filter(
+      (r) => r.status === "pending",
+    );
+    expect(pending).toHaveLength(500);
+    expect(new Set(pending.map((r) => r.key))).toEqual(
+      new Set(items.slice(0, 500).map((i) => i.key)),
+    );
+  });
+});
+
 describe("a non-finite expiresAt", () => {
   const bad = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
   const message = "expiresAt must be a finite time (ms since the epoch), got";
