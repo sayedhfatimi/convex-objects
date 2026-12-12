@@ -73,9 +73,9 @@ export const publishNotes = mutation({
 ```
 
 - `to.key` needs a store with app-chosen keys (not Convex storage), follows the same key rules as an upload's `key`, and must be free in the destination store: held by no object of any tenant, the source included. It can't be combined with `to.keyPrefix` or a prefix `from`.
-- The copy is registered at the call, its quota reserved, so a taken key, a refused type or a used-up quota throws there and no job starts. If the copy then fails (its source deleted or replaced before it ran, say), the key is freed once the failed copy is cleaned up, as for any failed upload.
+- The copy is registered at the call, its quota reserved, so a taken key, a refused type or a used-up quota throws there and no job starts. If the copy then fails (its source deleted or replaced before it ran, say), the key is freed once the failed copy is cleaned up, as for any failed upload; on an [`immutable`](reference/stores.md#storesimmutable) store it is never reused while the failed copy's tombstone is kept.
 - `to.contentType` must be taken by the destination's `accept`; the server-side copy writes it, and the source keeps its own type. It also works without `to.key`.
-- A source with no content type (a [`plainPut`](reference/uploads.md#createupload) upload that declared none) copied with `to.key` and no `to.contentType` stays without one. Into a store with `accept` or `cacheControl`, or when the source has its own `Content-Disposition`, pass `to.contentType`: the copy is refused otherwise (`TYPE_REFUSED`).
+- A source with no content type (an object [`adopt`](reference/jobs.md#adopt) registered) copied with `to.key` and no `to.contentType` stays without one. Into a store with `accept` or `cacheControl`, or when the source has its own `Content-Disposition`, pass `to.contentType`: the copy is refused otherwise (`TYPE_REFUSED`).
 
 The full rules and errors are under [`copy`](reference/jobs.md#copy).
 

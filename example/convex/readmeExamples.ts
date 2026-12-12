@@ -472,6 +472,23 @@ export const startNamedUpload = mutation({
   },
 });
 
+/** A plain link, for a client that can't send the headers a hardened link signs: only `host` is signed, so the type is advice. */
+export const startPlainUpload = mutation({
+  args: { size: v.number() },
+  handler: async (
+    ctx,
+    { size },
+  ): Promise<{ id: ObjectId; target: UploadTarget }> => {
+    const owner = await ownerOf(ctx);
+    return await objects.createUpload(ctx, {
+      store: "uploads",
+      owner,
+      size,
+      plainPut: true, // no contentType: verification records the stored one
+    });
+  },
+});
+
 /** Starts a new version of the caller's file; finish it with `finishUpload`. Its id stays the same. */
 export const startReplace = mutation({
   args: { id: v.string(), contentType: v.string(), size: v.number() },
