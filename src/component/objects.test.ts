@@ -15,6 +15,8 @@ afterEach(() => {
   resetAdapters();
 });
 
+const realSetTimeout = globalThis.setTimeout;
+
 describe("updateMetadata", () => {
   test("replaces the metadata in the register only", async () => {
     const { t, fake, objects, row, settle, ready } = setup({ files: minio });
@@ -290,6 +292,177 @@ describe("a type change in progress", () => {
     expect(await rows("jobItems")).toMatchObject([
       { status: "failed", error: expect.stringMatching(message) },
     ]);
+  });
+
+  /**
+   * A self-copy the provider is still running: it read the object before
+   * `go()` and writes it back (with the new type) after, as S3's copy may
+   * land after a delete that came in between. `reached` resolves once the
+   * copy has read the object.
+   */
+  const slowCopy = (fake: ReturnType<typeof setup>["fake"]) => {
+    const copy = fake.copy.bind(fake);
+    let go = () => {};
+    const gate = new Promise<void>((r) => {
+      go = r;
+    });
+    let reached = () => {};
+    const atCopy = new Promise<void>((r) => {
+      reached = r;
+    });
+    vi.spyOn(fake, "copy").mockImplementationOnce(async (actx, from, to, o) => {
+      const read = fake.objects.get(from);
+      reached();
+      await gate;
+      if (read !== undefined && !fake.objects.has(from)) {
+        fake.objects.set(from, read);
+      }
+      return copy(actx, from, to, o);
+    });
+    return { atCopy, go };
+  };
+
+  /**
+   * Runs the fake clock (and a real event-loop turn per step) until the
+   * provider deleted something or `ms` of fake time has passed: whether a
+   * delete runs while the self-copy is still in flight.
+   */
+  const driveUntilDeleted = async (
+    fake: ReturnType<typeof setup>["fake"],
+    ms = 10_000,
+  ) => {
+    const one = vi.spyOn(fake, "delete");
+    const many = vi.spyOn(fake, "deleteMany");
+    for (let i = 0; i < ms / 100; i++) {
+      if (one.mock.calls.length + many.mock.calls.length > 0) return;
+      await vi.advanceTimersByTimeAsync(100);
+      await new Promise((r) => realSetTimeout(r, 0));
+    }
+  };
+
+  /** Runs the fake clock until the slow copy has read the object. */
+  const driveUntil = async (reached: Promise<void>) => {
+    let done = false;
+    void reached.then(() => {
+      done = true;
+    });
+    for (let i = 0; i < 1000 && !done; i++) {
+      await vi.advanceTimersByTimeAsync(10);
+      await new Promise((r) => realSetTimeout(r, 0));
+    }
+    expect(done).toBe(true);
+  };
+
+  test.each(["delete", "expiry", "deletePrefix"] as const)(
+    "%s during the self-copy: the provider delete waits for the change, so the key is not recreated",
+    async (how) => {
+      const { t, fake, objects, row, settle, ready } = setup({ files: minio });
+      const { id, key } = await ready({
+        contentType: "image/png",
+        key: "p/a.png",
+      });
+      const { atCopy, go } = slowCopy(fake);
+      await t.run((ctx) =>
+        objects.updateMetadata(ctx, id, {
+          contentType: "image/webp",
+          ...(how === "expiry" ? { expiresAt: Date.now() + 5_000 } : {}),
+        }),
+      );
+      await driveUntil(atCopy);
+      if (how === "delete") await t.run((ctx) => objects.delete(ctx, id));
+      if (how === "deletePrefix") {
+        await t.run((ctx) =>
+          objects.deletePrefix(ctx, { store: "files", prefix: "p/" }),
+        );
+      }
+      await driveUntilDeleted(fake);
+      // Accepted, and the object is on its way out while the copy runs.
+      expect(await row(id)).toMatchObject({ status: "deleting" });
+      expect(fake.objects.has(key)).toBe(true);
+      go();
+      await settle();
+      const r = await row(id);
+      expect(r).toMatchObject({ status: "deleted" });
+      expect(r?.retyping).toBeUndefined();
+      expect(r?.failure).toBeUndefined();
+      expect(fake.objects.has(key)).toBe(false);
+      expect(script.deleted).toMatchObject([{ id, key }]);
+    },
+  );
+
+  test("a delete while the change waits on a retry: deleted once it has finished", async () => {
+    const { t, fake, objects, row, settle, ready } = setup({ files: minio });
+    const { id, key } = await ready({ contentType: "image/png" });
+    const copy = vi.spyOn(fake, "copy");
+    fake.fail(
+      "copy",
+      1,
+      new ObjectsError("PROVIDER", "InternalError", undefined, { status: 500 }),
+    );
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+    );
+    let failed = false;
+    for (let i = 0; i < 100 && !failed; i++) {
+      await vi.advanceTimersByTimeAsync(10);
+      await new Promise((r) => realSetTimeout(r, 0));
+      failed = copy.mock.calls.length > 0;
+    }
+    expect(failed).toBe(true);
+    await t.run((ctx) => objects.delete(ctx, id));
+    await driveUntilDeleted(fake, 500);
+    expect(await row(id)).toMatchObject({ status: "deleting" });
+    expect(fake.objects.has(key)).toBe(true);
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "deleted" });
+    expect(r?.retyping).toBeUndefined();
+    expect(fake.objects.has(key)).toBe(false);
+  });
+
+  test("a marker whose change has finished holds no delete up", async () => {
+    const { t, fake, objects, row, settle, ready, inComponent } = setup({
+      files: minio,
+    });
+    const { id, key } = await ready({ contentType: "image/png" });
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+    );
+    const marker = (await row(id))?.retyping;
+    await settle();
+    // As if the change's completion never ran: its marker is left behind.
+    await inComponent((ctx) => ctx.db.patch(id, { retyping: marker }));
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(fake.objects.has(key)).toBe(false);
+  });
+
+  test("a delete that waited on a change whose completion never queued it runs an hour later", async () => {
+    const { t, fake, objects, row, settle, until, ready, inComponent } = setup({
+      files: minio,
+    });
+    const other = await ready({ contentType: "image/png", key: "other.png" });
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, other.id, { contentType: "image/webp" }),
+    );
+    const finished = (await row(other.id))?.retyping;
+    await settle();
+    const { id, key } = await ready({ contentType: "image/png" });
+    const { atCopy, go } = slowCopy(fake);
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+    );
+    await driveUntil(atCopy);
+    await t.run((ctx) => objects.delete(ctx, id));
+    // The change's completion won't find its own marker, so won't queue it.
+    await inComponent((ctx) => ctx.db.patch(id, { retyping: finished }));
+    go();
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleting" });
+    await until(Date.now() + HOUR);
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(fake.objects.has(key)).toBe(false);
   });
 
   test("a delete while the change is queued leaves no marker or failure", async () => {

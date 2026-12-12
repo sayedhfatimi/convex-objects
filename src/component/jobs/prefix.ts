@@ -48,7 +48,8 @@ import {
  * S3's DeleteObjects limit). A store without `batchDelete`, and any row
  * whose cleanup is more than deleting its keys (an open multipart to
  * abort) or whose key the batch refused, is handed to the per-object
- * delete, which retries until it succeeds. A key now held by another row
+ * delete, which retries until it succeeds; so is a row with a content type
+ * change in flight, whose delete waits for the change (`startDelete`). A key now held by another row
  * is never deleted: `workOf` drops it, and an open multipart there is only
  * aborted (one by one, as above). An item is `done`
  * only once its row is a tombstone, so the job is `done` only once every
@@ -145,7 +146,10 @@ async function cleansRoom(ctx: Pick<QueryCtx, "db">, jobId: Id<"jobs">) {
  * `running` item, for the step's batch delete; on a store without
  * `batchDelete` each is deleted as `delete` would, on the `cleanup` pool
  * (its item `queued` until the row is a tombstone), the page cut to the
- * room `MAX_CLEANS` leaves. Reads nothing while the step's batch is full
+ * room `MAX_CLEANS` leaves. A row with a content type change in flight is
+ * deleted as `delete` would, once the change has finished, whatever the
+ * store (its item `queued`); on a `batchDelete` store such rows can take
+ * a page past `MAX_CLEANS`. Reads nothing while the step's batch is full
  * or `MAX_CLEANS` per-object deletes are outstanding. Returns whether
  * another page may be read now.
  */
@@ -181,7 +185,11 @@ export const take = internalMutation({
       if (row.key === undefined || row.tenant !== tenant) continue;
       // A move's leftover is the register's own, already deleting.
       if (row.movedTo !== undefined || !DELETABLE.has(row.status)) continue;
-      if (batched) {
+      // A row with a type change in flight is deleted as `delete` deletes
+      // it, once the change has finished (`startDelete`), never in a batch:
+      // its item stays `queued` until then.
+      const batch = batched && row.retyping === undefined;
+      if (batch) {
         await ctx.db.patch(row._id, { status: "deleting", failure: undefined });
       } else {
         await startDelete(ctx, row, cleanupPool);
@@ -190,7 +198,7 @@ export const take = internalMutation({
         jobId,
         objectId: row._id,
         key: row.key,
-        status: batched ? "running" : "queued",
+        status: batch ? "running" : "queued",
         etags: [],
         bytesDone: 0,
       });
