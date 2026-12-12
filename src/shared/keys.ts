@@ -3,6 +3,13 @@ import { ObjectsError } from "./types.js";
 const MAX_KEY_BYTES = 1024;
 
 /**
+ * Whether `s` holds a lone surrogate, so is not well-formed Unicode.
+ * `String.prototype.isWellFormed` (ES2024) is past this build's lib: in a
+ * `u` regex a pair is one code point, so `\p{Cs}` matches only a lone half.
+ */
+const hasLoneSurrogate = (s: string) => /\p{Cs}/u.test(s);
+
+/**
  * Throws `KEY_INVALID` unless `key` is safe to register and sign: no control
  * characters, no backslash, no empty, `.` or `..` segment (so no leading `/`
  * and no `//`), at most 1024 UTF-8 bytes. `%`, spaces, `+`, `=` and unicode
@@ -13,9 +20,7 @@ export function assertSafeKey(key: string): void {
     throw new ObjectsError("KEY_INVALID", `invalid key: ${why}`);
   };
   if (key === "") fail("empty");
-  // `String.prototype.isWellFormed` (ES2024) is past this build's lib: in a
-  // `u` regex a pair is one code point, so `\p{Cs}` matches only a lone half.
-  if (/\p{Cs}/u.test(key)) fail("not well-formed Unicode (a lone surrogate)");
+  if (hasLoneSurrogate(key)) fail("not well-formed Unicode (a lone surrogate)");
   if (new TextEncoder().encode(key).length > MAX_KEY_BYTES) {
     fail(`longer than ${MAX_KEY_BYTES} bytes`);
   }
@@ -28,6 +33,25 @@ export function assertSafeKey(key: string): void {
   }
 }
 
+/**
+ * Throws `KEY_INVALID` for a prefix that is not well-formed Unicode (a lone
+ * surrogate), as `assertSafeKey` refuses one in a key: no key holds it, and
+ * `prefixRange` would bound the register's range with a malformed string.
+ * `what` names the argument the message starts with.
+ */
+export function assertWellFormedPrefix(
+  prefix: string,
+  what: "prefix" | "key prefix" = "prefix",
+): void {
+  if (!hasLoneSurrogate(prefix)) return;
+  throw new ObjectsError(
+    "KEY_INVALID",
+    what === "prefix"
+      ? "invalid prefix: not well-formed Unicode (a lone surrogate)"
+      : "invalid key prefix: not well-formed Unicode (a lone surrogate)",
+  );
+}
+
 export function keyUnderPrefix(key: string, prefix: string): boolean {
   return key.startsWith(prefix);
 }
@@ -38,6 +62,10 @@ export function keyUnderPrefix(key: string, prefix: string): boolean {
  * the prefix's successor, the first string past every key that starts with
  * it. Trailing U+10FFFF has none, so the code point before it is raised;
  * `""`, or a prefix of only U+10FFFF, has no upper bound (`lt` absent).
+ * `prefix` must be well-formed Unicode: every caller has refused one with
+ * a lone surrogate (`assertWellFormedPrefix`, through `assertPrefix` where
+ * the prefix must also be under the store's), so this never throws, even
+ * for a job a release before that refusal started.
  */
 export function prefixRange(prefix: string): { gte: string; lt?: string } {
   const points = Array.from(prefix, (c) => c.codePointAt(0) ?? 0);

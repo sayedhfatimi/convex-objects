@@ -393,5 +393,15 @@ describe("server.read, head and list", () => {
         objects.listProvider(ctx, { store: "files", prefix: "q/" }),
       ),
     ).rejects.toMatchObject({ data: { code: "KEY_INVALID" } });
+    await expect(
+      t.action((ctx) =>
+        objects.listProvider(ctx, { store: "files", prefix: "p/\uD800" }),
+      ),
+    ).rejects.toMatchObject({
+      data: {
+        code: "KEY_INVALID",
+        message: "invalid prefix: not well-formed Unicode (a lone surrogate)",
+      },
+    });
   });
 });
