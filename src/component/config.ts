@@ -2,6 +2,7 @@ import { adapterKindOf } from "../providers/presets.js";
 import { adapterFor } from "../providers/registry.js";
 import type { ObjectAdapter } from "../providers/types.js";
 import { keyUnderPrefix } from "../shared/keys.js";
+import { storeNamed } from "../shared/linkStore.js";
 import {
   type Capabilities,
   ObjectsError,
@@ -70,8 +71,7 @@ export type NamedStore = {
 };
 
 export function storeOf(config: RuntimeConfig, name: string): NamedStore {
-  const store = config.stores[name];
-  if (!store) throw new ObjectsError("NOT_FOUND", `unknown store "${name}"`);
+  const store = storeNamed(config, name);
   const adapter = adapterFor(store);
   return { name, config: store, adapter, caps: adapter.capabilities };
 }

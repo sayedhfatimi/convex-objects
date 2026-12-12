@@ -1416,6 +1416,53 @@ describe("uploadLinks expiresAt and overwrite", () => {
     expect(await h.rows("objects")).toEqual([]);
   });
 
+  test.each([
+    ["an immutable store with overwrite", "IMMUTABLE"],
+    ["a Convex store", "CAPABILITY"],
+    ["an unknown store", "NOT_FOUND"],
+  ] as const)(
+    "a repeated key on %s fails as createBatch does at any length",
+    async (_case, code) => {
+      const messages: unknown[] = [];
+      for (const length of [10, 501]) {
+        const h = fakeSetup({
+          files,
+          locked: { ...minio, bucket: "bkt2", immutable: true },
+          conv: { provider: "convex" },
+        });
+        const store =
+          code === "IMMUTABLE"
+            ? "locked"
+            : code === "CAPABILITY"
+              ? "conv"
+              : "nowhere";
+        const items = Array.from({ length }, (_, i) => ({
+          key: `k/${i === 5 ? 1 : i}`,
+          contentType: "text/plain",
+          size: 1,
+        }));
+        const call = h.t.action((ctx) =>
+          h.objects.uploadLinks(ctx, {
+            store,
+            owner: "user_1",
+            ...(code === "IMMUTABLE" ? { overwrite: true } : {}),
+            items,
+          }),
+        );
+        const error = await call.then(
+          () => null,
+          (e: ObjectsError) => e,
+        );
+        expect(error, `${length} items`).toMatchObject({ data: { code } });
+        messages.push(error?.data.message);
+        expect(await h.rows("objects")).toEqual([]);
+        resetAdapters();
+      }
+      // The same refusal, word for word.
+      expect(messages[1]).toBe(messages[0]);
+    },
+  );
+
   test("a repeated key and a non-finite expiry fail the same way at any length", async () => {
     for (const length of [10, 501]) {
       const h = fakeSetup({ files });
