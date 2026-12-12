@@ -419,12 +419,30 @@ describe("a type change in progress", () => {
       }),
     );
     await t.run((ctx) => objects.delete(ctx, id));
+    const cleanupWork = async () =>
+      (
+        await (
+          t as unknown as {
+            runInComponent<T>(
+              path: string,
+              fn: (ctx: {
+                db: { query(t: string): { collect(): Promise<Row[]> } };
+              }) => Promise<T>,
+            ): Promise<T>;
+          }
+        ).runInComponent("objects/cleanup", (ctx) =>
+          ctx.db.query("work").collect(),
+        )
+      ).filter((w) => (w.fnArgs as { id?: string } | undefined)?.id === id);
+    expect(await cleanupWork()).toHaveLength(1);
     const deleted = vi.spyOn(fake, "delete");
     for (let i = 0; i < 100; i++) {
       await vi.advanceTimersByTimeAsync(100);
       await new Promise((r) => realSetTimeout(r, 0));
     }
-    // The cleanup ran while the copy was still in flight.
+    // The cleanup ran while the copy was still in flight: the cleanup
+    // pool holds no work for the row any more.
+    expect(await cleanupWork()).toEqual([]);
     expect(deleted.mock.calls.map((c) => c[1])).not.toContain(key);
     expect(fake.objects.has(key)).toBe(true);
     expect(await row(id)).toMatchObject({ status: "deleting" });
