@@ -101,6 +101,11 @@ export const updateMetadata = mutation({
         );
       }
       checkType(store, contentType);
+    }
+    // An expiry already past deletes the object at once: a type change
+    // copied onto the key meanwhile could land after the provider delete.
+    const expiring = typeof expiresAt === "number" && expiresAt <= Date.now();
+    if (retype && !expiring) {
       const workId = await verifyPool.enqueueAction(
         ctx,
         internal.objects.retype,
@@ -114,7 +119,7 @@ export const updateMetadata = mutation({
       await ctx.db.patch(row._id, { retyping: { contentType, workId } });
     }
     if (metadata !== undefined) await ctx.db.patch(row._id, { metadata });
-    if (expiresAt !== undefined) {
+    if (expiresAt !== undefined && expiresAt !== row.expiresAt) {
       await ctx.db.patch(row._id, { expiresAt: expiresAt ?? undefined });
       // A `due` scheduled for an earlier expiry finds this one and does
       // nothing; a time already past deletes the object at once.
