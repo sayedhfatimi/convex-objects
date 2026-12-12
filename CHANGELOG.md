@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `plainPut: true` on `createUpload` and `uploadLinks`: a plain upload link that signs only `host`, for clients that can't send signed headers. `contentType` may be left out with it; verification then records the stored type. Refused (`CAPABILITY`, naming `plainPut`) on a store with `cacheControl` or `immutable`, with a `contentDisposition`, and for a multipart-sized upload.
+- `copy` of one object to an exact key: `to.key` (needs `appKeys`) and an optional `to.contentType`. The copy is registered at the call, so a taken key, a refused type or a used-up quota throws there. A source with no content type is copied without one (`TYPE_REFUSED` into a store with `accept` or `cacheControl`, or with its own `Content-Disposition`, unless `to.contentType` is passed).
+- `MoveInput`: `move` takes `to: { store, keyPrefix? }` only.
+
+### Changed
+
+- Nothing in an existing call: a copy without `to.key` and every `createUpload` without `plainPut` behave as in 0.1.2.
+
+### Docs
+
+- Plain links and their residual, in Uploads and Security; copying to an exact key, in Copy and move and the `copy` reference; what CI proves on MinIO and MaxIO, in Verified live.
+
 ## 0.1.2 — 2026-12-10
 
 ### Added

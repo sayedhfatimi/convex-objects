@@ -29,6 +29,8 @@ Against real MinIO and MaxIO servers (the local containers `scripts/s3-up.sh` st
 
 - signed `PUT` and `GET`, keys with spaces, `+`, `=` and Unicode round-tripping exactly, multipart uploads through part links, server-side copies and part copies, ranged reads, list paging and batch deletes;
 - each capability the two presets claim: on MinIO a signed `Content-Type`, `content-length` and `If-None-Match: *` are each enforced (a body of another length gets 403, a second `PUT` 412), download file names are honoured and stored headers kept; on MaxIO a presigned `PUT` signing any header but `host` is refused, so none of those is claimed, and a [`cacheControl`](reference/stores.md#storescachecontrol) store is refused;
+- a plain link ([`plainPut`](uploads.md#plain-links)) takes another `Content-Type`, none, and a second `PUT`, while on MinIO a hardened link refuses another type and a second `PUT`; on MaxIO, whose hardened links are already host-only, plain and hardened links behave the same;
+- a server-side copy without a type keeps the source's stored type, and one with a type writes the new one;
 - the bucket check's results on a bucket without CORS, with a wrong secret (scrubbed from the error) and with a missing bucket.
 
 The component end to end, through `convex-test` with the real S3 adapter against the same two servers (also `bun run test:integration`, on every PR): uploads verified and served, MaxIO's unsigned content type caught at verification, the pending sweep accepting an unreported upload and deleting a wrong one, copies and moves between MinIO and MaxIO (one of 300 MiB, streamed), adoption of awkward keys, and the bucket check.
@@ -41,6 +43,7 @@ On a self-hosted Convex backend, on every PR ([`example/scripts/backend-probes.t
 - the orphan sweep's indexed range over `_storage` runs in a component mutation and schedules its next run no later than the horizon of a file it has not checked (CI doesn't wait the hour out to see the delete);
 - a full `createBatch` (500 links), an adoption batch (250 keys) and `downloadUrls` (500 links), each within half the 1 s limit on a function's own time (CI fails at 500 ms);
 - the register's `by_store_key` index orders keys by their UTF-8 bytes (fullwidth and emoji keys included), as adoption's merge with the provider's listing needs;
+- a `plainPut` upload end to end on MinIO (signed with only `host`, sent with only `Content-Type`, completed, `ready` with the measured size and the stored type), and a copy to an exact key with a new type (`to.key`, `to.contentType`) on MinIO;
 - `convex export --include-file-storage` holds the component's tables and its files.
 
 Earlier, on a self-hosted Convex backend (the signing spike, `convex` 1.51.1):
@@ -54,6 +57,7 @@ On the example app with a local deployment: single and multipart browser uploads
 
 ## Not yet verified live
 
+- **Plain links and copies to an exact key on real buckets**: CI proves them on MinIO and MaxIO only. Amazon S3, R2 and B2 have not yet been probed with `plainPut` or `to.key`.
 - **DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage** and `custom` stores: not probed yet; each stays experimental until its probe passes.
 - **Convex storage's upload size limit**: `maxSinglePut` is a 2 GiB placeholder, not a verified limit. The component refuses a larger single upload; an upload Convex itself refuses stores nothing (a new object stays `pending` until the sweep discards it, a replace keeps its previous version, a move's item fails).
 - **MaxIO CORS**: MaxIO answered the example page's CORS preflight with 403, so browser uploads to it are unverified, and MaxIO stays experimental.
