@@ -55,7 +55,9 @@ export const DELETABLE: ReadonlySet<Doc<"objects">["status"]> = new Set([
  * move's source delete, late-link and previous-version strays, a failed
  * upload's cleanup, work a clean left owed, and every hourly retry of a
  * delete that ran out of retries. Only upload verification and the deletes
- * the app asked for (`delete`, and expiry) run on the `verify` pool.
+ * the app asked for (`delete`, and expiry) run on the `verify` pool, and so
+ * does a delete that waited for a content type change, a prefix delete's
+ * included (`objects.retypeFinished` queues it: rare enough not to track).
  */
 export const cleanupPool = new Workpool(components.cleanup, {
   maxParallelism: 4,
