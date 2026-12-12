@@ -74,13 +74,4 @@ export async function okXml(
   return body;
 }
 
-export function capabilityError(
-  capability: string,
-  what: string,
-): ObjectsError {
-  return new ObjectsError(
-    "CAPABILITY",
-    `${what} is not supported by this store (${capability})`,
-    capability,
-  );
-}
+export { capabilityError } from "../../shared/types.js";

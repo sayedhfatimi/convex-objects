@@ -1,6 +1,6 @@
-import { capabilityError } from "../providers/s3/errors.js";
 import {
   type Capabilities,
+  capabilityError,
   ObjectsError,
   type RuntimeConfig,
   type StoreConfig,
