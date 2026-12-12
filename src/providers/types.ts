@@ -68,6 +68,13 @@ export type PutConditions = {
   contentLength?: number;
   /** Signs `if-none-match: *` where `conditionalPut`: only for a key with no object behind it. */
   ifNoneMatch?: boolean;
+  /**
+   * A plain link: signs only `host`, whatever the capabilities, so the
+   * uploader may send any headers. `headers` still lists the write headers,
+   * as advice rather than a signed requirement. `contentLength` and
+   * `ifNoneMatch` are not signed or returned.
+   */
+  plain?: boolean;
 };
 
 export interface ObjectAdapter {

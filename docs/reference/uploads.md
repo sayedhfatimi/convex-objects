@@ -25,6 +25,7 @@ Register one upload as `pending` and return where its bytes go. It works from a 
   - `metadata` (`Record<string, unknown>`), optional. Your own data, kept in the register only.
   - `expiresAt` (`number`), optional. When the object is deleted, in epoch milliseconds. Wins over the store's [`expireAfter`](stores.md#storesexpireafter).
   - `contentDisposition` (`string`), optional. The object's own `Content-Disposition`, which every download then carries. Needs `storedHeaders`.
+  - `plainPut` (`boolean`), optional. Sign a plain link: only `host` is signed, so the uploader may send any headers (no `content-type`, `content-length` or `If-None-Match` is required), and the target's `headers` list the `content-type` as advice. Default `false`. A store with `cacheControl`, an `immutable` store, a `contentDisposition` and an upload that needs multipart are refused. Convex storage takes it and returns its upload URL as usual.
 
 **Returns:** `Promise<{ id: ObjectId; target: UploadTarget }>`: the new object's id ([`ObjectId`](types.md#objectid)) and where its bytes go ([`UploadTarget`](types.md#uploadtarget)).
 
@@ -40,6 +41,7 @@ Register one upload as `pending` and return where its bytes go. It works from a 
 - `is already registered in store`: `key` is taken in the store, by any tenant. The code is `KEY_TAKEN`; the message reads `key "<key>" is already registered in store "<store>"`.
 - `is not supported by this store`: the store's provider lacks a capability the call needs. The code is `CAPABILITY`, with `data.capability` naming it: `appKeys` for a `key` on Convex storage, `storedHeaders` for a `contentDisposition` on MaxIO or Convex storage, `multipart` for a size past the single-`PUT` limit on a provider without multipart.
 - `multipart uploads start from an action`: from a mutation, `size` is at or past the store's `multipartThreshold` or the provider's single-`PUT` limit. The code is `CAPABILITY`, with `data.capability` `multipart`.
+- `is not supported by this store`: the message ends `(plainPut)`: `plainPut` on a store with `cacheControl` or `immutable`, with a `contentDisposition`, or for a `size` at or past the `multipartThreshold` or the single-`PUT` limit (from a mutation or an action alike: a plain link never starts a multipart upload). The code is `CAPABILITY`, with `data.capability` `plainPut`.
 - `'s quota of`: the upload would take the owner or the tenant over a [`quota`](stores.md#storesquota). The code is `QUOTA`; the message reads `the owner's quota of <n> objects in store "<store>" is used up`, or `the tenant's quota of <bytes> bytes in store "<store>" would be exceeded`.
 - `credentials callback failed`: your [`credentials`](hooks.md#credentials) query threw. The code is `CREDENTIALS`.
 - `credentials callback returned none for store "`: your query returned `null` for an S3 store. The code is `CREDENTIALS`.
@@ -52,6 +54,7 @@ From an action, a multipart upload calls the provider to start it. If the provid
 
 - The target is a signed `PUT` (`kind: "put"`: send the bytes to `url` with every header in `headers`), a signed URL per part (`kind: "multipart"`: send each `partSize` slice to its URL and keep each reply's `ETag`), or a Convex upload URL (`kind: "convex"`: `POST` the file and keep the `storageId` it answers). [`uploadTo`](react.md#uploadto) sends any of them.
 - Upload links live for the store's [`uploadTtl`](stores.md#storesuploadttl) (15 minutes by default), counted from this call, whatever `linkTtl` is.
+- With `plainPut` the checks that run at registration and verification are the same (size, quota, `accept`, key rules, `KEY_TAKEN`, the stored size and type); only what the link signs changes.
 - Where the provider can, the declared size is signed as `content-length` (`signedContentLength`), and a link to a key no object has ever held signs `If-None-Match: *` (`conditionalPut`), so it writes once.
 - The object is `pending` and holds its declared size in the quota until it is verified, fails, or its [`pendingTtl`](stores.md#storespendingttl) runs out and the sweep settles it.
 - Keys: `KEY_TAKEN` is per store across tenants, because tenants sharing a bucket would otherwise overwrite one object; prefix app keys with the tenant. A key stays taken while the provider may still be owed a delete for it (after a failed upload or a delete, up to `uploadTtl`), and on an [`immutable`](stores.md#storesimmutable) store for good.
@@ -95,6 +98,7 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
   - `store` (`string`), required. A store name from the `stores` option.
   - `owner` (`string`), required. Every object's owner, from your app's own authorisation.
   - `tenant` (`string`), optional. Every object's tenant.
+  - `plainPut` (`boolean`), optional. Sign every link plain, as [`createUpload`](#createupload)'s `plainPut` does. Default `false`.
   - `items` (`{ key: string; contentType: string; size?: number }[]`), required. One per upload:
     - `key` (`string`), required. A key under the store's `keyPrefix`.
     - `contentType` (`string`), required. The declared type.
@@ -108,6 +112,7 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
 - `is not supported by this store`: the store is on Convex storage, which has no `appKeys`. The code is `CAPABILITY`; the message reads `app-chosen keys is not supported by this store (appKeys)`.
 - `has a quota, so every item needs a size`: an item has no `size` on a store with a quota. The code is `QUOTA`.
 - `multipart uploads start from an action`: an item is at or past the store's `multipartThreshold`. The code is `CAPABILITY`, from a mutation or an action alike: every item must fit one `PUT`. Use `createUpload` from an action for larger files.
+- `is not supported by this store`: the message ends `(plainPut)`: as [`createUpload`](#createupload), for `plainPut` on a store with `cacheControl` or `immutable`, or an item at or past the multipart threshold.
 
 **Behaviour:**
 

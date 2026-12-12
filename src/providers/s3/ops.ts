@@ -50,6 +50,16 @@ export async function presignPut(
   }
   const t = targetOf(ctx);
   const written = writeHeaders(o);
+  if (o.plain) {
+    // Host only: the uploader may send any headers, so the type is advice.
+    return {
+      url: await presign(t, "PUT", objectUrl(t, key), {
+        ttl: o.ttl,
+        signedAt: o.signedAt,
+      }),
+      headers: { ...written },
+    };
+  }
   // Where the store enforces signed headers, the uploader can't send another
   // type; elsewhere (MaxIO rejects them) the write headers are left unsigned
   // and still go out, so the object gets them.

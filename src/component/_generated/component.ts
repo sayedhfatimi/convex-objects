@@ -2019,6 +2019,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           key?: string;
           metadata?: Record<string, any>;
           owner: string;
+          plainPut?: boolean;
           size: number;
           store: string;
           tenant?: string;
@@ -2120,6 +2121,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           items: Array<{ contentType: string; key: string; size?: number }>;
           owner: string;
+          plainPut?: boolean;
           store: string;
           tenant?: string;
         },
