@@ -128,7 +128,7 @@ A signed single `PUT` stays valid until it expires, also after its object is ver
 
 ## Plain links
 
-Some clients can't send what a hardened link signs: a tool that sets its own `Content-Type`, adds headers, or sends none. `plainPut: true` on [`createUpload`](reference/uploads.md#createupload) or [`uploadLinks`](reference/uploads.md#uploadlinks) signs only `host`, on any provider, so the uploader may send any headers and any `PUT` the provider takes within `uploadTtl` is accepted:
+Some clients can't send what a hardened link signs: a tool that sets its own `Content-Type`, adds headers, or sends none. `plainPut: true` on [`createUpload`](reference/uploads.md#createupload) or [`uploadLinks`](reference/uploads.md#uploadlinks) signs only `host`, on any S3 provider, so the uploader may send any headers and any `PUT` the provider takes within `uploadTtl` is accepted:
 
 ```ts
 /** A plain link, for a client that can't send the headers a hardened link signs: only `host` is signed, so the type is advice. */
@@ -152,6 +152,7 @@ export const startPlainUpload = mutation({
 - The target is still `kind: "put"`. Its `headers` list the declared `content-type` as advice; nothing signs it, and no `content-length` or `If-None-Match` is signed either.
 - Registration runs the same checks (`maxSize`, quota, `accept`, key rules, `KEY_TAKEN`) against the declared size. Verification still requires the object to exist, to fit `maxSize` and the quota by its measured size, and, when a type was declared, to be stored with that type. The register records the measured size and ETag.
 - `contentType` may be left out. Verification then records the type the provider stored and compares nothing. A store with `accept` needs a declared type (`TYPE_REFUSED`).
+- The uploader can also set standard headers the provider stores (`Cache-Control`, `Content-Disposition`, `Content-Encoding`), which the register neither records nor checks. On a store served inline, a type-less plain upload takes the uploader's type (`text/html` included), so declare a type or set `accept` where that matters.
 - A plain link is refused (`CAPABILITY`, naming `plainPut`) on a store with `cacheControl` or `immutable`, with a `contentDisposition`, and for an upload that needs multipart.
 
 Use it only where the hardened link can't be used: it gives up the measures [above](#how-upload-links-are-hardened), so the residual below applies on every provider.
@@ -167,7 +168,7 @@ Verification runs once. Within `uploadTtl` after it, someone holding a single-`P
 | `maxio`, `railway`, `custom`    | no                    | no               | swap the bytes, for a body of any size                                                                                                                              |
 | `convex`                        | n/a                   | n/a              | nothing: a second `POST` stores a new file that no object holds, which the storage sweep deletes                                                                    |
 
-A plain link (`plainPut`) has neither measure whatever the provider: within `uploadTtl`, before and after verification, its holder can `PUT` any bytes of any size and any `Content-Type`. Verification checks what is there once. For clients your app can't change, read the object once soon after it is `ready`, and keep `uploadTtl` short.
+A plain link (`plainPut`) has neither measure whatever the provider: within `uploadTtl`, before and after verification, its holder can `PUT` any bytes of any size and any `Content-Type`. Verification checks what is there once. A re-`PUT` through a used plain link also leaves the register's ETag stale, so a later copy or move of that object fails its item (the source is pinned by ETag) until the object is replaced. For clients your app can't change, read the object once soon after it is `ready`, and keep `uploadTtl` short.
 
 `custom` stores have neither unless declared in their `capabilities` (and proven); `railway` has neither until probed. Where this matters, keep `uploadTtl` short, use a provider with both, or let the component choose the key.
 

@@ -31,15 +31,15 @@ The provider integration suite ([below](#the-provider-suite-against-real-buckets
 
 The component end to end, from a self-hosted Convex backend reaching the three buckets, once per store:
 
-| Check | `s3` | `r2` | `b2` |
-| --- | --- | --- | --- |
-| `plainPut` upload with no declared type, sent with only `Content-Type: image/png` | signed `host` only; `ready`, 18 bytes, type `image/png` recorded | the same | the same |
-| A second `PUT` to the used plain link within `uploadTtl` (the documented residual) | 200, the new bytes and type stored | 200 | 200 |
-| `copy` to an exact key in the same store with `to.contentType` (server-side `REPLACE`) | `ready`, the provider reports the new type | the same | the same |
-| `copy` to an exact key in another provider, no `to.contentType` (streamed) | to `r2`: `ready`, bytes equal, the source's type | to `b2`: the same | to `s3`: the same |
-| `copy` to the source's own key | `KEY_TAKEN` at the call | the same | the same |
+| Check                                                                                  | `s3`                                                             | `r2`              | `b2`              |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | ----------------- | ----------------- |
+| `plainPut` upload with no declared type, sent with only `Content-Type: image/png`      | signed `host` only; `ready`, 18 bytes, type `image/png` recorded | the same          | the same          |
+| A second `PUT` to the used plain link within `uploadTtl` (the documented residual)     | 200, the new bytes and type stored                               | 200               | 200               |
+| `copy` to an exact key in the same store with `to.contentType` (server-side `REPLACE`) | `ready`, the provider reports the new type                       | the same          | the same          |
+| `copy` to an exact key in another provider, no `to.contentType` (streamed)             | to `r2`: `ready`, bytes equal, the source's type                 | to `b2`: the same | to `s3`: the same |
+| `copy` to the source's own key                                                         | `KEY_TAKEN` at the call                                          | the same          | the same          |
 
-A first run copied after re-sending the source's bytes through its plain link: every copy failed its item, as the source's pinned ETag (`If-Match`) intends.
+A first run copied after re-sending the source's bytes through its plain link: every copy failed its item, which is what the source's pinned ETag (`If-Match`) predicts; the failure reason was not recorded.
 
 ## Checked so far
 

@@ -10,7 +10,9 @@
 
 ### Changed
 
-- Nothing in an existing call: a copy without `to.key` and every `createUpload` without `plainPut` behave as in 0.1.2.
+- A copy without `to.key` and every `createUpload` without `plainPut` behave as in 0.1.2 at run time.
+- `CreateUploadInput` and `UploadLinksInput` are unions now (a declared `contentType` or `plainPut: true`), so `input.contentType` reads as optional, and an `Omit<CreateUploadInput, "owner">` wrapper no longer type-checks or keeps the rule that a type is required unless `plainPut`. Use a distributive omit: `type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never`.
+- A plain upload's stored type is recorded only when it is a valid content type of at most 255 characters; an empty or malformed one is dropped.
 
 ### Docs
 

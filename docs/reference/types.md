@@ -59,7 +59,7 @@ An object as the register holds it, never with a link. [`get`](register.md#get),
 - `owner` and `tenant` are as your app gave them.
 - `size` and `etag` are the provider's, set once the bytes are verified; a pending upload has neither.
 - `declaredSize` is the size the object was registered with, present only while it is `pending`: the size an upload declared, a `put`'s body length, a copy's source size. It is absent for an [`uploadLinks`](uploads.md#uploadlinks) item given no `size`, and for a [`createFromUrl`](jobs.md#createfromurl) object until the URL's length is known.
-- `contentType` is the declared type. It is absent for an object [`adopt`](jobs.md#adopt) registered and for a copy to an exact key of a source with none; an upload made with `plainPut` and no type has none until it is verified, when the type the provider stored is recorded (still absent if the provider reports none).
+- `contentType` is the declared type. It is absent for an object [`adopt`](jobs.md#adopt) registered and for a copy to an exact key of a source with none; an upload made with `plainPut` and no type has none until it is verified, when the type the provider stored is recorded, only if it is a valid content type of at most 255 characters (else still absent).
 - `metadata` is your own data, from the upload or [`updateMetadata`](register.md#updatemetadata).
 - `createdAt`, `readyAt`, `expiresAt` and `deletedAt` are epoch milliseconds: when it was registered, when its current version was verified (for an adopted object, the listing's last-modified time), when it expires, and when it became a tombstone.
 - `failure` says why a `failed` object failed, or why a content-type change didn't apply.
