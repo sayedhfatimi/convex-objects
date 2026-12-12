@@ -44,7 +44,7 @@ Start copying one object, or every registered object under a prefix, to a store,
 - `" does not accept`: the destination's `accept` doesn't take a one-object `from`'s type, or `to.contentType`. The code is `TYPE_REFUSED`.
 - `is not a content type`: `to.contentType` is not of the form `type/subtype`. The code is `TYPE_REFUSED`.
 - `a content type is at most`: `to.contentType` is longer than 255 characters. The code is `TYPE_REFUSED`.
-- `has no content type: pass to.contentType`: with `to.key` and no `to.contentType`, the source has no type and the destination has `accept` or `cacheControl`, or the source has its own `Content-Disposition`. The code is `TYPE_REFUSED`.
+- `has no content type: pass to.contentType`: with `to.key` and no `to.contentType`, the source has no type and the destination has `accept` or `cacheControl`, or the source has its own `Content-Disposition`. The code is `TYPE_REFUSED`; the message reads `object <id> has no content type: pass to.contentType to copy it …` (`move it` for a move).
 - `'s quota of`: with `to.key`, the copy would take its owner or tenant over the destination's quota. The code is `QUOTA`.
 
 **Behaviour:**
@@ -98,7 +98,7 @@ Start moving one object, or every registered object under a prefix, to a store, 
 
 **Returns:** `Promise<string>`: the job's id.
 
-**Errors:** as for [`copy`](#copy) (the refusals of a prefix `from`, and the `appKeys`, `storedHeaders` and `multipart` refusals at the call, name a move), and this:
+**Errors:** as for [`copy`](#copy) (the refusals of a prefix `from`, the `appKeys`, `storedHeaders` and `multipart` refusals at the call, and `has no content type: pass to.contentType to move it`, name a move), and this:
 
 - `a move keeps the object's owner: pass no owner`: an `owner` was passed anyway. A plain `Error`.
 

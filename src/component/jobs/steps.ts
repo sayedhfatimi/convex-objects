@@ -480,6 +480,7 @@ export const step = internalAction({
         src,
         dst,
         {
+          kind: job.kind === "move" ? "move" : "copy",
           fromKey: job.key,
           ...(job.destKey === undefined ? {} : { toKey: job.destKey }),
           size,

@@ -648,3 +648,62 @@ describe("streamCopy to an exact key", () => {
     });
   }
 });
+
+describe("a move's failures name the move", () => {
+  for (const kind of ["copy", "move"] as const) {
+    test(`a ${kind} whose source is replaced between parts fails with the ${kind}'s text`, async () => {
+      const { t, fake, far, objects, big, rows, settle, joinAs } = twoProviders(
+        { streamCopyMax: "5 MiB", partSize: "5 MiB" },
+      );
+      const { id, key } = await big(20 * MiB);
+      joinAs(20 * MiB);
+      const uploadPart = far.uploadPart.bind(far);
+      far.uploadPart = async (ctx, k, uploadId, n, body, length) => {
+        const etag = await uploadPart(ctx, k, uploadId, n, body, length);
+        const src = fake.objects.get(key);
+        if (n === 2 && src) {
+          fake.objects.set(key, {
+            ...src,
+            body: new Uint8Array(3),
+            etag: '"v2"',
+          });
+        }
+        return etag;
+      };
+      await t.run((ctx) =>
+        objects[kind](ctx, { from: id, to: { store: "other" } }),
+      );
+      await settle();
+      const items = await rows("jobItems");
+      expect(items).toMatchObject([
+        { status: "failed", error: `the source changed during the ${kind}` },
+      ]);
+    });
+
+    test(`a prefix ${kind} past a single-upload limit without multipart fails its item with the ${kind}'s text`, async () => {
+      const h = setup({
+        files: { ...minio, keyPrefix: "a/" },
+        other: { ...minio, endpoint: OTHER },
+      });
+      const far = createFakeAdapter({
+        capabilities: { multipart: false, maxSinglePut: 4 },
+      });
+      registerAdapter("s3", far, { endpoint: OTHER });
+      await h.ready({ key: "a/p/x" }, "hello");
+      await h.t.run((ctx) =>
+        h.objects[kind](ctx, {
+          from: { store: "files", prefix: "a/p/" },
+          to: { store: "other" },
+        }),
+      );
+      await h.settle();
+      const items = await h.rows("jobItems");
+      expect(items).toMatchObject([
+        {
+          status: "failed",
+          error: `${kind === "copy" ? "copying" : "moving"} 5 bytes into store "other" (over its single-upload limit of 4) is not supported by this store (multipart)`,
+        },
+      ]);
+    });
+  }
+});

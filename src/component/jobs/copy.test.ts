@@ -740,6 +740,25 @@ describe("copy to an exact key", () => {
     ).toMatchObject({ status: "ready", contentType: "image/png" });
   });
 
+  test("a type-less source's refusal names a move for a key move, and reads as before for a key copy", async () => {
+    const { t, objects, typeless, snapshot } = keyed();
+    const { id } = await typeless();
+    const before = await snapshot();
+    for (const kind of ["copy", "move"] as const) {
+      await expect(
+        t.run((ctx) =>
+          objects[kind](ctx, { from: id, to: { store: "pics", key: "p/raw" } }),
+        ),
+      ).rejects.toMatchObject({
+        data: {
+          code: "TYPE_REFUSED",
+          message: `object ${id} has no content type: pass to.contentType to ${kind} it into store "pics", which accepts only image/*`,
+        },
+      });
+    }
+    expect(await snapshot()).toEqual(before);
+  });
+
   test("exclusive fields, and key or contentType with a prefix, are plain errors, with no job", async () => {
     const { t, objects, ready, snapshot } = keyed();
     const { id } = await ready({}, "hello");
