@@ -116,6 +116,11 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
 - `has a quota, so every item needs a size`: an item has no `size` on a store with a quota. The code is `QUOTA`.
 - `multipart uploads start from an action`: an item is at or past the store's `multipartThreshold`. The code is `CAPABILITY`, from a mutation or an action alike: every item must fit one `PUT`. Use `createUpload` from an action for larger files.
 - `is not supported by this store`: with `plainPut`, an item at or past the `multipartThreshold` on a store with multipart, or past the provider's single-`PUT` limit. The code is `CAPABILITY`; the message names `plainPut`.
+- `named twice in this batch`: two items name the same key. The code is `KEY_TAKEN`; the message reads `key "<key>" is already registered in store "<store>" (named twice in this batch)`.
+- `uploadLinks can't overwrite its objects`: `overwrite` on an [`immutable`](stores.md#storesimmutable) store. The code is `IMMUTABLE`.
+- `overwrite and plainPut can't be combined`: both were passed. A plain `Error`.
+- `overwrites an object, so it needs its size`: with `overwrite`, an item that replaces an object has no `size`. A plain `Error`, checked before the quota's rule that every item needs a size.
+- `a content type change is in progress`: with `overwrite`, an item's object has a type change through [`updateMetadata`](register.md#updatemetadata) still queued or running. The code is `NOT_READY`.
 
 **Behaviour:**
 

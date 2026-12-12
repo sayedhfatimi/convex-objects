@@ -29,7 +29,8 @@ import {
   storeOf,
 } from "./config.js";
 import { sweepConvexWrites } from "./orphans.js";
-import { keyHeld, rowsAtKey } from "./queries.js";
+import { keyHeld, resolveRef, rowsAtKey } from "./queries.js";
+import { openReplacement } from "./replace.js";
 import { isRetired } from "./retired.js";
 import {
   checkNoType,
@@ -39,6 +40,7 @@ import {
   checkType,
   needsMultipart,
   partPlan,
+  type Signer,
   signer,
   signParts,
 } from "./uploadChecks.js";
@@ -247,7 +249,17 @@ export const create = mutation({
  * and signs a PUT for each, in one transaction of at most 500 (the client's
  * `uploadLinks` splits bigger lists across mutations when called from an
  * action). `size` may be left out only on a store without a quota. With
- * `plainPut` every link signs only `host`.
+ * `plainPut` every link signs only `host`. Each item may set its object's
+ * `expiresAt`.
+ *
+ * With `overwrite`, an item whose key (for `tenant`) holds a `ready` object
+ * of `owner` at an app-chosen key, with no replacement open, becomes a
+ * replace of that object (`openReplacement`, in place, keeping its id; the
+ * item's `expiresAt` as `replace`'s, its `size` required); every other item
+ * registers as without it, so a key held otherwise is still `KEY_TAKEN`.
+ * New items are counted in the quota once, together; a replaced one
+ * reserves only its byte delta. Refused on an `immutable` store and with
+ * `plainPut`. A key named twice in one batch is `KEY_TAKEN`.
  */
 export const createBatch = mutation({
   args: {
@@ -274,12 +286,6 @@ export const createBatch = mutation({
     ctx,
     { config, store: name, owner, tenant, plainPut, overwrite, items },
   ) => {
-    if (overwrite === true) {
-      throw new Error("uploadLinks' overwrite is not implemented yet");
-    }
-    if (items.some((item) => item.expiresAt !== undefined)) {
-      throw new Error("uploadLinks' item expiresAt is not implemented yet");
-    }
     if (items.length > MAX_BATCH) {
       throw new Error(
         `createBatch takes at most ${MAX_BATCH} items, got ${items.length}: call uploadLinks from an action to split a longer list`,
@@ -289,25 +295,110 @@ export const createBatch = mutation({
     const store = storeOf(config, name);
     if (!store.caps.appKeys)
       throw capabilityError("appKeys", "app-chosen keys");
+    if (overwrite && plainPut) {
+      throw new Error(
+        "overwrite and plainPut can't be combined: a replace signs its headers",
+      );
+    }
+    if (overwrite && store.config.immutable) {
+      throw new ObjectsError(
+        "IMMUTABLE",
+        `store "${name}" is immutable: uploadLinks can't overwrite its objects`,
+      );
+    }
+    // Read-only pre-pass: which items replace an object of the owner's.
+    const seen = new Set<string>();
+    const replaces = new Map<number, Doc<"objects">>();
+    for (const [i, item] of items.entries()) {
+      if (seen.has(item.key)) {
+        throw new ObjectsError(
+          "KEY_TAKEN",
+          `key "${item.key}" is already registered in store "${name}" (named twice in this batch)`,
+        );
+      }
+      seen.add(item.key);
+      if (!overwrite) continue;
+      const row = await resolveRef(ctx, {
+        store: name,
+        key: item.key,
+        ...(tenant === undefined ? {} : { tenant }),
+      });
+      // `openReplacement` checks no owner: the batch does.
+      if (
+        row === null ||
+        row.owner !== owner ||
+        row.status !== "ready" ||
+        row.replacing !== undefined ||
+        row.componentKey === true
+      ) {
+        continue;
+      }
+      if (item.size === undefined) {
+        throw new Error(
+          `item "${item.key}" overwrites an object, so it needs its size`,
+        );
+      }
+      replaces.set(i, row);
+    }
     let bytes = 0;
-    for (const item of items) {
+    let count = 0;
+    for (const [i, item] of items.entries()) {
+      if (item.contentType === undefined && !plainPut) throw new Error(NO_TYPE);
+      if (replaces.has(i)) continue;
       if (item.size === undefined && store.config.quota) {
         throw new ObjectsError(
           "QUOTA",
           `store "${name}" has a quota, so every item needs a size`,
         );
       }
-      if (item.contentType === undefined && !plainPut) throw new Error(NO_TYPE);
       checkSize(store, item.size);
       if (plainPut) checkPlainPut(store, item.size);
       checkSinglePut(store, item.size);
       bytes += item.size ?? 0;
+      count++;
     }
-    await reserve(ctx, store, tenant, owner, bytes, items.length);
+    if (count > 0) await reserve(ctx, store, tenant, owner, bytes, count);
     const sign = await signer(ctx, config, store, tenant);
+    // A replaced object is signed under the config it was created under.
+    const signers = new Map<string, Signer>();
     const ids: ObjectId[] = [];
     const targets: UploadTarget[] = [];
-    for (const item of items) {
+    for (const [i, item] of items.entries()) {
+      const row = replaces.get(i);
+      if (row !== undefined) {
+        const opened = await openReplacement(
+          ctx,
+          {
+            config,
+            ref: row._id,
+            contentType: item.contentType as string,
+            size: item.size as number,
+            ...(item.expiresAt === undefined
+              ? {}
+              : { expiresAt: item.expiresAt }),
+          },
+          "link",
+        );
+        const hash = opened.found.config.hash;
+        let own = signers.get(hash);
+        if (own === undefined) {
+          own = await signer(
+            ctx,
+            opened.found.config,
+            opened.found.store,
+            opened.row.tenant,
+          );
+          signers.set(hash, own);
+        }
+        ids.push(row._id as unknown as ObjectId);
+        targets.push(
+          await own(opened.key, opened.headers, {
+            size: item.size as number,
+            fresh: opened.fresh,
+          }),
+        );
+        continue;
+      }
       const { id, key, fresh } = await insertPending(ctx, config.hash, store, {
         owner,
         ...(item.contentType === undefined
@@ -318,6 +409,7 @@ export const createBatch = mutation({
         ...(plainPut ? { plain: true } : {}),
         ...(tenant === undefined ? {} : { tenant }),
         ...(item.size === undefined ? {} : { size: item.size }),
+        ...(item.expiresAt === undefined ? {} : { expiresAt: item.expiresAt }),
       });
       ids.push(id as unknown as ObjectId);
       targets.push(

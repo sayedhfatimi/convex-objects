@@ -8,6 +8,7 @@
 - `listPrefix(ctx, { store, prefix, tenant?, paginationOpts })`: the registered objects under a key prefix, of one tenant, in key order and every status. Needs `appKeys`.
 - `uploadTarget(ctx, { id, owner, tenant? })`: a fresh target for an open upload (`pending`, not yet reported, not multipart), of the same kind as the first: plain, hardened or a Convex upload URL. The upload's pending expiry moves so the sweep waits for the new link. Uploads now record whether their link is plain (`plainLink`).
 - `move` of one object to an exact key (`to.key`, needs `appKeys`) and with a new content type (`to.contentType`), with `copy`'s rules and refusals at the call. The object keeps its id; within one store this is a rename.
+- `uploadLinks`: each item may set its object's `expiresAt`, and `overwrite: true` turns an item whose key holds a `ready` object of the same owner, at an app-chosen key, into a replace of that object (its id kept, in place). Any other taken key is still `KEY_TAKEN`, as is a key named twice in one batch. Refused on an `immutable` store and with `plainPut`.
 - `adopt`'s owner query may answer, per key, an `AdoptOwner` (`{ owner, tenant? }`): the key's object and its quota count take that tenant (`null`: none) instead of the job's. The `missing` report still covers only the job's tenant; per-key tenants assume one bucket the tenants share.
 
 ### Fixed

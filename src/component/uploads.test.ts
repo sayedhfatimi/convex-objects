@@ -1117,3 +1117,223 @@ describe("uploadTarget over time", () => {
     });
   });
 });
+
+describe("uploadLinks expiresAt and overwrite", () => {
+  const HOUR = 3_600_000;
+  const files = { ...minio, keyPrefix: "" };
+  const links = (
+    h: ReturnType<typeof fakeSetup>,
+    input: Partial<Parameters<Objects["uploadLinks"]>[1]> & {
+      items: {
+        key: string;
+        contentType: string;
+        size?: number;
+        expiresAt?: number;
+      }[];
+    },
+  ) =>
+    h.t.run((ctx) =>
+      h.objects.uploadLinks(ctx, {
+        store: "files",
+        owner: "user_1",
+        ...input,
+      } as Parameters<Objects["uploadLinks"]>[1]),
+    );
+
+  test("an item's expiresAt deletes its object then; another item keeps none", async () => {
+    const h = fakeSetup({ files });
+    const { ids } = await links(h, {
+      items: [
+        {
+          key: "a.txt",
+          contentType: "text/plain",
+          size: 5,
+          expiresAt: NOW + HOUR,
+        },
+        { key: "b.txt", contentType: "text/plain", size: 5 },
+      ],
+    });
+    for (const key of ["a.txt", "b.txt"])
+      await h.upload(key, "hello", "text/plain");
+    await h.t.run((ctx) => h.objects.completeUpload(ctx, { ids }));
+    await h.settle();
+    expect(await h.row(ids[0] as string)).toMatchObject({
+      status: "ready",
+      expiresAt: NOW + HOUR,
+    });
+    await h.until(NOW + HOUR);
+    expect(await h.row(ids[0] as string)).toMatchObject({ status: "deleted" });
+    expect(await h.row(ids[1] as string)).toMatchObject({ status: "ready" });
+  });
+
+  test("overwrite replaces the owner's ready objects and registers the rest, in item order", async () => {
+    const h = fakeSetup({ files });
+    const old = await h.ready(
+      { key: "a.txt", contentType: "text/plain" },
+      "hello",
+    );
+    const { ids, targets } = await links(h, {
+      overwrite: true,
+      items: [
+        { key: "b.txt", contentType: "text/plain", size: 3 },
+        {
+          key: "a.txt",
+          contentType: "text/csv",
+          size: 7,
+          expiresAt: NOW + HOUR,
+        },
+      ],
+    });
+    expect(ids[1]).toBe(old.id);
+    expect(ids[0]).not.toBe(old.id);
+    expect(targets.map((t) => t.kind)).toEqual(["put", "put"]);
+    expect(await h.row(old.id)).toMatchObject({
+      status: "replacing",
+      replacing: {
+        declaredSize: 7,
+        contentType: "text/csv",
+        expiresAt: NOW + HOUR,
+      },
+    });
+    await h.upload("b.txt", "new", "text/plain");
+    await h.upload("a.txt", "newer!!", "text/csv");
+    await h.t.run((ctx) => h.objects.completeUpload(ctx, { ids }));
+    await h.settle();
+    expect(await h.row(old.id)).toMatchObject({
+      status: "ready",
+      key: "a.txt",
+      size: 7,
+      contentType: "text/csv",
+      expiresAt: NOW + HOUR,
+    });
+    expect(await h.row(ids[0] as string)).toMatchObject({
+      status: "ready",
+      key: "b.txt",
+      size: 3,
+    });
+    expect(script.uploaded).toMatchObject([
+      { id: old.id, replaced: false },
+      { replaced: false },
+      { replaced: true },
+    ]);
+  });
+
+  test("the quota counts a replaced item once, and a new one once", async () => {
+    const h = fakeSetup({
+      files: { ...files, quota: { perOwner: { count: 2, bytes: 100 } } },
+    });
+    await h.ready({ key: "a.txt", contentType: "text/plain" }, "hello");
+    await links(h, {
+      overwrite: true,
+      items: [
+        { key: "a.txt", contentType: "text/plain", size: 9 },
+        { key: "b.txt", contentType: "text/plain", size: 3 },
+      ],
+    });
+    expect(await h.rows("usage")).toMatchObject([{ count: 2, bytes: 9 + 3 }]);
+    expect(await h.rows("objects")).toHaveLength(2);
+  });
+
+  test("keys overwrite can't take are KEY_TAKEN, and nothing is registered", async () => {
+    const h = fakeSetup({ files });
+    await h.ready({
+      key: "theirs.txt",
+      contentType: "text/plain",
+      owner: "user_2",
+    });
+    await h.ready({
+      key: "tenant.txt",
+      contentType: "text/plain",
+      tenant: "t1",
+    });
+    await h.create({ key: "pending.txt", contentType: "text/plain" });
+    const own = await h.ready({ contentType: "text/plain" });
+    const before = await h.rows("objects");
+    for (const key of ["theirs.txt", "tenant.txt", "pending.txt", own.key]) {
+      await expect(
+        links(h, {
+          overwrite: true,
+          items: [
+            { key: "fresh.txt", contentType: "text/plain", size: 1 },
+            { key, contentType: "text/plain", size: 1 },
+          ],
+        }),
+        key,
+      ).rejects.toMatchObject({ data: { code: "KEY_TAKEN" } });
+    }
+    expect(await h.rows("objects")).toEqual(before);
+  });
+
+  test("a key repeated in one batch is KEY_TAKEN, with or without overwrite", async () => {
+    const h = fakeSetup({ files });
+    await h.ready({ key: "a.txt", contentType: "text/plain" });
+    for (const [overwrite, key] of [
+      [true, "a.txt"],
+      [true, "n.txt"],
+      [false, "n.txt"],
+    ] as const) {
+      await expect(
+        links(h, {
+          overwrite,
+          items: [
+            { key, contentType: "text/plain", size: 1 },
+            { key, contentType: "text/plain", size: 1 },
+          ],
+        }),
+      ).rejects.toMatchObject({ data: { code: "KEY_TAKEN" } });
+    }
+  });
+
+  test("refused on an immutable store, with plainPut, and without an overwritten item's size", async () => {
+    const h = fakeSetup({
+      files,
+      locked: { ...minio, bucket: "bkt2", immutable: true },
+      counted: { ...minio, bucket: "bkt3", quota: { perOwner: { count: 9 } } },
+    });
+    await h.ready({ key: "a.txt", contentType: "text/plain" });
+    await h.ready({
+      store: "counted",
+      key: "c.txt",
+      contentType: "text/plain",
+    });
+    await expect(
+      links(h, {
+        store: "locked",
+        overwrite: true,
+        items: [{ key: "x", contentType: "text/plain", size: 1 }],
+      }),
+    ).rejects.toMatchObject({ data: { code: "IMMUTABLE" } });
+    const plain = links(h, {
+      overwrite: true,
+      plainPut: true,
+      items: [{ key: "x", contentType: "text/plain", size: 1 }],
+    } as never);
+    await expect(plain).rejects.toThrow("overwrite and plainPut");
+    for (const [store, key] of [
+      ["files", "a.txt"],
+      ["counted", "c.txt"],
+    ]) {
+      await expect(
+        links(h, {
+          store,
+          overwrite: true,
+          items: [{ key: key as string, contentType: "text/plain" }],
+        }),
+      ).rejects.toThrow("needs its size");
+    }
+  });
+
+  test("a ready object with a type change in progress is NOT_READY", async () => {
+    const h = fakeSetup({ files });
+    const { id } = await h.ready({ key: "a.txt", contentType: "text/plain" });
+    await h.t.run((ctx) =>
+      h.objects.updateMetadata(ctx, id, { contentType: "text/csv" }),
+    );
+    await expect(
+      links(h, {
+        overwrite: true,
+        items: [{ key: "a.txt", contentType: "text/plain", size: 1 }],
+      }),
+    ).rejects.toMatchObject({ data: { code: "NOT_READY" } });
+  });
+});
