@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { adapterKindOf } from "../providers/presets.js";
 import { capabilityError } from "../providers/s3/errors.js";
 import { assertStoreKey } from "../shared/keys.js";
-import { checkLinksStore } from "../shared/linkStore.js";
+import { checkLinkItems, checkNewLinkItem } from "../shared/linkStore.js";
 import {
   MAX_BATCH,
   type ObjectId,
@@ -242,7 +242,9 @@ export const create = mutation({
  * `uploadLinks` splits bigger lists across mutations when called from an
  * action). `size` may be left out only on a store without a quota. With
  * `plainPut` every link signs only `host`. Each item may set its object's
- * `expiresAt`.
+ * `expiresAt`. Every refusal the config alone decides comes first
+ * (`checkLinkItems`, which the client also runs over a long list before
+ * splitting it), then those that read what is stored.
  *
  * With `overwrite`, an item whose key (for `tenant`) holds a `ready` object
  * of `owner` at an app-chosen key, with no replacement open, becomes a
@@ -285,20 +287,12 @@ export const createBatch = mutation({
     }
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
-    checkLinksStore(name, store.config, store.caps, { overwrite, plainPut });
-    for (const item of items) checkExpiresAt(item.expiresAt);
+    // Every refusal the config alone decides, before anything stored is
+    // read: the client runs the same on a long list before splitting it.
+    checkLinkItems(store, items, { overwrite, plainPut });
     // Read-only pre-pass: which items replace an object of the owner's.
-    const seen = new Set<string>();
     const replaces = new Map<number, Doc<"objects">>();
-    for (const [i, item] of items.entries()) {
-      if (seen.has(item.key)) {
-        throw new ObjectsError(
-          "KEY_TAKEN",
-          `key "${item.key}" is already registered in store "${name}" (named twice in this batch)`,
-        );
-      }
-      seen.add(item.key);
-      if (!overwrite) continue;
+    for (const [i, item] of overwrite ? items.entries() : []) {
       const row = await resolveRef(ctx, {
         store: name,
         key: item.key,
@@ -324,21 +318,10 @@ export const createBatch = mutation({
     let bytes = 0;
     let count = 0;
     for (const [i, item] of items.entries()) {
-      if (replaces.has(i)) {
-        if (item.contentType === undefined) throw new Error(NO_TYPE);
-        continue;
-      }
-      // In 0.2.1's order: the quota's size rule, then the type.
-      if (item.size === undefined && store.config.quota) {
-        throw new ObjectsError(
-          "QUOTA",
-          `store "${name}" has a quota, so every item needs a size`,
-        );
-      }
-      if (item.contentType === undefined && !plainPut) throw new Error(NO_TYPE);
-      checkSize(store, item.size);
-      if (plainPut) checkPlainPut(store, item.size);
-      checkSinglePut(store, item.size);
+      if (replaces.has(i)) continue;
+      // With overwrite an item's own rules wait until it is known to be
+      // new; without, `checkLinkItems` has checked them.
+      if (overwrite) checkNewLinkItem(store, item, plainPut);
       bytes += item.size ?? 0;
       count++;
     }

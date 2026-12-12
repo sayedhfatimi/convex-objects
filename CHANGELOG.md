@@ -5,6 +5,11 @@
 ### Fixed
 
 - A prefix holding a lone surrogate (so not well-formed Unicode, which no key may be) is refused with `KEY_INVALID` before anything is read or started: `listPrefix`, `listProvider`, `deletePrefix`, `adopt`, `reconcile` and a prefix `copy` or `move` throw `invalid prefix: not well-formed Unicode (a lone surrogate)`, and a `copy` or `move` with such a `to.keyPrefix` throws `invalid key prefix: …`. 0.3.0 took such a prefix and read the register over a range with a malformed upper bound.
+- From an action, an `uploadLinks` list over 500 items no longer registers its earlier chunks before a refusal its store's declaration alone decides in a later chunk. A missing `contentType` without `plainPut`, a missing `size` on a store with a quota, a `size` over `maxSize` or past one `PUT`, a type outside `accept`, and a key that breaks a key rule or is outside the store's `keyPrefix` are now checked over the whole list before any chunk is sent, and throw the same error, in the same order, as the list would in one transaction. With `overwrite` only a missing `contentType` is, since whether an item replaces an object depends on what is registered. A refusal that depends on what is registered (a key taken, the quota used up) still comes from the chunk that holds the item, after the earlier chunks have committed.
+
+### Changed
+
+- `uploadLinks` now checks every item against the rules its store's declaration decides before it reads anything registered, in one transaction as across chunks. A list with more than one fault may so name a different one than 0.3.0 did: a key that breaks a key rule or is outside the `keyPrefix`, or a type the store doesn't accept, is refused before an earlier item's taken key (`KEY_TAKEN`) or the quota used up (`QUOTA`); with `overwrite`, a key named twice and then a missing `contentType` are refused before an overwritten item's missing size. A list with one fault fails as in 0.3.0.
 
 ## 0.3.0 — 2026-12-12
 
