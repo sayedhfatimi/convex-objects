@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 — 2026-12-12
+
+### Fixed
+
+- Docs: the `contentType` parameter of `createUpload` and `uploadLinks` is written in the reference's one-field form (`(string)`, optional; required unless `plainPut` is `true`), so the docs site renders it as a parameter row.
+
 ## 0.2.0 — 2026-12-12
 
 ### Added
