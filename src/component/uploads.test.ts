@@ -1305,7 +1305,7 @@ describe("uploadLinks expiresAt and overwrite", () => {
     expect(await h.rows("objects")).toEqual([]);
   });
 
-  test("refused on an immutable store, with plainPut, and without an overwritten item's size", async () => {
+  test("refused on an immutable store, with plainPut, with a non-finite expiry, and without an overwritten item's size", async () => {
     const h = fakeSetup({
       files,
       locked: { ...minio, bucket: "bkt2", immutable: true },
@@ -1324,6 +1324,18 @@ describe("uploadLinks expiresAt and overwrite", () => {
         items: [{ key: "x", contentType: "text/plain", size: 1 }],
       }),
     ).rejects.toMatchObject({ data: { code: "IMMUTABLE" } });
+    await expect(
+      links(h, {
+        items: [
+          {
+            key: "n",
+            contentType: "text/plain",
+            size: 1,
+            expiresAt: Number.NaN,
+          },
+        ],
+      }),
+    ).rejects.toThrow("expiresAt must be a finite time");
     const plain = links(h, {
       overwrite: true,
       plainPut: true,

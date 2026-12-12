@@ -306,6 +306,14 @@ export const createBatch = mutation({
         `store "${name}" is immutable: uploadLinks can't overwrite its objects`,
       );
     }
+    for (const item of items) {
+      // `v.number()` admits NaN and ±Infinity, which no schedule can take.
+      if (item.expiresAt !== undefined && !Number.isFinite(item.expiresAt)) {
+        throw new Error(
+          `expiresAt must be a finite time (ms since the epoch), got ${item.expiresAt}`,
+        );
+      }
+    }
     // Read-only pre-pass: which items replace an object of the owner's.
     const seen = new Set<string>();
     const replaces = new Map<number, Doc<"objects">>();
@@ -463,7 +471,7 @@ export const uploadTarget = mutation({
     if (row.origin !== "upload") {
       throw new ObjectsError(
         "NOT_READY",
-        `object ${raw} is a transfer's destination (${row.origin}): only an upload can be re-signed`,
+        `object ${raw} was not made by an upload link (origin ${row.origin}): only an upload can be re-signed`,
       );
     }
     if (row.completedBy !== undefined || row.verifyWorkId !== undefined) {
