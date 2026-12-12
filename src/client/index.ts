@@ -758,9 +758,10 @@ export class Objects {
       // Each chunk commits on its own: a key named twice across chunks, or
       // an expiry that is no finite time, is refused before any is, as one
       // transaction refuses it.
+      // In `createBatch`'s order: every expiry, then repeated keys.
+      for (const { expiresAt } of items) checkExpiresAt(expiresAt);
       const seen = new Set<string>();
-      for (const { key, expiresAt } of items) {
-        checkExpiresAt(expiresAt);
+      for (const { key } of items) {
         if (seen.has(key)) {
           throw new ObjectsError(
             "KEY_TAKEN",

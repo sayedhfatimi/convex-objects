@@ -1416,6 +1416,40 @@ describe("uploadLinks expiresAt and overwrite", () => {
     expect(await h.rows("objects")).toEqual([]);
   });
 
+  test("a repeated key and a non-finite expiry fail the same way at any length", async () => {
+    for (const length of [10, 501]) {
+      const h = fakeSetup({ files });
+      const items: {
+        key: string;
+        contentType: string;
+        size: number;
+        expiresAt?: number;
+      }[] = Array.from({ length }, (_, i) => ({
+        key: `k/${i}`,
+        contentType: "text/plain",
+        size: 1,
+      }));
+      // A key named twice before the bad expiry: createBatch checks every
+      // expiry first.
+      items[5] = { ...items[5], key: "k/1" } as (typeof items)[number];
+      items[length - 1] = {
+        ...items[length - 1],
+        expiresAt: Number.NaN,
+      } as (typeof items)[number];
+      await expect(
+        h.t.action((ctx) =>
+          h.objects.uploadLinks(ctx, {
+            store: "files",
+            owner: "user_1",
+            items,
+          }),
+        ),
+      ).rejects.toThrow("expiresAt must be a finite time");
+      expect(await h.rows("objects")).toEqual([]);
+      resetAdapters();
+    }
+  });
+
   test("refused on an immutable store, with plainPut, with a non-finite expiry, and without an overwritten item's size", async () => {
     const h = fakeSetup({
       files,
