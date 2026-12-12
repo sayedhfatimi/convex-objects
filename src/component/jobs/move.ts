@@ -12,7 +12,8 @@ import { sourceUnchanged } from "./sides.js";
 /**
  * A move's destination (`item.destId`, verified at `key`) becomes the
  * object: the object's row takes the destination's store, key, config and
- * etag, keeping its id, metadata and expiry; the destination row takes the
+ * etag (and its type, when the move named one), keeping its id, metadata
+ * and expiry; the destination row takes the
  * object's old store, key, config, strays and last upload link, and is
  * deleted as any object is, so its bytes go and late links are still
  * cleaned (its strays' cleanups scheduled again under its own id). It is
@@ -28,6 +29,8 @@ export async function repoint(
   key: string,
   size: number,
   etag: string,
+  /** The move named the object's new type (`to.contentType`): it takes it. */
+  retype = false,
 ): Promise<string | null> {
   const object =
     item.objectId === undefined ? null : await ctx.db.get(item.objectId);
@@ -47,6 +50,9 @@ export async function repoint(
     configHash: dest.configHash,
     componentKey: dest.componentKey,
     cacheControl: dest.cacheControl,
+    // Only a type the move named: a prefix move of a type-less object
+    // registers `application/octet-stream`, which the object never had.
+    ...(retype ? { contentType: dest.contentType } : {}),
     etag,
     size,
     linkIssuedAt: undefined,

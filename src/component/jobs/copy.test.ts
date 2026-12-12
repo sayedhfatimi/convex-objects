@@ -616,7 +616,7 @@ describe("copy to an exact key", () => {
     ).toMatchObject({ status: "ready", contentType: "image/png" });
   });
 
-  test("exclusive fields and a move with key or contentType are plain errors, with no job", async () => {
+  test("exclusive fields, and key or contentType with a prefix, are plain errors, with no job", async () => {
     const { t, objects, ready, snapshot } = keyed();
     const { id } = await ready({}, "hello");
     const before = await snapshot();
@@ -651,8 +651,11 @@ describe("copy to an exact key", () => {
         /one-object copy/,
       );
       await refused(
-        () => t.run((ctx) => objects.move(ctx, { from: id, to } as never)),
-        /a move takes no/,
+        () =>
+          t.run((ctx) =>
+            objects.move(ctx, { from: { store: "files", prefix: "a/" }, to }),
+          ),
+        /one-object copy/,
       );
     }
     expect(await snapshot()).toEqual(before);
@@ -846,5 +849,180 @@ describe("copy to an exact key", () => {
     expect(
       (await rows("objects")).find((r) => r.store === "backup"),
     ).toMatchObject({ key: "b/k", status: "failed" });
+  });
+
+  test("a move to an exact key in its own store renames it, keeping its id", async () => {
+    const { t, fake, objects, ready, row, rows, settle } = keyed();
+    const { id, key } = await ready(
+      { metadata: { title: "cat" }, tenant: "org_1" },
+      "hello",
+    );
+    const jobId = await t.run((ctx) =>
+      objects.move(ctx, { from: id, to: { store: "files", key: "a/renamed" } }),
+    );
+    await settle();
+    expect(await row(id)).toMatchObject({
+      store: "files",
+      key: "a/renamed",
+      status: "ready",
+      tenant: "org_1",
+      contentType: "image/png",
+      metadata: { title: "cat" },
+      size: 5,
+    });
+    // A component key becomes the app's: a replace overwrites it in place.
+    expect((await row(id))?.componentKey).toBeUndefined();
+    expect(text(fake.objects.get("a/renamed")?.body)).toBe("hello");
+    expect(fake.objects.has(key)).toBe(false);
+    expect(
+      await t.run((ctx) =>
+        objects.getByKey(ctx, "files", "a/renamed", "org_1"),
+      ),
+    ).toMatchObject({ id });
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      kind: "move",
+      status: "done",
+    });
+    expect(script.deleted).toEqual([]);
+    expect((await rows("objects")).filter((r) => r._id !== id)).toMatchObject([
+      { key, status: "deleted", movedTo: id },
+    ]);
+  });
+
+  test("a move to another store's exact key, with and without a new type", async () => {
+    const { t, fake, far, objects, ready, row, settle } = keyed();
+    const a = await ready({}, "hello");
+    const b = await ready({}, "world");
+    await t.run((ctx) =>
+      objects.move(ctx, { from: a.id, to: { store: "other", key: "o/a" } }),
+    );
+    await t.run((ctx) =>
+      objects.move(ctx, {
+        from: b.id,
+        to: { store: "backup", key: "b/b.webp", contentType: "image/webp" },
+      }),
+    );
+    await settle();
+    expect(await row(a.id)).toMatchObject({
+      store: "other",
+      key: "o/a",
+      contentType: "image/png",
+      status: "ready",
+    });
+    expect(text(far.objects.get("o/a")?.body)).toBe("hello");
+    expect(await row(b.id)).toMatchObject({
+      store: "backup",
+      key: "b/b.webp",
+      contentType: "image/webp",
+      status: "ready",
+    });
+    expect(fake.objects.get("b/b.webp")?.contentType).toBe("image/webp");
+    expect(fake.objects.has(a.key)).toBe(false);
+    expect(fake.objects.has(b.key)).toBe(false);
+  });
+
+  test("a new contentType without key retypes a one-object move", async () => {
+    const { t, objects, ready, row, settle } = keyed();
+    const { id } = await ready({}, "hello");
+    await t.run((ctx) =>
+      objects.move(ctx, {
+        from: id,
+        to: { store: "backup", contentType: "image/webp" },
+      }),
+    );
+    await settle();
+    // The key the destination chose: its prefix and the destination row's id.
+    expect(await row(id)).toMatchObject({
+      store: "backup",
+      key: expect.stringMatching(/^b\//),
+      contentType: "image/webp",
+    });
+  });
+
+  test("a move without contentType keeps the object's type, none included", async () => {
+    const { t, objects, typeless, row, settle } = keyed();
+    const { id } = await typeless("hello");
+    await t.run((ctx) =>
+      objects.move(ctx, { from: id, to: { store: "backup", key: "b/raw" } }),
+    );
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({ store: "backup", key: "b/raw", status: "ready" });
+    expect(r?.contentType).toBeUndefined();
+  });
+
+  test("a move to an exact key is refused at the call as a key copy is", async () => {
+    const { t, objects, ready, create, snapshot } = keyed();
+    const { id, key: own } = await ready({ tenant: "org_1" }, "hello");
+    await ready({ store: "backup", key: "b/theirs", tenant: "org_2" }, "x");
+    await create({ store: "backup", key: "b/pending" });
+    const before = await snapshot();
+    const cases: [Record<string, unknown>, Record<string, unknown>][] = [
+      [
+        { store: "media", key: "x" },
+        { code: "CAPABILITY", capability: "appKeys" },
+      ],
+      [{ store: "backup", key: "b/../x" }, { code: "KEY_INVALID" }],
+      [{ store: "backup", key: "x/y" }, { code: "KEY_INVALID" }],
+      [{ store: "backup", key: "b/theirs" }, { code: "KEY_TAKEN" }],
+      [{ store: "backup", key: "b/pending" }, { code: "KEY_TAKEN" }],
+      // The source's own key, in its own store.
+      [{ store: "files", key: own }, { code: "KEY_TAKEN" }],
+      [
+        { store: "pics", key: "p/x", contentType: "text/html" },
+        { code: "TYPE_REFUSED" },
+      ],
+      [{ store: "small", key: "s/x" }, { code: "TOO_LARGE" }],
+    ];
+    for (const [to, data] of cases) {
+      await expect(
+        t.run((ctx) => objects.move(ctx, { from: id, to: to as never })),
+      ).rejects.toMatchObject({ data });
+    }
+    // A move keeps the owner.
+    await expect(
+      t.run((ctx) =>
+        objects.move(ctx, {
+          from: id,
+          to: { store: "backup", key: "b/k" },
+          owner: "x",
+        } as never),
+      ),
+    ).rejects.toThrow("a move keeps the object's owner");
+    expect(await snapshot()).toEqual(before);
+  });
+
+  test("a type-less source moved to an exact key needs contentType into a store with accept", async () => {
+    const { t, objects, typeless, row, settle } = keyed();
+    const { id } = await typeless("hello");
+    await expect(
+      t.run((ctx) =>
+        objects.move(ctx, { from: id, to: { store: "pics", key: "p/raw" } }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "TYPE_REFUSED" } });
+    await t.run((ctx) =>
+      objects.move(ctx, {
+        from: id,
+        to: { store: "pics", key: "p/raw.png", contentType: "image/png" },
+      }),
+    );
+    await settle();
+    expect(await row(id)).toMatchObject({
+      store: "pics",
+      key: "p/raw.png",
+      contentType: "image/png",
+    });
+  });
+
+  test("a move to a used-up quota is refused at the call", async () => {
+    const { t, objects, ready, snapshot } = keyed();
+    const { id } = await ready({}, "x".repeat(101));
+    const before = await snapshot();
+    await expect(
+      t.run((ctx) =>
+        objects.move(ctx, { from: id, to: { store: "other", key: "o/big" } }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "QUOTA" } });
+    expect(await snapshot()).toEqual(before);
   });
 });

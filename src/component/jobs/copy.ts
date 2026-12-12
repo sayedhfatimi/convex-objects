@@ -261,9 +261,6 @@ export const copy = mutation({
       throw new Error("a move keeps the object's owner: pass no owner");
     }
     const exact = to.key !== undefined || to.contentType !== undefined;
-    if (!keepSource && exact) {
-      throw new Error("a move takes no to.key or to.contentType");
-    }
     if (to.key !== undefined && to.keyPrefix !== undefined) {
       throw new Error("pass to.key or to.keyPrefix, not both");
     }
@@ -327,7 +324,7 @@ export const copy = mutation({
       ctx,
       config.hash,
       dest,
-      destInput("copy", row, params),
+      destInput(keepSource ? "copy" : "move", row, params),
     );
     const item = await insertItem(ctx, jobId, {
       key: row.key,
