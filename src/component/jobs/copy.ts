@@ -357,8 +357,9 @@ export const copy = mutation({
 
 /**
  * Reads the next page of a prefix copy (100 rows over `by_store_key`) and
- * queues an item for each live object of the job's tenant in it; the next page is read once
- * these have settled (`advance`).
+ * queues an item for each live object of the job's tenant in it that has
+ * none in the job yet; the next page is read once these have settled
+ * (`advance`).
  */
 export const page = internalMutation({
   args: { jobId: v.id("jobs") },
@@ -383,6 +384,15 @@ export const page = internalMutation({
     for (const row of result.page) {
       if (row.key === undefined || row.tenant !== from.tenant) continue;
       if (row.status !== "ready" && row.status !== "replacing") continue;
+      // An object renamed (a move to a key) into the part of the range not
+      // read yet is read again: the job has taken it already.
+      const taken = await ctx.db
+        .query("jobItems")
+        .withIndex("by_job_object", (q) =>
+          q.eq("jobId", jobId).eq("objectId", row._id),
+        )
+        .first();
+      if (taken !== null) continue;
       const item = await insertItem(ctx, jobId, {
         key: row.key,
         objectId: row._id,
