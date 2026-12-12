@@ -31,6 +31,7 @@ import {
 import { sweepConvexWrites } from "./orphans.js";
 import { keyHeld, rowsAtKey } from "./queries.js";
 import {
+  checkNoType,
   checkPlainPut,
   checkSinglePut,
   checkSize,
@@ -85,7 +86,8 @@ async function checkAppKey(
 export type PendingInput = {
   owner: string;
   tenant?: string;
-  contentType: string;
+  /** Left out only by a `plainPut` upload: the stored type is recorded at verification. */
+  contentType?: string;
   size?: number;
   key?: string;
   metadata?: Record<string, unknown>;
@@ -111,7 +113,8 @@ export async function insertPending(
   input: PendingInput,
 ): Promise<{ id: Id<"objects">; key?: string; fresh: boolean }> {
   checkSize(store, input.size);
-  checkType(store, input.contentType);
+  if (input.contentType === undefined) checkNoType(store);
+  else checkType(store, input.contentType);
   if (input.contentDisposition !== undefined && !store.caps.storedHeaders) {
     throw capabilityError(
       "storedHeaders",
@@ -129,11 +132,13 @@ export async function insertPending(
     store: store.name,
     owner: input.owner,
     status: "pending",
-    contentType: input.contentType,
     origin: "upload",
     configHash,
     createdAt: now,
     pendingExpiresAt,
+    ...(input.contentType === undefined
+      ? {}
+      : { contentType: input.contentType }),
     ...(input.key === undefined ? {} : { key: input.key }),
     ...(input.tenant === undefined ? {} : { tenant: input.tenant }),
     ...(input.size === undefined ? {} : { declaredSize: input.size }),
@@ -183,7 +188,14 @@ const vCreateArgs = {
  * upload that never goes multipart, so `startMultipart` and `insertMultipart`
  * keep `vCreateArgs` and don't take it.
  */
-const vCreateOneArgs = { ...vCreateArgs, plainPut: v.optional(v.boolean()) };
+const vCreateOneArgs = {
+  ...vCreateArgs,
+  contentType: v.optional(v.string()),
+  plainPut: v.optional(v.boolean()),
+};
+
+/** Thrown for a missing `contentType` without `plainPut`. */
+const NO_TYPE = "contentType is required unless plainPut is set";
 
 /**
  * Registers one upload as `pending` and returns where to send its bytes, in
@@ -198,6 +210,7 @@ export const create = mutation({
   handler: async (ctx, { config, store: name, plainPut, ...input }) => {
     await recordConfig(ctx, config);
     const store = storeOf(config, name);
+    if (input.contentType === undefined && !plainPut) throw new Error(NO_TYPE);
     if (plainPut) {
       checkSize(store, input.size);
       checkPlainPut(store, input.size, input.contentDisposition);
@@ -238,7 +251,7 @@ export const createBatch = mutation({
     items: v.array(
       v.object({
         key: v.string(),
-        contentType: v.string(),
+        contentType: v.optional(v.string()),
         size: v.optional(v.number()),
       }),
     ),
@@ -268,6 +281,7 @@ export const createBatch = mutation({
           `store "${name}" has a quota, so every item needs a size`,
         );
       }
+      if (item.contentType === undefined && !plainPut) throw new Error(NO_TYPE);
       checkSize(store, item.size);
       if (plainPut) checkPlainPut(store, item.size);
       checkSinglePut(store, item.size);
@@ -280,7 +294,9 @@ export const createBatch = mutation({
     for (const item of items) {
       const { id, key, fresh } = await insertPending(ctx, config.hash, store, {
         owner,
-        contentType: item.contentType,
+        ...(item.contentType === undefined
+          ? {}
+          : { contentType: item.contentType }),
         key: item.key,
         link: true,
         ...(tenant === undefined ? {} : { tenant }),

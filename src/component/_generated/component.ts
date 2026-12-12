@@ -2014,7 +2014,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             >;
           };
           contentDisposition?: string;
-          contentType: string;
+          contentType?: string;
           expiresAt?: number;
           key?: string;
           metadata?: Record<string, any>;
@@ -2119,7 +2119,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             >;
           };
-          items: Array<{ contentType: string; key: string; size?: number }>;
+          items: Array<{ contentType?: string; key: string; size?: number }>;
           owner: string;
           plainPut?: boolean;
           store: string;

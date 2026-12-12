@@ -156,7 +156,6 @@ export type CreateUploadInput = {
   /** From the app's own authorisation, never from client arguments. */
   owner: string;
   tenant?: string;
-  contentType: string;
   /** The declared size in bytes; verified against the stored object. */
   size: number;
   /** An app-chosen key under the store's `keyPrefix`; default `keyPrefix + id`. */
@@ -166,23 +165,41 @@ export type CreateUploadInput = {
   expiresAt?: number;
   /** The object's own `Content-Disposition`; needs `storedHeaders`. */
   contentDisposition?: string;
-  /**
-   * A plain link: signs only `host`, so the uploader may send any headers.
-   * Refused on a store with `cacheControl` or `immutable`, with
-   * `contentDisposition`, and for a multipart-sized upload.
-   */
-  plainPut?: boolean;
-};
+} & (
+  | {
+      /** The declared type; the stored object must have it. */
+      contentType: string;
+      /**
+       * A plain link: signs only `host`, so the uploader may send any headers.
+       * Refused on a store with `cacheControl` or `immutable`, with
+       * `contentDisposition`, and for a multipart-sized upload.
+       */
+      plainPut?: boolean;
+    }
+  | {
+      /** Left out, verification records the stored type without comparing it. */
+      contentType?: string;
+      plainPut: true;
+    }
+);
 
 export type UploadLinksInput = {
   store: string;
   owner: string;
   tenant?: string;
-  /** Every link signs only `host`; refused as `CreateUploadInput.plainPut` is. */
-  plainPut?: boolean;
-  /** `size` may be left out only on a store without a quota. */
-  items: { key: string; contentType: string; size?: number }[];
-};
+} & (
+  | {
+      /** `size` may be left out only on a store without a quota. */
+      items: { key: string; contentType: string; size?: number }[];
+      /** Every link signs only `host`; refused as `CreateUploadInput.plainPut` is. */
+      plainPut?: boolean;
+    }
+  | {
+      /** A type may be left out of an item: see `CreateUploadInput.contentType`. */
+      items: { key: string; contentType?: string; size?: number }[];
+      plainPut: true;
+    }
+);
 
 /**
  * What `completeUpload` takes: one upload, with its part etags (multipart)
@@ -590,14 +607,22 @@ export class Objects {
     ctx: RunMutationCtx,
     input: CreateUploadInput,
   ): Promise<{ id: ObjectId; target: UploadTarget }> {
-    const args = { config: await this.config(), ...input };
+    const config = await this.config();
+    const { contentType, plainPut, ...rest } = input;
     const { id, target } =
-      isAction(ctx) && !input.plainPut && this.isMultipart(input)
-        ? await ctx.runAction(this.component.uploads.startMultipart, args)
-        : await asMutation(ctx).runMutation(
-            this.component.uploads.create,
-            args,
-          );
+      isAction(ctx) &&
+      contentType !== undefined &&
+      !plainPut &&
+      this.isMultipart(input)
+        ? await ctx.runAction(this.component.uploads.startMultipart, {
+            config,
+            ...rest,
+            contentType,
+          })
+        : await asMutation(ctx).runMutation(this.component.uploads.create, {
+            config,
+            ...input,
+          });
     return { id: id as ObjectId, target };
   }
 
