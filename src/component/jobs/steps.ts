@@ -162,8 +162,11 @@ export const begin = internalMutation({
       srcType: row.contentType ?? null,
     };
     if (item.destId !== undefined) {
-      // Registered at the call with the source's size and type then.
+      // Registered at the call with the source's place, size and type
+      // then (items registered before `srcStore` was recorded have none).
       if (
+        (item.srcStore !== undefined && row.store !== item.srcStore) ||
+        row.key !== item.key ||
         row.etag !== item.srcEtag ||
         row.size !== item.size ||
         (row.contentType ?? null) !== item.srcType

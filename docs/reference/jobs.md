@@ -30,7 +30,7 @@ Start copying one object, or every registered object under a prefix, to a store,
 
 - `unknown store "`: the destination (or a prefix copy's source store) is not declared. The code is `NOT_FOUND`.
 - `pass to.key or to.keyPrefix, not both`: both were given. A plain `Error`.
-- `to.key and to.contentType are for a one-object copy`: either was given with a prefix `from`. A plain `Error`.
+- `to.key and to.contentType are for a one-object`: either was given with a prefix `from`. A plain `Error`; the message reads `to.key and to.contentType are for a one-object copy, not a prefix one`.
 - `is not supported by this store`: `to.keyPrefix` or `to.key` on a destination without `appKeys` (Convex storage). The code is `CAPABILITY`; the message reads `copying to a chosen key prefix is not supported by this store (appKeys)`, or `copying to a chosen key …` for `to.key`. For one object, also `storedHeaders` when it has its own `Content-Disposition` and the destination drops it, and `multipart` when it is past the single-upload limit of a destination without multipart.
 - `invalid key prefix: "`: `to.keyPrefix` is not under the destination's `keyPrefix`. The code is `KEY_INVALID`.
 - `invalid key:`: `to.key` breaks a key rule, or is not under the destination's `keyPrefix`. The code is `KEY_INVALID`.
@@ -98,7 +98,7 @@ Start moving one object, or every registered object under a prefix, to a store, 
 
 **Returns:** `Promise<string>`: the job's id.
 
-**Errors:** as for [`copy`](#copy) (`to.key` and `to.contentType` with a prefix `from` throw `to.key and to.contentType are for a one-object copy`), and this:
+**Errors:** as for [`copy`](#copy) (a move's messages name a `move`), and this:
 
 - `a move keeps the object's owner: pass no owner`: an `owner` was passed anyway. A plain `Error`.
 

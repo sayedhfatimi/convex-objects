@@ -655,7 +655,7 @@ describe("copy to an exact key", () => {
           t.run((ctx) =>
             objects.move(ctx, { from: { store: "files", prefix: "a/" }, to }),
           ),
-        /one-object copy/,
+        /one-object move/,
       );
     }
     expect(await snapshot()).toEqual(before);
@@ -1023,6 +1023,78 @@ describe("copy to an exact key", () => {
         objects.move(ctx, { from: id, to: { store: "other", key: "o/big" } }),
       ),
     ).rejects.toMatchObject({ data: { code: "QUOTA" } });
+    expect(await snapshot()).toEqual(before);
+  });
+
+  test("a key move whose source changed or moved before its first step fails, leaving the object alone", async () => {
+    const { t, objects, ready, row, rows, inComponent, settle } = keyed();
+    const changed = await ready({}, "hello");
+    const moved = await ready({}, "world");
+    await t.run((ctx) =>
+      objects.move(ctx, {
+        from: changed.id,
+        to: { store: "backup", key: "b/one" },
+      }),
+    );
+    await t.run((ctx) =>
+      objects.move(ctx, {
+        from: moved.id,
+        to: { store: "backup", key: "b/two" },
+      }),
+    );
+    // Before the first steps: a new version of one, and the other at
+    // another place with the same bytes (as a single-part server copy
+    // keeps the etag).
+    await inComponent((ctx) =>
+      ctx.db.patch(changed.id, { etag: '"v2"', size: 9 }),
+    );
+    await inComponent((ctx) =>
+      ctx.db.patch(moved.id, { store: "other", key: "o/elsewhere" }),
+    );
+    await settle();
+    expect(await rows("jobItems")).toMatchObject([
+      { status: "failed", error: "the source changed before the copy began" },
+      { status: "failed", error: "the source changed before the copy began" },
+    ]);
+    expect(await row(changed.id)).toMatchObject({
+      store: "files",
+      key: changed.key,
+      status: "ready",
+    });
+    expect(await row(moved.id)).toMatchObject({
+      store: "other",
+      key: "o/elsewhere",
+    });
+    expect(
+      (await rows("objects"))
+        .filter((r) => r.store === "backup")
+        .map((r) => [r.key, r.status]),
+    ).toEqual([
+      ["b/one", "failed"],
+      ["b/two", "failed"],
+    ]);
+  });
+
+  test("a key move of an object being replaced, or with key and keyPrefix, is refused at the call", async () => {
+    const { t, objects, ready, snapshot } = keyed();
+    const { id } = await ready({}, "hello");
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "image/png", size: 3 }),
+    );
+    const before = await snapshot();
+    await expect(
+      t.run((ctx) =>
+        objects.move(ctx, { from: id, to: { store: "backup", key: "b/k" } }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "NOT_READY" } });
+    await expect(
+      t.run((ctx) =>
+        objects.move(ctx, {
+          from: id,
+          to: { store: "backup", key: "b/k", keyPrefix: "b/" },
+        }),
+      ),
+    ).rejects.toThrow("pass to.key or to.keyPrefix, not both");
     expect(await snapshot()).toEqual(before);
   });
 });

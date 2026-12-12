@@ -220,10 +220,12 @@ export async function registerDest(
  * goes to `to.keyPrefix` + its key (a prefix copy swaps `prefix` for
  * `to.keyPrefix`), which needs `appKeys`; without `keyPrefix` the
  * destination chooses the key (`keyPrefix + id`, or a Convex storage id).
- * A one-object copy may name its exact key (`to.key`, needs `appKeys`) and
- * its type (`to.contentType`). A key copy registers its destination here,
+ * A one-object copy or move may name its exact key (`to.key`, needs
+ * `appKeys`) and its type (`to.contentType`). A key copy or move registers
+ * its destination here (a move's with the object's owner and no metadata),
  * so a key already taken or a quota used up is refused at the call; it
- * keeps a source without a type type-less.
+ * keeps a source without a type type-less, and pins the source's store,
+ * key, etag, size and type, which `begin` checks again.
  *
  * A copy is a new `ready` object (`origin: "copy"`, owned by `owner` or the
  * source's owner, with its metadata) once its bytes are verified, and runs
@@ -266,7 +268,7 @@ export const copy = mutation({
     }
     if (exact && isPrefix(from)) {
       throw new Error(
-        "to.key and to.contentType are for a one-object copy, not a prefix copy",
+        `to.key and to.contentType are for a one-object ${keepSource ? "copy" : "move"}, not a prefix one`,
       );
     }
     if (to.key !== undefined && !dest.caps.appKeys) {
@@ -331,6 +333,7 @@ export const copy = mutation({
       objectId: row._id,
       destId,
       ...(key === undefined ? {} : { destKey: key }),
+      srcStore: row.store,
       ...(row.etag === undefined ? {} : { srcEtag: row.etag }),
       ...(row.size === undefined ? {} : { size: row.size }),
       srcType: row.contentType ?? null,
