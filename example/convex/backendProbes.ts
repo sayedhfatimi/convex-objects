@@ -324,6 +324,120 @@ export const bigMove = internalAction({
 });
 
 // ---------------------------------------------------------------------------
+// A plain upload link (`plainPut`) and a copy to an exact key (MinIO store).
+
+export const signPlainUpload = internalMutation({
+  args: { size: v.number() },
+  handler: async (ctx, { size }): Promise<Signed> =>
+    await objects.createUpload(ctx, {
+      store: "local",
+      owner: OWNER,
+      contentType: "text/plain",
+      size,
+      plainPut: true,
+    }),
+});
+
+/** A `plainPut` upload end to end: sign, `PUT` with only `Content-Type`, complete, read back what the register recorded. */
+export const plainPut = internalAction({
+  args: {},
+  handler: async (
+    ctx,
+  ): Promise<{
+    kind: string;
+    signedHeaders: string;
+    putStatus: number;
+    status: string;
+    size: number | null;
+    declaredSize: number;
+    contentType: string | null;
+  }> => {
+    const body = `plain link at ${new Date().toISOString()}`;
+    const { id, target } = await ctx.runMutation(
+      internal.backendProbes.signPlainUpload,
+      { size: body.length },
+    );
+    if (target.kind !== "put") throw new Error(`a ${target.kind} target`);
+    const put = await fetch(target.url, {
+      method: "PUT",
+      headers: { "content-type": "text/plain" },
+      body,
+    });
+    await put.body?.cancel();
+    await objects.completeUpload(ctx, { id });
+    const status = await settled(ctx, objects, id);
+    const info = await objects.get(ctx, id);
+    await objects.delete(ctx, id);
+    return {
+      kind: target.kind,
+      signedHeaders:
+        new URL(target.url).searchParams.get("X-Amz-SignedHeaders") ?? "",
+      putStatus: put.status,
+      status,
+      size: info?.size ?? null,
+      declaredSize: body.length,
+      contentType: info?.contentType ?? null,
+    };
+  },
+});
+
+/** A copy to an exact key with a new type: the copy's key, type and bytes, and the untouched source. */
+export const copyToKey = internalAction({
+  args: {},
+  handler: async (
+    ctx,
+  ): Promise<{
+    job: JobStatus;
+    key: string | null;
+    expectedKey: string;
+    status: string | null;
+    contentType: string | null;
+    sourceType: string | null;
+    bytesEqual: boolean;
+  }> => {
+    const body = pattern(0, 4096);
+    const source = await objects.put(ctx, {
+      store: "local",
+      owner: OWNER,
+      body: body.buffer,
+      contentType: "application/octet-stream",
+    });
+    const expectedKey = `copy-to-key/${source}.txt`;
+    const job = await finished(
+      ctx,
+      objects,
+      await objects.copy(ctx, {
+        from: source,
+        to: { store: "local", key: expectedKey, contentType: "text/plain" },
+      }),
+    );
+    const ref = { store: "local", key: expectedKey };
+    const copy = await objects.get(ctx, ref);
+    const link = copy === null ? null : await objects.read(ctx, ref);
+    const got =
+      link === null
+        ? null
+        : new Uint8Array(
+            await (
+              await fetch(link.url, { headers: link.headers })
+            ).arrayBuffer(),
+          );
+    const sourceInfo = await objects.get(ctx, source);
+    await objects.delete(ctx, source);
+    if (copy !== null) await objects.delete(ctx, copy.id);
+    return {
+      job,
+      key: copy?.key ?? null,
+      expectedKey,
+      status: copy?.status ?? null,
+      contentType: copy?.contentType ?? null,
+      sourceType: sourceInfo?.contentType ?? null,
+      bytesEqual: got !== null && equalBytes(got, body),
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
 // A move between two stores keeps the id.
 
 export const move = internalAction({
