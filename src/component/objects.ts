@@ -27,8 +27,9 @@ import {
 import { adapterContext, RETRY, verifyPool } from "./verify.js";
 
 /**
- * Updates a `ready` object's app metadata (replaced whole) and its content
- * type. Metadata lives in the register only. A new content type must be one
+ * Updates a `ready` object's app metadata (replaced whole), its expiry
+ * (`expiresAt`, `null` to clear it; `housekeeping.due` runs then) and its
+ * content type. Metadata and expiry live in the register only. A new content type must be one
  * the store accepts, and is written on the provider by a server-side copy
  * of the object onto itself with its metadata replaced (`REPLACE`, carrying
  * the store's `cacheControl`), queued on the `verify` pool; the row takes
@@ -52,8 +53,11 @@ export const updateMetadata = mutation({
   returns: v.null(),
   handler: async (ctx, { config, ref, metadata, contentType, expiresAt }) => {
     await recordConfig(ctx, config);
-    if (expiresAt !== undefined) {
-      throw new Error("updateMetadata's expiresAt is not implemented yet");
+    // `v.number()` admits NaN and ±Infinity, which no schedule can take.
+    if (typeof expiresAt === "number" && !Number.isFinite(expiresAt)) {
+      throw new Error(
+        `expiresAt must be a finite time (ms since the epoch), got ${expiresAt}`,
+      );
     }
     if (contentType !== undefined) checkTypeLength(contentType);
     const row = await resolveRef(ctx, ref);
@@ -110,6 +114,16 @@ export const updateMetadata = mutation({
       await ctx.db.patch(row._id, { retyping: { contentType, workId } });
     }
     if (metadata !== undefined) await ctx.db.patch(row._id, { metadata });
+    if (expiresAt !== undefined) {
+      await ctx.db.patch(row._id, { expiresAt: expiresAt ?? undefined });
+      // A `due` scheduled for an earlier expiry finds this one and does
+      // nothing; a time already past deletes the object at once.
+      if (expiresAt !== null) {
+        await ctx.scheduler.runAt(expiresAt, internal.housekeeping.due, {
+          id: row._id,
+        });
+      }
+    }
     return null;
   },
 });

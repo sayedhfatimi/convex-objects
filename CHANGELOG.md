@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `updateMetadata` sets or clears an object's expiry: `expiresAt` (ms since the epoch) deletes the object then, `null` clears it. Only for a `ready` object; allowed on an `immutable` store.
+
 ### Changed
 
 - `MoveInput.to` is `CopyInput["to"]`, and `AdoptInput.owner`'s query may answer an `AdoptOwner` (`{ owner, tenant? }`) per key. An owner query typed as answering `(string | null)[]` still fits.

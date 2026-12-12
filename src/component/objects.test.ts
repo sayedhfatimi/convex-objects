@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { resetScript } from "../../test/app/script.js";
-import { minio, NOW, setup } from "../../test/harness.js";
+import { resetScript, script } from "../../test/app/script.js";
+import { HOUR, minio, NOW, setup } from "../../test/harness.js";
 import { resetAdapters } from "../providers/registry.js";
 import { ObjectsError } from "../shared/types.js";
 
@@ -304,5 +304,122 @@ describe("a type change in progress", () => {
     expect(r).toMatchObject({ status: "deleted" });
     expect(r?.retyping).toBeUndefined();
     expect(r?.failure).toBeUndefined();
+  });
+});
+
+describe("updateMetadata expiresAt", () => {
+  test("sets an expiry on an object that had none: deleted at it", async () => {
+    const { t, fake, objects, row, until, ready } = setup({ files: minio });
+    const { id, key } = await ready();
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { expiresAt: NOW + HOUR }),
+    );
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      expiresAt: NOW + HOUR,
+    });
+    await until(NOW + HOUR - 60_000);
+    expect(await row(id)).toMatchObject({ status: "ready" });
+    await until(NOW + HOUR);
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(fake.objects.has(key)).toBe(false);
+    expect(script.deleted).toMatchObject([{ id, key }]);
+  });
+
+  test("null clears an expiry: the object outlives its old time", async () => {
+    const { t, objects, row, until, ready } = setup({ files: minio });
+    const { id } = await ready({ expiresAt: NOW + HOUR });
+    await t.run((ctx) => objects.updateMetadata(ctx, id, { expiresAt: null }));
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "ready" });
+    expect(r?.expiresAt).toBeUndefined();
+    await until(NOW + 3 * HOUR);
+    expect(await row(id)).toMatchObject({ status: "ready" });
+  });
+
+  test("moves an expiry earlier", async () => {
+    const { t, objects, row, until, ready } = setup({ files: minio });
+    const { id } = await ready({ expiresAt: NOW + 3 * HOUR });
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { expiresAt: NOW + HOUR }),
+    );
+    await until(NOW + HOUR);
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+  });
+
+  test("moves an expiry later: the old time finds the new one and does nothing", async () => {
+    const { t, objects, row, until, ready } = setup({ files: minio });
+    const { id } = await ready({ expiresAt: NOW + HOUR });
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { expiresAt: NOW + 3 * HOUR }),
+    );
+    await until(NOW + 2 * HOUR);
+    expect(await row(id)).toMatchObject({ status: "ready" });
+    await until(NOW + 3 * HOUR);
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+  });
+
+  test("a time already past deletes the object at once", async () => {
+    const { t, objects, row, settle, ready } = setup({ files: minio });
+    const { id } = await ready();
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { expiresAt: NOW - HOUR }),
+    );
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+  });
+
+  test("a non-ready object is refused NOT_READY", async () => {
+    const { t, objects, row, create } = setup({ files: minio });
+    const { id } = await create();
+    await expect(
+      t.run((ctx) =>
+        objects.updateMetadata(ctx, id, { expiresAt: NOW + HOUR }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "NOT_READY" } });
+    expect((await row(id))?.expiresAt).toBeUndefined();
+  });
+
+  test("allowed on an immutable store: deleted at it, its key still taken", async () => {
+    const { t, objects, row, until, ready, create } = setup({
+      files: { ...minio, immutable: true },
+    });
+    const { id } = await ready({ key: "a.png" });
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { expiresAt: NOW + HOUR }),
+    );
+    await until(NOW + HOUR);
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    await expect(create({ key: "a.png" })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+  });
+
+  test("combined with metadata in one call", async () => {
+    const { t, objects, row, ready } = setup({ files: minio });
+    const { id } = await ready({ metadata: { a: 1 } });
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, {
+        metadata: { b: 2 },
+        expiresAt: NOW + HOUR,
+      }),
+    );
+    expect(await row(id)).toMatchObject({
+      metadata: { b: 2 },
+      expiresAt: NOW + HOUR,
+    });
+  });
+
+  test("a time that is not finite throws a plain Error", async () => {
+    const { t, objects, row, ready } = setup({ files: minio });
+    const { id } = await ready();
+    for (const expiresAt of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const call = t.run((ctx) =>
+        objects.updateMetadata(ctx, id, { expiresAt }),
+      );
+      await expect(call).rejects.toThrow("expiresAt must be a finite time");
+      await expect(call).rejects.not.toBeInstanceOf(ObjectsError);
+    }
+    expect((await row(id))?.expiresAt).toBeUndefined();
   });
 });
