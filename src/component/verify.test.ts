@@ -998,14 +998,35 @@ describe("plainPut verification without a declared type", () => {
       const job = await c.t.run((ctx) =>
         c.objects.move(ctx, { from: id, to: { store: "backup" } }),
       );
-      await c.drain();
-      expect(await c.t.run((ctx) => c.objects.job(ctx, job))).not.toMatchObject(
-        {
-          status: "failed",
-        },
+      let status = await c.t.run((ctx) => c.objects.job(ctx, job));
+      for (let i = 0; i < 20 && status?.status === "running"; i++) {
+        await c.drain();
+        status = await c.t.run((ctx) => c.objects.job(ctx, job));
+      }
+      expect(status).toMatchObject({ status: "done" });
+      const items = await c.rows("jobItems");
+      expect(items.length).toBeGreaterThan(0);
+      expect(items.filter((i) => i.status === "failed")).toEqual([]);
+      const moved = (await c.rows("objects")).filter(
+        (o) => o.store === "backup" && o.status === "ready",
       );
+      expect(moved).toHaveLength(1);
+      expect(moved[0]?.contentType).toBeUndefined();
     },
   );
+
+  test("a valid stored type on a type-less plain upload is recorded", async () => {
+    const c = setup({ files: minio });
+    const { id, key } = await make(c);
+    await c.upload(key, "hello", "image/png");
+    await c.t.run((ctx) => c.objects.completeUpload(ctx, { id }));
+    await c.drain();
+    expect(await c.row(id)).toMatchObject({
+      status: "ready",
+      contentType: "image/png",
+    });
+    expect(script.uploaded).toMatchObject([{ id, contentType: "image/png" }]);
+  });
 
   test("a declared type is still compared and not overwritten", async () => {
     const c = setup({ files: minio });
