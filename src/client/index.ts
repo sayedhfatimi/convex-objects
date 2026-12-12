@@ -388,7 +388,7 @@ export type AdoptInput = {
         { store: string; keys: string[] },
         (string | AdoptOwner | null)[]
       >;
-  /** The adopted objects' tenant, and whose rows the job reports missing. */
+  /** The adopted objects' tenant (unless the owner query gives a key its own), and whose rows the job reports missing. */
   tenant?: string;
 };
 

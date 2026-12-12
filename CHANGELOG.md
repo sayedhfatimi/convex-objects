@@ -12,7 +12,7 @@
 
 ### Changed
 
-- `MoveInput.to` is `CopyInput["to"]`, and `AdoptInput.owner`'s query may answer an `AdoptOwner` (`{ owner, tenant? }`) per key. An owner query typed as answering `(string | null)[]` still fits.
+- Types: `MoveInput.to` is `CopyInput["to"]`, and `AdoptInput.owner`'s query type answers `(string | AdoptOwner | null)[]`. An owner query typed as answering `(string | null)[]` still fits.
 
 ## 0.2.1 — 2026-12-12
 
