@@ -20,6 +20,7 @@ import { cleanedSince } from "../cleaned.js";
 import { type NamedStore, recordConfig, storeOf } from "../config.js";
 import { scrubError, secretsOf } from "../credentials.js";
 import { keyHeld, LIVE, rowsAtKey } from "../queries.js";
+import { isRetired } from "../retired.js";
 import { adjust } from "../usage.js";
 import { adapterContext, RETRY } from "../verify.js";
 import {
@@ -299,7 +300,12 @@ async function keyState(
 ): Promise<"registered" | "held" | "free"> {
   const rows = await rowsAtKey(ctx, store.name, key);
   if (rows.some((r) => LIVE.has(r.status))) return "registered";
-  if (store.config.immutable && rows.length > 0) return "held";
+  if (
+    store.config.immutable &&
+    (rows.length > 0 || (await isRetired(ctx, store.name, key)))
+  ) {
+    return "held";
+  }
   if (await cleanedSince(ctx, store.name, key, listedAt)) return "held";
   return (await keyHeld(ctx, store.name, key)) ? "held" : "free";
 }

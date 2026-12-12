@@ -206,7 +206,7 @@ immutable?: boolean;
 Whether the store's objects never change under their key, for files a CDN caches for good.
 
 - Default `false`.
-- When `true`, a key is taken for good once anything registered it, a tombstone or a failed upload included (`KEY_TAKEN`); `replace`, a `put` to a registered key and a content-type change through `updateMetadata` throw `IMMUTABLE`.
+- When `true`, a key is taken for good once anything registered it, a tombstone or a failed upload included, and after their rows are purged (`KEY_TAKEN`); `replace`, a `put` to a registered key and a content-type change through `updateMetadata` throw `IMMUTABLE`.
 
 ## `stores.quota`
 
