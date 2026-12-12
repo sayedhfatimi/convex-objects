@@ -306,6 +306,41 @@ describe("README and topic-page samples", () => {
     });
   });
 
+  test("publishNotes copies to the exact key with the new type; the key is then taken", async () => {
+    const { t, ann, bob, fake, settle, annFile } = setup();
+    const id = await annFile("# notes");
+    await expect(
+      bob.mutation(api.readmeExamples.publishNotes, { id, slug: "x" }),
+    ).rejects.toThrow(/no such file/);
+    const jobId = await ann.mutation(api.readmeExamples.publishNotes, {
+      id,
+      slug: "hello",
+    });
+    await settle();
+    expect(
+      await ann.query(api.readmeExamples.jobProgress, { jobId }),
+    ).toMatchObject({ kind: "copy", status: "done" });
+    const copy = await t.run(async (ctx) =>
+      objects.get(ctx, { store: "assets", key: "notes/hello.md" }),
+    );
+    expect(copy).toMatchObject({
+      status: "ready",
+      owner: "ann",
+      contentType: "text/markdown",
+      size: 7,
+    });
+    expect(fake.objects.get("notes/hello.md")?.contentType).toBe(
+      "text/markdown",
+    );
+    // The source keeps its own type.
+    expect(
+      await t.run(async (ctx) => objects.get(ctx, id as ObjectId)),
+    ).toMatchObject({ contentType: "text/plain", store: "uploads" });
+    await expect(
+      ann.mutation(api.readmeExamples.publishNotes, { id, slug: "hello" }),
+    ).rejects.toThrow(/is already registered/);
+  });
+
   test("moveAllToArchive moves every uploads object, ids unchanged", async () => {
     const { t, info, settle, annFile } = setup();
     const a = await annFile("one");

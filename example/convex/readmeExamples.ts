@@ -605,6 +605,24 @@ export const archiveCopy = mutation({
   },
 });
 
+/** Publishes the caller's notes on the CDN at a key you choose, served as Markdown. */
+export const publishNotes = mutation({
+  args: { id: v.string(), slug: v.string() },
+  handler: async (ctx, { id, slug }): Promise<string> => {
+    const { owner } = await requireMine(ctx, id);
+    const jobId = await objects.copy(ctx, {
+      from: id as ObjectId,
+      to: {
+        store: "assets",
+        key: `notes/${slug}.md`, // refused if any object holds it
+        contentType: "text/markdown",
+      },
+    });
+    await ctx.db.insert("jobs", { owner, jobId });
+    return jobId;
+  },
+});
+
 /** Moves the caller's file to the archive: same id, so every reference stays valid. */
 export const archiveMove = mutation({
   args: { id: v.string() },
