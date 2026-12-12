@@ -340,41 +340,54 @@ export const unregistered = internalQuery({
   },
 });
 
-/** The app's owners for `keys`, one call for the batch; throws unless it answers one per key. */
+/** One key's answer: its owner and, from an `AdoptOwner`, its own tenant (`null`: none). */
+type OwnerAnswer = { owner: string; tenant?: string | null } | null;
+
+/** Whether `o` is an owner query's answer for one key: a string, `{ owner, tenant? }` or `null`. */
+function isOwnerAnswer(o: unknown): boolean {
+  if (o === null || typeof o === "string") return true;
+  if (typeof o !== "object" || Array.isArray(o)) return false;
+  const { owner, tenant } = o as { owner?: unknown; tenant?: unknown };
+  return (
+    typeof owner === "string" &&
+    (tenant === undefined || tenant === null || typeof tenant === "string")
+  );
+}
+
+/**
+ * The app's owners for `keys`, one call for the batch, each as
+ * `{ owner, tenant? }` (`null` to skip); throws unless it answers one per
+ * key.
+ */
 async function ownersOf(
   ctx: MutationCtx,
   handle: string,
   store: string,
   keys: string[],
-): Promise<(string | null)[]> {
+): Promise<OwnerAnswer[]> {
   const owners: unknown = await ctx.runQuery(
     handle as FunctionHandle<"query">,
     { store, keys },
   );
   if (
-    Array.isArray(owners) &&
-    owners.some((o) => o !== null && typeof o === "object")
-  ) {
-    throw new Error(
-      "an owner query answering { owner, tenant } is not implemented yet",
-    );
-  }
-  if (
     !Array.isArray(owners) ||
     owners.length !== keys.length ||
-    owners.some((o) => o !== null && typeof o !== "string")
+    !owners.every(isOwnerAnswer)
   ) {
     throw new Error(
-      `the owner query must answer one owner (a string, or null to skip the key) per key: asked for ${keys.length}`,
+      `the owner query must answer one owner (a string, { owner, tenant? }, or null to skip the key) per key: asked for ${keys.length}`,
     );
   }
-  return owners as (string | null)[];
+  return (owners as (string | OwnerAnswer)[]).map((o) =>
+    typeof o === "string" ? { owner: o } : o,
+  );
 }
 
 /**
  * Registers a batch (at most 250) of listed keys the register lacks, if the
  * job's listing still stands at `cursor`: each `ready`, `origin:
- * "adopted"`, an app key (no `componentKey`), the job's tenant and config,
+ * "adopted"`, an app key (no `componentKey`), the job's tenant (or the
+ * one the owner query answered for the key) and config,
  * the listing's size and etag, `readyAt` the object's `lastModified`, and
  * counted in the store's quota (never refused by it: the bytes are already
  * stored). No expiry is set and no `onUploaded` queued: nothing was
@@ -403,9 +416,9 @@ export const register = internalMutation({
       else if (state === "free") free.push(item);
     }
     if (free.length === 0 || owner === undefined) return skipped;
-    const owners =
+    const owners: OwnerAnswer[] =
       typeof owner === "string"
-        ? free.map(() => owner)
+        ? free.map(() => ({ owner }))
         : await ownersOf(
             ctx,
             owner.handle,
@@ -416,11 +429,15 @@ export const register = internalMutation({
     let objects = 0;
     let bytes = 0;
     for (const [i, item] of free.entries()) {
-      const who = owners[i];
-      if (who === null || who === undefined) {
+      const answer = owners[i];
+      if (answer === null || answer === undefined) {
         skipped++;
         continue;
       }
+      const who = answer.owner;
+      // An answer's tenant replaces the job's for its key; `null`: none.
+      const keyTenant =
+        answer.tenant === undefined ? tenant : (answer.tenant ?? undefined);
       await ctx.db.insert("objects", {
         store: store.name,
         key: item.key,
@@ -432,9 +449,12 @@ export const register = internalMutation({
         configHash: job.configHash,
         createdAt: now,
         readyAt: item.lastModified,
-        ...(tenant === undefined ? {} : { tenant }),
+        ...(keyTenant === undefined ? {} : { tenant: keyTenant }),
       });
-      await adjust(ctx, store, tenant, who, { bytes: item.size, count: 1 });
+      await adjust(ctx, store, keyTenant, who, {
+        bytes: item.size,
+        count: 1,
+      });
       objects++;
       bytes += item.size;
     }
