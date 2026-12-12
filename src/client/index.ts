@@ -190,13 +190,30 @@ export type UploadLinksInput = {
 } & (
   | {
       /** `size` may be left out only on a store without a quota. */
-      items: { key: string; contentType: string; size?: number }[];
+      items: {
+        key: string;
+        contentType: string;
+        size?: number;
+        /** When the object is deleted (ms since the epoch), as `CreateUploadInput.expiresAt`. */
+        expiresAt?: number;
+      }[];
       /** Every link signs only `host`; refused as `CreateUploadInput.plainPut` is. */
       plainPut?: boolean;
+      /**
+       * An item whose key holds a `ready` object of the same owner at an
+       * app-chosen key replaces it, keeping its id. Refused on an
+       * `immutable` store and with `plainPut`.
+       */
+      overwrite?: boolean;
     }
   | {
       /** A type may be left out of an item: see `CreateUploadInput.contentType`. */
-      items: { key: string; contentType?: string; size?: number }[];
+      items: {
+        key: string;
+        contentType?: string;
+        size?: number;
+        expiresAt?: number;
+      }[];
       plainPut: true;
     }
 );
@@ -234,6 +251,8 @@ export type UpdateMetadataInput = {
   metadata?: Record<string, unknown>;
   /** A new content type, written on the provider by a server-side copy. */
   contentType?: string;
+  /** When the object is deleted (ms since the epoch); `null` clears its expiry. */
+  expiresAt?: number | null;
 };
 
 export type DownloadOptions = {
@@ -324,13 +343,14 @@ export type CopyInput = {
 };
 
 /**
- * What `move` takes: as `CopyInput`, without `owner` (a move keeps it) or
- * `to.key` and `to.contentType` (a move keeps the object's type, and its
- * key under `to.keyPrefix`).
+ * What `move` takes: as `CopyInput`, without `owner` (a move keeps it). A
+ * one-object move may name the object's exact new key (`to.key`, a rename
+ * within one store) and its new content type (`to.contentType`); left out,
+ * the object keeps its type.
  */
 export type MoveInput = {
   from: CopyInput["from"];
-  to: { store: string; keyPrefix?: string };
+  to: CopyInput["to"];
 };
 
 /**
@@ -342,6 +362,12 @@ export type MoveInput = {
 export type UrlTarget = { url: string; allowPrivateNetwork?: boolean };
 
 /**
+ * An owner query's answer for one key that also names the key's tenant:
+ * `tenant` replaces the job's for that key; `null` makes it tenantless.
+ */
+export type AdoptOwner = { owner: string; tenant?: string | null };
+
+/**
  * What `adopt` takes: the objects already under `prefix` in `store` (under
  * its `keyPrefix`), whom they belong to, and their tenant.
  */
@@ -350,8 +376,9 @@ export type AdoptInput = {
   prefix: string;
   /**
    * A fixed owner, or the app's internal query mapping a batch of keys (at
-   * most 250) to their owners, `null` to skip a key. Decided by the app's
-   * own rules, never from client arguments.
+   * most 250) to their owners (or an `AdoptOwner`, to give the key its own
+   * tenant), `null` to skip a key. Decided by the app's own rules, never
+   * from client arguments.
    */
   owner:
     | string
@@ -359,7 +386,7 @@ export type AdoptInput = {
         "query",
         "internal",
         { store: string; keys: string[] },
-        (string | null)[]
+        (string | AdoptOwner | null)[]
       >;
   /** The adopted objects' tenant, and whose rows the job reports missing. */
   tenant?: string;
@@ -390,6 +417,25 @@ export type ListArgs = {
   tenant?: string;
   store?: string;
   paginationOpts: PaginationOptions;
+};
+
+/** What `listPrefix` takes: the registered objects under a key prefix, of one tenant. */
+export type ListPrefixInput = {
+  store: string;
+  /** An absolute key prefix: `""` for the whole store, else under the store's `keyPrefix`. */
+  prefix: string;
+  /** None: only tenantless objects, as key lookups. */
+  tenant?: string;
+  paginationOpts: PaginationOptions;
+};
+
+/** What `uploadTarget` takes: an open upload, by id, with its owner and tenant. */
+export type UploadTargetInput = {
+  id: ObjectId;
+  /** From the app's own authorisation: another owner's upload is `NOT_FOUND`. */
+  owner: string;
+  /** Matched exactly; none: only an upload without a tenant. */
+  tenant?: string;
 };
 
 type QueryCtx = Pick<GenericQueryCtx<GenericDataModel>, "runQuery">;
@@ -728,6 +774,25 @@ export class Objects {
   }
 
   /**
+   * A fresh target for an open upload: one still `pending`, not yet
+   * reported, and not multipart. Same key, declared type and size, and the
+   * same kind of link as the first (plain, hardened, or a Convex upload
+   * URL); the upload's sweep waits for the new link.
+   */
+  async uploadTarget(
+    ctx: RunMutationCtx,
+    input: UploadTargetInput,
+  ): Promise<UploadTarget> {
+    return await asMutation(ctx).runMutation(
+      this.component.uploads.uploadTarget,
+      {
+        config: await this.config(),
+        ...input,
+      },
+    );
+  }
+
+  /**
    * Starts replacing a `ready` object, keeping its id, and returns where the
    * new version goes (a single PUT, or a Convex upload URL); report it sent
    * with `completeUpload({ id })` (Convex: with its `storageId`). Once the
@@ -765,10 +830,11 @@ export class Objects {
   }
 
   /**
-   * Replaces a `ready` object's app metadata, and changes its content type
-   * by a server-side copy onto itself (the row takes the new type once the
-   * copy succeeds). A type change needs `serverSideCopy`, must be accepted
-   * by the store, and is refused on an `immutable` store (`IMMUTABLE`).
+   * Replaces a `ready` object's app metadata, sets or clears its expiry
+   * (`expiresAt`, `null` to clear), and changes its content type by a
+   * server-side copy onto itself (the row takes the new type once the copy
+   * succeeds). A type change needs `serverSideCopy`, must be accepted by
+   * the store, and is refused on an `immutable` store (`IMMUTABLE`).
    */
   async updateMetadata(
     ctx: RunMutationCtx,
@@ -1016,7 +1082,8 @@ export class Objects {
   /**
    * As `copy`, but each object keeps its id: it is repointed to the
    * destination once its bytes there are verified, then its source is
-   * deleted. References the app holds stay valid.
+   * deleted. References the app holds stay valid. A one-object move to
+   * `to.key` renames the object (and retypes it with `to.contentType`).
    */
   async move(ctx: RunMutationCtx, input: MoveInput): Promise<string> {
     return await asMutation(ctx).runMutation(this.component.jobs.copy.copy, {
@@ -1087,7 +1154,7 @@ export class Objects {
    * registered becomes a `ready` object (`origin: "adopted"`, its key as
    * is, the listing's size and etag, `readyAt` its last-modified time,
    * counted in the store's quota), owned by `owner` (a query is asked once
-   * per 250 keys). Keys the register can't take (a folder placeholder such
+   * per 250 keys, and may give a key its own tenant). Keys the register can't take (a folder placeholder such
    * as `dir/`, an empty segment), keys the owner query maps to `null` and
    * keys a delete still holds are skipped and counted
    * (`progress.skipped`). Registered objects of `tenant` whose bytes the
@@ -1185,6 +1252,21 @@ export class Objects {
       this.component.queries.list,
       args,
     )) as PaginationResult<ObjectInfo>;
+  }
+
+  /**
+   * The registered objects whose key starts with `prefix`, of one tenant
+   * (none: only tenantless objects), in key order, every status. Needs
+   * `appKeys`. A page may hold fewer than `numItems`.
+   */
+  async listPrefix(
+    ctx: RunQueryCtx,
+    input: ListPrefixInput,
+  ): Promise<PaginationResult<ObjectInfo>> {
+    return (await asQuery(ctx).runQuery(this.component.queries.listPrefix, {
+      config: await this.config(),
+      ...input,
+    })) as PaginationResult<ObjectInfo>;
   }
 
   /**

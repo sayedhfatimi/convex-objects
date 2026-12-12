@@ -248,11 +248,13 @@ export const createBatch = mutation({
     owner: v.string(),
     tenant: v.optional(v.string()),
     plainPut: v.optional(v.boolean()),
+    overwrite: v.optional(v.boolean()),
     items: v.array(
       v.object({
         key: v.string(),
         contentType: v.optional(v.string()),
         size: v.optional(v.number()),
+        expiresAt: v.optional(v.number()),
       }),
     ),
   },
@@ -262,8 +264,14 @@ export const createBatch = mutation({
   }),
   handler: async (
     ctx,
-    { config, store: name, owner, tenant, plainPut, items },
+    { config, store: name, owner, tenant, plainPut, overwrite, items },
   ) => {
+    if (overwrite !== undefined) {
+      throw new Error("uploadLinks' overwrite is not implemented yet");
+    }
+    if (items.some((item) => item.expiresAt !== undefined)) {
+      throw new Error("uploadLinks' item expiresAt is not implemented yet");
+    }
     if (items.length > MAX_BATCH) {
       throw new Error(
         `createBatch takes at most ${MAX_BATCH} items, got ${items.length}: call uploadLinks from an action to split a longer list`,
@@ -312,6 +320,24 @@ export const createBatch = mutation({
       );
     }
     return { ids, targets };
+  },
+});
+
+/**
+ * A fresh target for an open upload (`pending`, not yet reported, not
+ * multipart), of the owner and tenant given: the same key, declared type
+ * and size, and the same kind of link as the first.
+ */
+export const uploadTarget = mutation({
+  args: {
+    config: vRuntimeConfig,
+    id: v.string(),
+    owner: v.string(),
+    tenant: v.optional(v.string()),
+  },
+  returns: vUploadTarget,
+  handler: async () => {
+    throw new Error("uploadTarget is not implemented yet");
   },
 });
 

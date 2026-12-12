@@ -90,7 +90,11 @@ Start moving one object, or every registered object under a prefix, to a store, 
 - `ctx` (`MutationCtx | ActionCtx`), required.
 - `input` ([`MoveInput`](types.md#moveinput)), required. Its fields:
   - `from` (`ObjectRef | { store: string; prefix: string; tenant?: string }`), required. As for [`copy`](#copy): a prefix move takes only that tenant's objects.
-  - `to` (`{ store: string; keyPrefix?: string }`), required. As for `copy`, without `key` or `contentType`: a move keeps the object's type.
+  - `to` (`{ store: string; keyPrefix?: string; key?: string; contentType?: string }`), required. Where the objects go, as for `copy`:
+    - `store` (`string`), required. The destination store, which may be the source's.
+    - `keyPrefix` (`string`), optional. As for `copy`.
+    - `key` (`string`), optional. The object's exact new key, for a one-object `from` only, and not with `keyPrefix`, with `copy`'s rules and refusals: the source's own key is taken too. Within one store this renames the object.
+    - `contentType` (`string`), optional. The object's new content type, for a one-object `from` only, with or without `key`, with `copy`'s rules. Left out, the object keeps its type.
 
 **Returns:** `Promise<string>`: the job's id.
 
@@ -102,6 +106,7 @@ Start moving one object, or every registered object under a prefix, to a store, 
 **Behaviour:**
 
 - Each object is copied as `copy` copies it, then repointed to the destination once its bytes there are verified, and its source bytes are deleted. Its id, owner, tenant, metadata and expiry stay, so every reference your app holds stays valid.
+- With `to.key`, the object is repointed to that key (and to `to.contentType`, if given). A move to an exact key registers its destination at the call, as a `copy` with `to.key` does, so a key taken or a quota used up throws there and no job starts. An object at a key the component chose takes the key your app chose, and a later [`replace`](uploads.md#replace) overwrites it in place.
 - A move fires no hooks: the object is the same, in a new place. The row it leaves at the source is hidden from every read and purged once the source bytes are cleaned up, and runs no `onDeleted`.
 - Under a quota, a move within one store counts the object twice until it finishes.
 - To change provider for a whole store, move every object under the prefix `""`.
@@ -301,8 +306,8 @@ Register the objects already in a store under a prefix, as a job. It works from 
 - `input` ([`AdoptInput`](types.md#adoptinput)), required. Its fields:
   - `store` (`string`), required. A store name from the `stores` option.
   - `prefix` (`string`), required. What to adopt, under the store's `keyPrefix`.
-  - `owner` (`string | FunctionReference<"query", "internal", { store: string; keys: string[] }, (string | null)[]>`), required. A fixed owner for every object, or your internal query that maps a batch of keys (at most 250) to their owners, in order, `null` to skip a key. Decided by your app's own rules, never by a caller.
-  - `tenant` (`string`), optional. The adopted objects' tenant, and whose objects the job reports `missing`. Without it, tenantless objects.
+  - `owner` (`string | FunctionReference<"query", "internal", { store: string; keys: string[] }, (string | AdoptOwner | null)[]>`), required. A fixed owner for every object, or your internal query that maps a batch of keys (at most 250) to their owners, in order: a string (the owner), an [`AdoptOwner`](types.md#adoptowner) `{ owner, tenant? }` to give the key its own tenant, or `null` to skip the key. Decided by your app's own rules, never by a caller.
+  - `tenant` (`string`), optional. The adopted objects' tenant, unless the owner query gives a key its own, and whose objects the job reports `missing`. Without it, tenantless objects.
 
 **Returns:** `Promise<string>`: the job's id.
 
@@ -319,6 +324,8 @@ Register the objects already in a store under a prefix, as a job. It works from 
 - Skipped and counted in `progress.skipped`: keys the register can't take (a folder placeholder such as `dir/`, an empty segment), keys the owner query maps to `null`, and keys a delete still holds.
 - Registered objects of `tenant` under the prefix that the provider no longer has become `missing` items in [`jobItems`](#jobitems).
 - A second run registers nothing new, so it is safe to repeat. An owner query that answers a list of another length than its keys fails the job.
+- An owner query's `AdoptOwner` answer sets that key's tenant, for the object and for the quota it is counted in: its `tenant`, or none for `tenant: null`. Left out, the key takes the job's `tenant`.
+- Tenants per key assume one bucket the tenants share: the job lists the provider with the job `tenant`'s credentials, whatever tenant each key gets. The `missing` report still covers only the job's `tenant`.
 
 **Example:**
 

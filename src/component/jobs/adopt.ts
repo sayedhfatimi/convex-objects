@@ -352,6 +352,14 @@ async function ownersOf(
     { store, keys },
   );
   if (
+    Array.isArray(owners) &&
+    owners.some((o) => o !== null && typeof o === "object")
+  ) {
+    throw new Error(
+      "an owner query answering { owner, tenant } is not implemented yet",
+    );
+  }
+  if (
     !Array.isArray(owners) ||
     owners.length !== keys.length ||
     owners.some((o) => o !== null && typeof o !== "string")

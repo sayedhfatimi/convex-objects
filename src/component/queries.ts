@@ -181,6 +181,24 @@ export const list = query({
 });
 
 /**
+ * The registered objects of one tenant whose key starts with `prefix`, in
+ * key order, every status, never a row a move left behind.
+ */
+export const listPrefix = query({
+  args: {
+    config: vRuntimeConfig,
+    store: v.string(),
+    prefix: v.string(),
+    tenant: v.optional(v.string()),
+    paginationOpts: paginationOptsValidator,
+  },
+  returns: paginationResultValidator(vObjectInfo),
+  handler: async () => {
+    throw new Error("listPrefix is not implemented yet");
+  },
+});
+
+/**
  * An owner's quota totals in a store (and its tenant's), pending uploads
  * included, with the limits of the config the caller passes; `null` for a
  * store with no quota. Reads the counters, so it stays reactive and costs

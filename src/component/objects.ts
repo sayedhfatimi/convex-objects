@@ -47,10 +47,14 @@ export const updateMetadata = mutation({
     ref: vObjectRef,
     metadata: v.optional(v.record(v.string(), v.any())),
     contentType: v.optional(v.string()),
+    expiresAt: v.optional(v.union(v.number(), v.null())),
   },
   returns: v.null(),
-  handler: async (ctx, { config, ref, metadata, contentType }) => {
+  handler: async (ctx, { config, ref, metadata, contentType, expiresAt }) => {
     await recordConfig(ctx, config);
+    if (expiresAt !== undefined) {
+      throw new Error("updateMetadata's expiresAt is not implemented yet");
+    }
     if (contentType !== undefined) checkTypeLength(contentType);
     const row = await resolveRef(ctx, ref);
     if (row === null) {

@@ -100,12 +100,14 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
   - `owner` (`string`), required. Every object's owner, from your app's own authorisation.
   - `tenant` (`string`), optional. Every object's tenant.
   - `plainPut` (`boolean`), optional. Sign every link plain, as [`createUpload`](#createupload)'s `plainPut` does. Default `false`.
-  - `items` (`{ key: string; contentType?: string; size?: number }[]`), required. One per upload; `contentType` may be left out only with `plainPut: true` (see [`UploadLinksInput`](types.md#uploadlinksinput)):
+  - `items` (`{ key: string; contentType?: string; size?: number; expiresAt?: number }[]`), required. One per upload; `contentType` may be left out only with `plainPut: true` (see [`UploadLinksInput`](types.md#uploadlinksinput)):
     - `key` (`string`), required. A key under the store's `keyPrefix`.
     - `contentType` (`string`), optional. Required unless `plainPut` is `true`. The declared type; see [`createUpload`](#createupload).
-    - `size` (`number`), optional. The declared size in bytes. Required on a store with a quota.
+    - `size` (`number`), optional. The declared size in bytes. Required on a store with a quota, and for an item `overwrite` turns into a replace.
+    - `expiresAt` (`number`), optional. When the object is deleted, in epoch milliseconds, as `createUpload`'s `expiresAt`. For an item `overwrite` turns into a replace, as [`replace`](#replace)'s `expiresAt`: from when the new version is verified, and left out, the object keeps the expiry it had.
+  - `overwrite` (`boolean`), optional. Replace what an item's key already holds, when it is your own: an item whose key (for `tenant`) holds a `ready` object of the same `owner`, at a key your app chose, becomes a [`replace`](#replace) of that object, which keeps its id. Every other item registers a new upload, as without it. Default `false`. Refused on an `immutable` store and with `plainPut`.
 
-**Returns:** `Promise<{ ids: ObjectId[]; targets: UploadTarget[] }>`: an id and a `kind: "put"` target for each item, in the order of `items`.
+**Returns:** `Promise<{ ids: ObjectId[]; targets: UploadTarget[] }>`: an id and a `kind: "put"` target for each item, in the order of `items`. An item `overwrite` replaced has the existing object's id.
 
 **Errors:** as [`createUpload`](#createupload), per item, and these:
 
@@ -120,6 +122,8 @@ Register many uploads to keys your app chooses, and sign a `PUT` for each, in or
 - One transaction takes at most 500 items: the quota is reserved for all of them at once, and every link shares one signing. From an action, a longer list is split into transactions of 500, committed one by one, so a failure partway (a `KEY_TAKEN` in the third chunk, say) leaves the earlier chunks registered: their objects stay `pending`, holding quota, until their `pendingTtl` runs out and the sweep completes or discards them.
 - Each link is hardened as `createUpload`'s is, and lives for the store's `uploadTtl`.
 - Report the batch with `completeUpload({ ids })`.
+- With `overwrite`, a replaced item works as [`replace`](#replace) does at an app-chosen key: the provider overwrites in place, the object is `replacing` and gets no link until the new version is verified, and the quota holds the larger of the old and new sizes meanwhile. A new item is counted in the quota as without `overwrite`, and a replaced one is not counted again.
+- With `overwrite`, a key still taken by anything other than your own `ready` object is `KEY_TAKEN` as before: another owner's or another tenant's object, one that is not `ready` (a `pending` upload of your own included), or one at a key the component chose. So is a key that two items of the batch name.
 
 **Example:**
 
@@ -152,6 +156,39 @@ export const outputLinks = action({
 ```
 
 **See also:** [`completeUpload`](#completeupload), [Many uploads at once](../uploads.md#many-uploads-at-once), [Worker outputs](../guides/worker-outputs.md).
+
+## `uploadTarget`
+
+```ts
+uploadTarget(ctx: MutationCtx | ActionCtx, input: UploadTargetInput): Promise<UploadTarget>;
+```
+
+Re-sign an open upload: a fresh target for an upload whose link has expired, or is about to, before its bytes were sent. It works from a mutation or an action.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `input` ([`UploadTargetInput`](types.md#uploadtargetinput)), required. Its fields:
+  - `id` ([`ObjectId`](types.md#objectid)), required. The upload, as [`createUpload`](#createupload) or [`uploadLinks`](#uploadlinks) returned it.
+  - `owner` (`string`), required. The upload's owner, from your app's own authorisation. Another owner's upload is not found.
+  - `tenant` (`string`), optional. The upload's tenant, matched exactly. Without it, only an upload without a tenant is found.
+
+**Returns:** `Promise<UploadTarget>`: a fresh [`UploadTarget`](types.md#uploadtarget) for the same key, declared type and declared size, of the same kind as the first: a plain link if the upload was created with `plainPut`, a hardened link otherwise, or a new upload URL on Convex storage.
+
+**Errors:**
+
+- `is not supported by this store`: the upload is multipart. The code is `CAPABILITY`, with `data.capability` `multipart`. Start a new upload instead.
+- `credentials callback failed`: your [`credentials`](hooks.md#credentials) query threw. The code is `CREDENTIALS`.
+
+**Behaviour:**
+
+- Only an upload that is `pending` and not yet reported to [`completeUpload`](#completeupload) gets a new target. A copy's or a move's destination, a replacement and a multipart upload do not.
+- The new link lives for the store's [`uploadTtl`](stores.md#storesuploadttl) from this call. The upload's [`pendingTtl`](stores.md#storespendingttl) is pushed back so it ends no sooner than the new link, and the sweep waits for the new link as for the first.
+- The link is signed with the store declaration and credentials the upload was created under, and its headers are the first link's: the declared `content-type` (and `content-disposition`), the declared size as `content-length`, and `If-None-Match: *` where the first link had it.
+- If the first `PUT` did land, a hardened re-signed link that signs `If-None-Match: *` answers HTTP 412 to a second one. Call `completeUpload` instead: the bytes that are there are verified.
+- It re-signs only for the `owner` and `tenant` you pass: take them from `ctx.auth`, never from the caller's arguments.
+
+**See also:** [`createUpload`](#createupload), [`completeUpload`](#completeupload), [Uploads](../uploads.md).
 
 ## `completeUpload`
 
