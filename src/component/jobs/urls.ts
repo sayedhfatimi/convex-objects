@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { adapterKindOf } from "../../providers/presets.js";
 import { ObjectsError } from "../../shared/types.js";
+import { checkSize } from "../../shared/uploadRules.js";
 import { vObjectRef, vRuntimeConfig } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
 import type { Doc, Id } from "../_generated/dataModel.js";
@@ -15,7 +16,7 @@ import { scrubError } from "../credentials.js";
 import { sweepConvexWrites } from "../orphans.js";
 import { failReplacement } from "../replace.js";
 import { addStray, scheduleStrays, syncStrayKeys } from "../strays.js";
-import { checkSize, refuseWhileRetyping } from "../uploadChecks.js";
+import { refuseWhileRetyping } from "../uploadChecks.js";
 import { insertPending } from "../uploads.js";
 import { adjust, heldBytes, reserve, versionBytes } from "../usage.js";
 import { acceptUpload, rejectUpload, stillHolds } from "../verify.js";

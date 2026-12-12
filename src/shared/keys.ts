@@ -57,6 +57,25 @@ export function keyUnderPrefix(key: string, prefix: string): boolean {
 }
 
 /**
+ * Throws `KEY_INVALID` unless `key` is safe (`assertSafeKey`) and under the
+ * store's `keyPrefix`: what an app-chosen key must be, whatever the
+ * register holds.
+ */
+export function assertStoreKey(
+  store: { name: string; config: { keyPrefix: string } },
+  key: string,
+): void {
+  assertSafeKey(key);
+  const prefix = store.config.keyPrefix;
+  if (!keyUnderPrefix(key, prefix)) {
+    throw new ObjectsError(
+      "KEY_INVALID",
+      `invalid key: "${key}" is not under store "${store.name}"'s prefix "${prefix}"`,
+    );
+  }
+}
+
+/**
  * The half-open range `[gte, lt)` of an index on key that holds exactly the
  * keys under `prefix`, in code point order (Convex's string order): `lt` is
  * the prefix's successor, the first string past every key that starts with

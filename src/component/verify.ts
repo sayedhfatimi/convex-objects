@@ -16,6 +16,7 @@ import {
   type S3Credentials,
   type StoreConfig,
 } from "../shared/types.js";
+import { essence, validContentType } from "../shared/uploadRules.js";
 import { vCompletedParts, vStoreConfig } from "../shared/validators.js";
 import { components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
@@ -39,7 +40,7 @@ import {
   scheduleStrays,
   syncStrayKeys,
 } from "./strays.js";
-import { abortUpload, essence, validContentType } from "./uploadChecks.js";
+import { abortUpload } from "./uploadChecks.js";
 import { adjust, heldBytes, reserve, versionBytes } from "./usage.js";
 
 /** 1 s, 2 s, 4 s, 8 s between attempts: a provider hiccup, not an outage. */

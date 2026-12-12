@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { capabilityError } from "../../providers/s3/errors.js";
 import { assertWellFormedPrefix, keyUnderPrefix } from "../../shared/keys.js";
 import { type ObjectRef, ObjectsError } from "../../shared/types.js";
+import { checkSize, checkType } from "../../shared/uploadRules.js";
 import { vObjectRef, vRuntimeConfig } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
 import type { Doc, Id } from "../_generated/dataModel.js";
@@ -12,7 +13,7 @@ import {
 } from "../_generated/server.js";
 import { type NamedStore, recordConfig, storeOf } from "../config.js";
 import { resolveRef } from "../queries.js";
-import { checkSize, checkType, refuseWhileRetyping } from "../uploadChecks.js";
+import { refuseWhileRetyping } from "../uploadChecks.js";
 import { insertPending, type PendingInput } from "../uploads.js";
 import { reserve } from "../usage.js";
 import {

@@ -8,6 +8,12 @@ import {
 } from "../shared/types.js";
 import { checkExpiresAt } from "../shared/units.js";
 import {
+  checkSinglePut,
+  checkSize,
+  checkType,
+  needsMultipart,
+} from "../shared/uploadRules.js";
+import {
   vObjectRef,
   vRuntimeConfig,
   vUploadTarget,
@@ -37,10 +43,6 @@ import {
   syncStrayKeys,
 } from "./strays.js";
 import {
-  checkSinglePut,
-  checkSize,
-  checkType,
-  needsMultipart,
   partPlan,
   refuseWhileRetyping,
   signer,
