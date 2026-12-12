@@ -283,6 +283,57 @@ await probe('redirect: "manual"', async () => {
   );
 });
 
+await probe("a plainPut upload end to end (MinIO)", async () => {
+  const r = await call<{
+    kind: string;
+    signedHeaders: string;
+    putStatus: number;
+    status: string;
+    size: number | null;
+    declaredSize: number;
+    contentType: string | null;
+  }>("backendProbes:plainPut");
+  check(
+    "a plainPut upload end to end (MinIO)",
+    r.kind === "put" &&
+      r.signedHeaders === "host" &&
+      r.putStatus === 200 &&
+      r.status === "ready" &&
+      r.size === r.declaredSize &&
+      r.contentType === "text/plain",
+    r,
+  );
+});
+
+await probe("a copy to an exact key with a new type (MinIO)", async () => {
+  const r = await call<{
+    job: Job;
+    key: string | null;
+    expectedKey: string;
+    status: string | null;
+    contentType: string | null;
+    sourceType: string | null;
+    bytesEqual: boolean;
+  }>("backendProbes:copyToKey");
+  check(
+    "a copy to an exact key with a new type (MinIO)",
+    r.job.status === "done" &&
+      r.key === r.expectedKey &&
+      r.status === "ready" &&
+      r.contentType === "text/plain" &&
+      r.sourceType === "application/octet-stream" &&
+      r.bytesEqual,
+    {
+      job: r.job.status,
+      key: r.key,
+      status: r.status,
+      contentType: r.contentType,
+      sourceType: r.sourceType,
+      bytesEqual: r.bytesEqual,
+    },
+  );
+});
+
 for (const [mount, from, to] of [
   ["backendProbes", "quick", "quick2"],
   ["objects", "convex", "local"],

@@ -232,6 +232,72 @@ describe.each(targets)("S3 adapter on $name", (t) => {
     }
   });
 
+  test("a plain link takes another Content-Type, none, and a second PUT; a hardened link refuses them where the store enforces signed headers", async () => {
+    const sign = (k: string, plain: boolean) =>
+      adapter.presignPut(ctx, key(k), {
+        ttl: 600,
+        signedAt: Date.now(),
+        contentType: "text/plain",
+        ifNoneMatch: true,
+        ...(plain ? { plain: true } : {}),
+      });
+    const put = async (
+      url: string,
+      body: string,
+      headers: Record<string, string>,
+    ) => {
+      const res = await fetch(url, { method: "PUT", headers, body });
+      await res.body?.cancel();
+      return res.status;
+    };
+    const textOf = async (k: string) => (await adapter.get(ctx, key(k))).text();
+
+    // Plain: only host is signed, so each of these is taken.
+    const plain = await sign("plain/a.txt", true);
+    expect(signedHeaders(plain.url)).toBe("host");
+    expect(plain.headers["content-type"]).toBe("text/plain");
+    expect(plain.headers["if-none-match"]).toBeUndefined();
+    expect(await put(plain.url, "one", plain.headers)).toBe(200);
+    expect(await put(plain.url, "two", { "content-type": "image/png" })).toBe(
+      200,
+    );
+    expect((await adapter.head(ctx, key("plain/a.txt")))?.contentType).toBe(
+      "image/png",
+    );
+    // The documented residual: the second PUT replaced the bytes.
+    expect(await textOf("plain/a.txt")).toBe("two");
+    const bare = await sign("plain/b.txt", true);
+    expect(await put(bare.url, "none", {})).toBe(200);
+    expect(await adapter.head(ctx, key("plain/b.txt"))).not.toBeNull();
+
+    // Hardened, on fresh links so one result can't colour the next.
+    const otherType = await sign("hard/type.txt", false);
+    const typeStatus = await put(otherType.url, "x", {
+      ...otherType.headers,
+      "content-type": "image/png",
+    });
+    const hard = await sign("hard/twice.txt", false);
+    expect(await put(hard.url, "one", hard.headers)).toBe(200);
+    const secondStatus = await put(hard.url, "two", hard.headers);
+    if (caps.signedContentType) {
+      expect(signedHeaders(otherType.url)).toContain("content-type");
+      expect(typeStatus).toBe(403);
+    } else {
+      expect(typeStatus).toBe(200);
+    }
+    if (caps.conditionalPut) {
+      expect(secondStatus).toBe(412);
+      expect(await textOf("hard/twice.txt")).toBe("one");
+    } else {
+      expect(secondStatus).toBe(200);
+      expect(await textOf("hard/twice.txt")).toBe("two");
+    }
+    if (!caps.signedContentType && !caps.conditionalPut) {
+      // MaxIO: hardened links are already host-only, same as plain.
+      expect(signedHeaders(hard.url)).toBe(signedHeaders(plain.url));
+    }
+  });
+
   test("probe: signedContentLength and conditionalPut match what the server does when both are signed", async () => {
     // Sign both regardless of the preset; the preset must agree with the
     // statuses. MinIO: 200/403 and 200/412. MaxIO: 403 to any signed header
@@ -344,6 +410,23 @@ describe.each(targets)("S3 adapter on $name", (t) => {
       expect(got.headers.get("cache-control")).toBe("max-age=60");
     }
     expect(await got.text()).toBe("hello");
+  });
+
+  test("a copy without a type keeps the source's stored type; with one it takes the new type", async () => {
+    const src = key("directive/a.json");
+    await adapter.put(ctx, src, "{}", {
+      contentLength: 2,
+      contentType: "application/json",
+    });
+    const kept = key("directive/kept.bin");
+    await adapter.copy(ctx, src, kept);
+    expect((await adapter.head(ctx, kept))?.contentType).toBe(
+      "application/json",
+    );
+    const replaced = key("directive/replaced.txt");
+    await adapter.copy(ctx, src, replaced, { contentType: "text/plain" });
+    expect((await adapter.head(ctx, replaced))?.contentType).toBe("text/plain");
+    expect(await (await adapter.get(ctx, replaced)).text()).toBe("{}");
   });
 
   test("cacheControl and contentDisposition are kept, or refused where the store drops them", async () => {
