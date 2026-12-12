@@ -1,9 +1,15 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../test/app/script.js";
-import { HOUR, minio, NOW, setup } from "../../test/harness.js";
+import { HOUR, minio, NOW, type Row, setup } from "../../test/harness.js";
 import { resetAdapters } from "../providers/registry.js";
 import { ObjectsError } from "../shared/types.js";
+import { internal } from "./_generated/api.js";
+
+/** A component mutation's `ctx.runMutation`, for calling internal functions in a test. */
+type Runner = {
+  runMutation(ref: unknown, args: Record<string, unknown>): Promise<unknown>;
+};
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -390,6 +396,45 @@ describe("a type change in progress", () => {
     },
   );
 
+  test("a stray cleanup queued before a delete during the self-copy leaves the object's key alone", async () => {
+    const { t, fake, objects, row, settle, ready, upload, inComponent } = setup(
+      { files: minio },
+    );
+    const { id, key } = await ready({ contentType: "image/png" });
+    // An earlier version's bytes the row still owes a delete (a stray).
+    await upload("old/version", "old");
+    await inComponent((ctx) =>
+      ctx.db.patch(id, { strays: [{ key: "old/version" }] }),
+    );
+    const { atCopy, go } = slowCopy(fake);
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+    );
+    await driveUntil(atCopy);
+    // Housekeeping queues the stray's cleanup on the cleanup pool, and the
+    // object is deleted before that cleanup runs.
+    await inComponent((ctx) =>
+      (ctx as unknown as Runner).runMutation(internal.housekeeping.due, {
+        id,
+      }),
+    );
+    await t.run((ctx) => objects.delete(ctx, id));
+    const deleted = vi.spyOn(fake, "delete");
+    for (let i = 0; i < 100; i++) {
+      await vi.advanceTimersByTimeAsync(100);
+      await new Promise((r) => realSetTimeout(r, 0));
+    }
+    // The cleanup ran while the copy was still in flight.
+    expect(deleted.mock.calls.map((c) => c[1])).not.toContain(key);
+    expect(fake.objects.has(key)).toBe(true);
+    expect(await row(id)).toMatchObject({ status: "deleting" });
+    go();
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(fake.objects.has(key)).toBe(false);
+    expect(fake.objects.has("old/version")).toBe(false);
+  });
+
   test("a delete while the change waits on a retry: deleted once it has finished", async () => {
     const { t, fake, objects, row, settle, ready } = setup({ files: minio });
     const { id, key } = await ready({ contentType: "image/png" });
@@ -437,6 +482,71 @@ describe("a type change in progress", () => {
     expect(await row(id)).toMatchObject({ status: "deleted" });
     expect(fake.objects.has(key)).toBe(false);
   });
+
+  test.each(["delete", "housekeeping"] as const)(
+    "a %s between the change's end and its completion queues one provider delete",
+    async (how) => {
+      const { t, fake, objects, row, settle, ready, inComponent } = setup({
+        files: minio,
+      });
+      const { id, key } = await ready({ contentType: "image/png" });
+      await t.run((ctx) =>
+        objects.updateMetadata(ctx, id, { contentType: "image/webp" }),
+      );
+      const marker = (await row(id))?.retyping as { workId: string };
+      await settle();
+      // The pool has finished the change's work and scheduled its completion,
+      // which hasn't run yet: the marker is still set.
+      await inComponent((ctx) => ctx.db.patch(id, { retyping: marker }));
+      if (how === "delete") {
+        await t.run((ctx) => objects.delete(ctx, id));
+      } else {
+        // A delete that waited, found again by housekeeping's backstop.
+        await inComponent((ctx) => ctx.db.patch(id, { status: "deleting" }));
+        await inComponent((ctx) =>
+          (ctx as unknown as Runner).runMutation(internal.housekeeping.due, {
+            id,
+          }),
+        );
+      }
+      // Then the completion runs.
+      await inComponent((ctx) =>
+        (ctx as unknown as Runner).runMutation(
+          internal.objects.retypeFinished,
+          {
+            workId: marker.workId,
+            context: { id },
+            result: { kind: "success", returnValue: null },
+          },
+        ),
+      );
+      const cleans: Row[] = [];
+      for (const pool of ["objects/verify", "objects/cleanup"]) {
+        cleans.push(
+          ...(await (
+            t as unknown as {
+              runInComponent<T>(
+                path: string,
+                fn: (ctx: {
+                  db: { query(t: string): { collect(): Promise<Row[]> } };
+                }) => Promise<T>,
+              ): Promise<T>;
+            }
+          ).runInComponent(pool, (ctx) => ctx.db.query("work").collect())),
+        );
+      }
+      expect(
+        cleans.filter(
+          (w) =>
+            String(w.fnName).includes("clean") &&
+            (w.fnArgs as { id?: string } | undefined)?.id === id,
+        ),
+      ).toHaveLength(1);
+      await settle();
+      expect(await row(id)).toMatchObject({ status: "deleted" });
+      expect(fake.objects.has(key)).toBe(false);
+    },
+  );
 
   test("a delete that waited on a change whose completion never queued it runs an hour later", async () => {
     const { t, fake, objects, row, settle, until, ready, inComponent } = setup({

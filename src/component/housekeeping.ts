@@ -5,9 +5,9 @@ import { configForRow } from "./config.js";
 import {
   cleanupPool,
   enqueueClean,
+  holdForRetype,
   RETRY_LATER_MS,
   startDelete,
-  waitsForRetype,
 } from "./deletes.js";
 import { retireKey } from "./retired.js";
 import { linkExpiry, strayDue, syncStrayKeys } from "./strays.js";
@@ -128,7 +128,7 @@ export const due = internalMutation({
         if (row.failure !== undefined) {
           await enqueueClean(ctx, id, cleanupPool);
         } else if (row.retyping !== undefined) {
-          if (await waitsForRetype(ctx, row)) await later();
+          if (await holdForRetype(ctx, row)) await later();
           else await enqueueClean(ctx, id, cleanupPool);
         }
         return null;

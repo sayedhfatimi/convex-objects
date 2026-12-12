@@ -99,6 +99,24 @@ export async function waitsForRetype(
 }
 
 /**
+ * Whether a row being deleted must wait for its content type change
+ * (`waitsForRetype`). A marker whose work has finished is cleared here,
+ * before the caller queues the delete: the change's completion may still be
+ * scheduled (the pool finishes the work and schedules it in one
+ * transaction), and must no longer find its marker and queue the delete a
+ * second time.
+ */
+export async function holdForRetype(
+  ctx: MutationCtx,
+  row: Doc<"objects">,
+): Promise<boolean> {
+  if (row.retyping === undefined) return false;
+  if (await waitsForRetype(ctx, { ...row, status: "deleting" })) return true;
+  await ctx.db.patch(row._id, { retyping: undefined });
+  return false;
+}
+
+/**
  * Starts deleting an object, as `delete` does and as expiry does: a
  * `pending`, `ready` or `replacing` row becomes `deleting` and its provider
  * delete is queued (its key, an open replacement's, any open multipart and
@@ -117,7 +135,7 @@ export async function startDelete(
 ): Promise<void> {
   if (!DELETABLE.has(row.status)) return;
   await ctx.db.patch(row._id, { status: "deleting", failure: undefined });
-  if (await waitsForRetype(ctx, { ...row, status: "deleting" })) {
+  if (await holdForRetype(ctx, row)) {
     await ctx.scheduler.runAfter(RETRY_LATER_MS, internal.housekeeping.due, {
       id: row._id,
     });
