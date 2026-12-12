@@ -3,11 +3,14 @@ import {
   paginationResultValidator,
 } from "convex/server";
 import { v } from "convex/values";
-import type {
-  ObjectId,
-  ObjectInfo,
-  ObjectRef,
-  ObjectStatus,
+import { capabilityError } from "../providers/s3/errors.js";
+import { keyUnderPrefix, prefixRange } from "../shared/keys.js";
+import {
+  type ObjectId,
+  type ObjectInfo,
+  type ObjectRef,
+  type ObjectStatus,
+  ObjectsError,
 } from "../shared/types.js";
 import {
   vObjectInfo,
@@ -193,8 +196,37 @@ export const listPrefix = query({
     paginationOpts: paginationOptsValidator,
   },
   returns: paginationResultValidator(vObjectInfo),
-  handler: async () => {
-    throw new Error("listPrefix is not implemented yet");
+  handler: async (
+    ctx,
+    { config, store: name, prefix, tenant, paginationOpts },
+  ) => {
+    const store = storeOf(config, name);
+    // A Convex store's keys are storage ids: no prefix means anything.
+    if (!store.caps.appKeys) {
+      throw capabilityError("appKeys", "listing a key prefix");
+    }
+    if (prefix !== "" && !keyUnderPrefix(prefix, store.config.keyPrefix)) {
+      throw new ObjectsError(
+        "KEY_INVALID",
+        `invalid prefix: "${prefix}" is not under store "${name}"'s prefix "${store.config.keyPrefix}"`,
+      );
+    }
+    const range = prefixRange(prefix);
+    // Other tenants' rows and a move's leftovers are read and left out, so
+    // a page may hold fewer than `numItems`.
+    const result = await ctx.db
+      .query("objects")
+      .withIndex("by_store_key", (q) =>
+        q.eq("store", name).gte("key", range.gte).lt("key", range.lt),
+      )
+      .filter((q) =>
+        q.and(
+          q.eq(q.field("tenant"), tenant),
+          q.eq(q.field("movedTo"), undefined),
+        ),
+      )
+      .paginate(paginationOpts);
+    return { ...result, page: result.page.map(toInfo) };
   },
 });
 
