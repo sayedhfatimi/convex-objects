@@ -338,13 +338,25 @@ describe("updateMetadata expiresAt", () => {
   });
 
   test("moves an expiry earlier", async () => {
-    const { t, objects, row, until, ready } = setup({ files: minio });
-    const { id } = await ready({ expiresAt: NOW + 3 * HOUR });
+    const { t, fake, objects, row, until, ready } = setup({ files: minio });
+    const { id, key } = await ready({ expiresAt: NOW + 3 * HOUR });
     await t.run((ctx) =>
       objects.updateMetadata(ctx, id, { expiresAt: NOW + HOUR }),
     );
     await until(NOW + HOUR);
     expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(fake.objects.has(key)).toBe(false);
+    expect(script.deleted).toMatchObject([{ id, key }]);
+  });
+
+  test("the same expiry again schedules nothing more", async () => {
+    const { t, objects, dues, ready } = setup({ files: minio });
+    const { id } = await ready({ expiresAt: NOW + HOUR });
+    const before = await dues(id);
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, { expiresAt: NOW + HOUR }),
+    );
+    expect(await dues(id)).toEqual(before);
   });
 
   test("moves an expiry later: the old time finds the new one and does nothing", async () => {
@@ -360,13 +372,31 @@ describe("updateMetadata expiresAt", () => {
   });
 
   test("a time already past deletes the object at once", async () => {
-    const { t, objects, row, settle, ready } = setup({ files: minio });
-    const { id } = await ready();
+    const { t, fake, objects, row, settle, ready } = setup({ files: minio });
+    const { id, key } = await ready();
     await t.run((ctx) =>
       objects.updateMetadata(ctx, id, { expiresAt: NOW - HOUR }),
     );
     await settle();
     expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(fake.objects.has(key)).toBe(false);
+    expect(script.deleted).toMatchObject([{ id, key }]);
+  });
+
+  test("a time already past with a new type: no type copy races the delete", async () => {
+    const { t, fake, objects, row, settle, ready } = setup({ files: minio });
+    const { id, key } = await ready();
+    const copy = vi.spyOn(fake, "copy");
+    await t.run((ctx) =>
+      objects.updateMetadata(ctx, id, {
+        contentType: "image/webp",
+        expiresAt: NOW - HOUR,
+      }),
+    );
+    await settle();
+    expect(copy).not.toHaveBeenCalled();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(fake.objects.has(key)).toBe(false);
   });
 
   test("a non-ready object is refused NOT_READY", async () => {

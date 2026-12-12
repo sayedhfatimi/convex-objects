@@ -221,7 +221,7 @@ Replace a `ready` object's app metadata, change its content type, set or clear i
 - `is not a content type`: the new type is not of the form `type/subtype`. The code is `TYPE_REFUSED`.
 - `a content type is at most`: `contentType`, parameters included, is longer than 255 characters. The code is `TYPE_REFUSED`; the message reads `a content type is at most 255 characters, got <n>`.
 - `" does not accept`: the store's `accept` doesn't take the new type. The code is `TYPE_REFUSED`.
-- `expiresAt must be a finite time`: `expiresAt` is `NaN` or infinite. A plain `Error`.
+- `expiresAt must be a finite time`: `expiresAt` is `NaN` or infinite. A plain `Error`; the message reads `expiresAt must be a finite time (ms since the epoch), got <value>`.
 
 **Behaviour:**
 
@@ -229,7 +229,7 @@ Replace a `ready` object's app metadata, change its content type, set or clear i
 - A type change is written on the provider by a server-side copy of the object onto itself with the new type (and the store's `cacheControl`), queued in the background. The object takes the new type, and the copy's ETag, once the copy succeeds. If its retries run out, the type is unchanged and `failure` says why, starting `the content type change failed: `.
 - One type change runs at a time. Until it has succeeded or failed, another type change throws `NOT_READY`, and so do [`replace`](uploads.md#replace), a [`put`](server-side.md#put) to the object's key, [`restoreFromUrl`](jobs.md#restorefromurl), and a [`copy`](jobs.md#copy) or [`move`](jobs.md#move) of the object (its item fails). A copy or move that began before the change fails its item when it finishes, even if the change has completed by then, as for a source replaced mid-transfer; a restore that began before it fails before writing. Deleting the object is not refused.
 - An object [`adopt`](jobs.md#adopt) registered has no `contentType`; this is how to give it one.
-- A new `expiresAt` is written in the call's own transaction, and the object is deleted at that time, as [`delete`](#delete) deletes it. A time already past deletes it at once, in the background. A cleared expiry, or one moved later, leaves the object in place past its old time. The store's [`expireAfter`](stores.md#storesexpireafter) is not applied again.
+- A new `expiresAt` is written in the call's own transaction, and the object is deleted at that time, as [`delete`](#delete) deletes it. A time already past deletes it at once, in the background, and a type change passed with it is not written. A cleared expiry, or one moved later, leaves the object in place past its old time. The store's [`expireAfter`](stores.md#storesexpireafter) is not applied again.
 - An expiry is allowed on an [`immutable`](stores.md#storesimmutable) store: the object is deleted then, and its key stays taken.
 
 **See also:** [`ObjectInfo`](types.md#objectinfo), [Adoption](../adoption.md#adopt-what-is-already-there).
