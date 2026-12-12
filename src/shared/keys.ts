@@ -32,9 +32,22 @@ export function keyUnderPrefix(key: string, prefix: string): boolean {
   return key.startsWith(prefix);
 }
 
-/** The half-open range `[gte, lt)` of an index on key that holds exactly the keys under `prefix`. */
-export function prefixRange(prefix: string): { gte: string; lt: string } {
-  return { gte: prefix, lt: `${prefix}\u{10FFFF}` };
+/**
+ * The half-open range `[gte, lt)` of an index on key that holds exactly the
+ * keys under `prefix`, in code point order (Convex's string order): `lt` is
+ * the prefix's successor, the first string past every key that starts with
+ * it. Trailing U+10FFFF has none, so the code point before it is raised;
+ * `""`, or a prefix of only U+10FFFF, has no upper bound (`lt` absent).
+ */
+export function prefixRange(prefix: string): { gte: string; lt?: string } {
+  const points = Array.from(prefix, (c) => c.codePointAt(0) ?? 0);
+  while (points[points.length - 1] === 0x10ffff) points.pop();
+  const last = points.pop();
+  if (last === undefined) return { gte: prefix };
+  // U+D800–U+DFFF are surrogates, no code point of a well-formed string
+  // (`assertSafeKey` refuses a lone one in a key).
+  const next = last === 0xd7ff ? 0xe000 : last + 1;
+  return { gte: prefix, lt: String.fromCodePoint(...points, next) };
 }
 
 /**

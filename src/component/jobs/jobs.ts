@@ -4,6 +4,7 @@ import {
   paginationResultValidator,
 } from "convex/server";
 import { v } from "convex/values";
+import { prefixRange } from "../../shared/keys.js";
 import type {
   JobItem,
   JobKind,
@@ -24,6 +25,31 @@ import {
   query,
 } from "../_generated/server.js";
 import { RETRY } from "../verify.js";
+
+/** The mark on a register cursor saved for `prefixRange`'s exact range. */
+const EXACT = "exact:";
+
+/**
+ * Where a prefix job's next register page starts: the range to read, the
+ * `paginate` cursor and how to save the next one. Since 0.3.0 the range
+ * ends at the prefix's exact successor (`prefixRange`), and the cursor is
+ * saved marked. A job that was paging when 0.3.0 was deployed holds an
+ * unmarked cursor of 0.2.1's range, `[prefix, prefix + U+10FFFF)`, which
+ * Convex refuses for any other range: it finishes on that range.
+ */
+export function registerPage(prefix: string, saved: string | undefined) {
+  const legacy = saved !== undefined && !saved.startsWith(EXACT);
+  return {
+    range: legacy
+      ? { gte: prefix, lt: `${prefix}\u{10FFFF}` }
+      : prefixRange(prefix),
+    cursor:
+      saved === undefined || legacy
+        ? (saved ?? null)
+        : saved.slice(EXACT.length),
+    save: (cursor: string) => (legacy ? cursor : `${EXACT}${cursor}`),
+  };
+}
 
 /**
  * Jobs: background work over many objects or long transfers (copies,

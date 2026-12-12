@@ -1,7 +1,6 @@
 import { vOnCompleteArgs } from "@convex-dev/workpool";
 import { v } from "convex/values";
 import { adapterFor } from "../../providers/registry.js";
-import { prefixRange } from "../../shared/keys.js";
 import type { ObjectsErrorData, StoreConfig } from "../../shared/types.js";
 import { vRuntimeConfig, vStoreConfig } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
@@ -33,6 +32,7 @@ import {
   createJob,
   failJob,
   jobConfig,
+  registerPage,
   transferPool,
 } from "./jobs.js";
 
@@ -171,14 +171,15 @@ export const take = internalMutation({
     }
     const { store: name, prefix, tenant } = job.params;
     const batched = storeOf(config, name).caps.batchDelete;
-    const range = prefixRange(prefix);
+    const { range, cursor, save } = registerPage(prefix, job.cursor);
     const result = await ctx.db
       .query("objects")
-      .withIndex("by_store_key", (q) =>
-        q.eq("store", name).gte("key", range.gte).lt("key", range.lt),
-      )
+      .withIndex("by_store_key", (q) => {
+        const from = q.eq("store", name).gte("key", range.gte);
+        return range.lt === undefined ? from : from.lt("key", range.lt);
+      })
       .paginate({
-        cursor: job.cursor ?? null,
+        cursor,
         numItems: batched ? PAGE : Math.min(PAGE, room),
       });
     for (const row of result.page) {
@@ -204,7 +205,7 @@ export const take = internalMutation({
       });
     }
     await ctx.db.patch(jobId, {
-      cursor: result.isDone ? undefined : result.continueCursor,
+      cursor: result.isDone ? undefined : save(result.continueCursor),
       scanned: result.isDone ? true : undefined,
     });
     return !result.isDone;
