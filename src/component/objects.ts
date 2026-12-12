@@ -17,6 +17,7 @@ import {
 } from "./_generated/server.js";
 import { configForRow, recordConfig } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
+import { enqueueClean } from "./deletes.js";
 import { resolveRef } from "./queries.js";
 import {
   checkType,
@@ -221,7 +222,9 @@ export const retyped = internalMutation({
 
 /**
  * A type change ended, whatever the outcome: the row's `retyping` marker
- * clears (if it is still this job's), so another change may start. One
+ * clears (if it is still this job's), so another change may start. A row
+ * deleted meanwhile (`deleting`) gets its provider delete now: it waited
+ * for the self-copy, which could have written the key again after it. One
  * whose retries ran out, or that was canceled, records why on a ready
  * row; its type is unchanged.
  */
@@ -233,6 +236,7 @@ export const retypeFinished = internalMutation({
     if (row === null) return null;
     if (row.retyping?.workId === workId) {
       await ctx.db.patch(row._id, { retyping: undefined });
+      if (row.status === "deleting") await enqueueClean(ctx, row._id);
     }
     if (result.kind === "success" || row.status !== "ready") return null;
     const data =

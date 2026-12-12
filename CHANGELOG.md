@@ -14,6 +14,7 @@
 ### Fixed
 
 - On an `immutable` store a key now stays taken for good, as documented: purging a tombstone, a failed upload or a move's leftover after `tombstoneRetention`, and the sweep discarding an upload, no longer free it. The component records such keys in a new `retiredKeys` table. A key freed by a purge before this release is not recovered: it can be registered again.
+- A `delete`, an expiry or a `deletePrefix` while a content type change was queued or running could have its provider delete run before the change's self-copy landed, which wrote the key again behind the tombstone. The object still becomes `deleting` at once; its provider delete now waits until the type change has finished.
 
 ### Changed
 

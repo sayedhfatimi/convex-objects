@@ -1,4 +1,4 @@
-import { vOnCompleteArgs, Workpool } from "@convex-dev/workpool";
+import { vOnCompleteArgs, type WorkId, Workpool } from "@convex-dev/workpool";
 import { v } from "convex/values";
 import { adapterKindOf } from "../providers/presets.js";
 import { adapterFor } from "../providers/registry.js";
@@ -81,12 +81,32 @@ export async function enqueueClean(
 }
 
 /**
+ * Whether a `deleting` row's provider delete must wait for a content type
+ * change: its self-copy is still queued or running on the pool, and could
+ * write the key again after the delete. `objects.retypeFinished` queues the
+ * delete once the change has finished; a marker whose work has finished
+ * (its completion never cleared it) holds nothing up.
+ */
+export async function waitsForRetype(
+  ctx: Pick<QueryCtx, "runQuery">,
+  row: Pick<Doc<"objects">, "status" | "retyping">,
+): Promise<boolean> {
+  if (row.status !== "deleting" || row.retyping === undefined) return false;
+  const { state } = await verifyPool.status(ctx, row.retyping.workId as WorkId);
+  return state !== "finished";
+}
+
+/**
  * Starts deleting an object, as `delete` does and as expiry does: a
  * `pending`, `ready` or `replacing` row becomes `deleting` and its provider
  * delete is queued (its key, an open replacement's, any open multipart and
  * any strays). It becomes a tombstone once that succeeds (`cleaned`). Rows
  * already deleting or deleted, and failed rows (housekeeping cleans those),
- * are left alone.
+ * are left alone. While a content type change is queued or running
+ * (`waitsForRetype`), the row becomes `deleting` at once and its provider
+ * delete is queued when the change has finished, on the `verify` pool
+ * whatever `pool` says (`objects.retypeFinished`); housekeeping looks again
+ * in an hour, in case that completion never clears the marker.
  */
 export async function startDelete(
   ctx: MutationCtx,
@@ -95,6 +115,12 @@ export async function startDelete(
 ): Promise<void> {
   if (!DELETABLE.has(row.status)) return;
   await ctx.db.patch(row._id, { status: "deleting", failure: undefined });
+  if (await waitsForRetype(ctx, { ...row, status: "deleting" })) {
+    await ctx.scheduler.runAfter(RETRY_LATER_MS, internal.housekeeping.due, {
+      id: row._id,
+    });
+    return;
+  }
   await enqueueClean(ctx, row._id, pool);
 }
 
@@ -211,7 +237,12 @@ export async function workOf(
   return owed;
 }
 
-/** A row's owed provider work, with its store's config (`null` if that config is missing). */
+/**
+ * A row's owed provider work, with its store's config (`null` if that
+ * config is missing); `null` while the row's delete waits for a content
+ * type change (`waitsForRetype`): the delete queued when it finishes does
+ * the work.
+ */
 export const load = internalQuery({
   args: { id: v.id("objects") },
   returns: v.union(
@@ -226,7 +257,7 @@ export const load = internalQuery({
   ),
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
-    if (row === null) return null;
+    if (row === null || (await waitsForRetype(ctx, row))) return null;
     const found = await configForRow(ctx, row);
     return {
       store: row.store,

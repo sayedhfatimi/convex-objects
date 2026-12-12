@@ -7,6 +7,7 @@ import {
   enqueueClean,
   RETRY_LATER_MS,
   startDelete,
+  waitsForRetype,
 } from "./deletes.js";
 import { retireKey } from "./retired.js";
 import { linkExpiry, strayDue, syncStrayKeys } from "./strays.js";
@@ -121,9 +122,14 @@ export const due = internalMutation({
       // above) and the expiry the store asked for (`startDelete`) go on
       // `verify`.
       case "deleting":
-        // Only after provider work ran out of retries (it records why).
+        // After provider work ran out of retries (it records why), or a
+        // delete that waited for a type change whose completion never
+        // queued it (`startDelete`): once that change is no longer running.
         if (row.failure !== undefined) {
           await enqueueClean(ctx, id, cleanupPool);
+        } else if (row.retyping !== undefined) {
+          if (await waitsForRetype(ctx, row)) await later();
+          else await enqueueClean(ctx, id, cleanupPool);
         }
         return null;
       case "failed":
