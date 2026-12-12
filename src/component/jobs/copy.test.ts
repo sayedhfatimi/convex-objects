@@ -4,6 +4,7 @@ import { resetScript, script } from "../../../test/app/script.js";
 import { minio, NOW, type Row, setup } from "../../../test/harness.js";
 import { createFakeAdapter } from "../../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../../providers/registry.js";
+import type { ObjectId } from "../../shared/types.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -922,6 +923,73 @@ describe("copy to an exact key", () => {
       data: { code: "CAPABILITY", capability: "multipart" },
     });
     expect(await single.rows("jobs")).toEqual([]);
+  });
+
+  test("the call's capability refusals name a move for a move, and read as in 0.2.1 for a copy", async () => {
+    const refusal = async (
+      h: ReturnType<typeof keyed>,
+      id: ObjectId,
+      to: Record<string, unknown>,
+      capability: string,
+      what: (verb: string) => string,
+    ) => {
+      for (const kind of ["copy", "move"] as const) {
+        await expect(
+          h.t.run((ctx) =>
+            h.objects[kind](ctx, {
+              from: id,
+              to: to as { store: string },
+            }),
+          ),
+        ).rejects.toMatchObject({
+          data: {
+            code: "CAPABILITY",
+            capability,
+            message: `${what(kind === "copy" ? "copying" : "moving")} is not supported by this store (${capability})`,
+          },
+        });
+      }
+      expect(await h.rows("jobs")).toEqual([]);
+    };
+    const stored = keyed({ storedHeaders: false });
+    const withOwn = await stored.ready(
+      { contentDisposition: 'attachment; filename="a"' },
+      "hello",
+    );
+    for (const to of [{ store: "other" }, { store: "other", key: "o/k" }]) {
+      await refusal(
+        stored,
+        withOwn.id,
+        to,
+        "storedHeaders",
+        (verb) => `${verb} an object's own Content-Disposition`,
+      );
+    }
+    resetAdapters();
+    const single = keyed({
+      multipart: false,
+      maxSinglePut: 4,
+      serverSideCopy: false,
+    });
+    const five = await single.ready({}, "hello");
+    await refusal(
+      single,
+      five.id,
+      { store: "other" },
+      "multipart",
+      (verb) =>
+        `${verb} 5 bytes into store "other" (over its single-upload limit of 4)`,
+    );
+    resetAdapters();
+    const convex = keyed();
+    const one = await convex.ready({}, "hello");
+    await refusal(
+      convex,
+      one.id,
+      { store: "media", keyPrefix: "m/" },
+      "appKeys",
+      (verb) => `${verb} to a chosen key prefix`,
+    );
   });
 
   test("a key copy whose source went before it began fails, and its key is freed once cleaned", async () => {

@@ -118,13 +118,15 @@ function checkFits(
   dest: NamedStore,
   row: Doc<"objects">,
   to: CopyParams["to"],
+  /** What the refusals name: `copying` (0.2.1's text) or `moving`. */
+  verb: "copying" | "moving",
 ): void {
   checkSize(dest, row.size);
   if (to.key === undefined) checkType(dest, to.contentType ?? typeOf(row));
   if (row.contentDisposition !== undefined && !dest.caps.storedHeaders) {
     throw capabilityError(
       "storedHeaders",
-      "copying an object's own Content-Disposition",
+      `${verb} an object's own Content-Disposition`,
     );
   }
   const { caps } = dest;
@@ -135,7 +137,7 @@ function checkFits(
   if (caps.multipart === false && (row.size ?? 0) > ceiling) {
     throw capabilityError(
       "multipart",
-      `copying ${row.size} bytes into store "${dest.name}" (over its single-upload limit of ${caps.maxSinglePut})`,
+      `${verb} ${row.size} bytes into store "${dest.name}" (over its single-upload limit of ${caps.maxSinglePut})`,
     );
   }
 }
@@ -288,7 +290,10 @@ export const copy = mutation({
     }
     if (to.keyPrefix !== undefined) {
       if (!dest.caps.appKeys) {
-        throw capabilityError("appKeys", "copying to a chosen key prefix");
+        throw capabilityError(
+          "appKeys",
+          `${keepSource ? "copying" : "moving"} to a chosen key prefix`,
+        );
       }
       if (!keyUnderPrefix(to.keyPrefix, dest.config.keyPrefix)) {
         throw new ObjectsError(
@@ -316,7 +321,7 @@ export const copy = mutation({
       return jobId;
     }
     const row = await readyRow(ctx, from);
-    checkFits(dest, row, to);
+    checkFits(dest, row, to, keepSource ? "copying" : "moving");
     const jobId = await createJob(ctx, kind, config.hash, params);
     if (to.key === undefined) {
       const item = await insertItem(ctx, jobId, {
