@@ -224,8 +224,10 @@ export async function registerDest(
  * `appKeys`) and its type (`to.contentType`). A key copy or move registers
  * its destination here (a move's with the object's owner and no metadata),
  * so a key already taken or a quota used up is refused at the call; it
- * keeps a source without a type type-less, and pins the source's store,
- * key, etag, size and type, which `begin` checks again.
+ * keeps a source without a type type-less, and pins the source's etag,
+ * size and type, which `begin` checks again; for a move, `begin` also
+ * checks the source is still at the store and key the call saw (a copy
+ * reads it wherever it is now).
  *
  * A copy is a new `ready` object (`origin: "copy"`, owned by `owner` or the
  * source's owner, with its metadata) once its bytes are verified, and runs
