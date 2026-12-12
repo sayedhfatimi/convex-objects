@@ -855,7 +855,7 @@ export async function discardUpload(
   await ctx.db.delete(row._id);
   await syncStrayKeys(ctx, row._id);
   // An immutable key is taken for good once anything registered it.
-  if (found !== null) await retireKey(ctx, found.store, row);
+  await retireKey(ctx, found?.store ?? null, row);
 }
 
 /** `discardUpload`, for a sweep run. */

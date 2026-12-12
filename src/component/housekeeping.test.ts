@@ -320,6 +320,18 @@ describe("tombstones and failures", () => {
     expect(await rows("retiredKeys")).toEqual([]);
   });
 
+  test("a store that is not immutable frees a discarded upload's key", async () => {
+    const { row, until, create, rows } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const { id } = await create({ key: "d.png" });
+    await until(NOW + 2 * HOUR);
+    expect(await row(id)).toBeNull();
+    const again = await create({ key: "d.png" });
+    expect(await row(again.id)).toMatchObject({ status: "pending" });
+    expect(await rows("retiredKeys")).toEqual([]);
+  });
+
   test("a failed upload's stray bytes are deleted at its expiry and the row purged after retention", async () => {
     const { t, fake, objects, row, settle, advance, create, upload } = setup({
       files: { ...minio, pendingTtl: "1h", tombstoneRetention: "1d" },
@@ -527,5 +539,43 @@ describe("immutable keys stay taken once their rows are gone", () => {
       status: "done",
       progress: { objects: 0, skipped: 1 },
     });
+  });
+
+  test("a store made immutable later keeps its older rows' keys", async () => {
+    const h = setup(stores);
+    const { t, objects, row, settle, advance, rows } = h;
+    const { id } = await h.ready({ key: "late.png" });
+    // As if the object was made under an older config, in which the store
+    // was not immutable yet: the newest config declares it immutable.
+    await h.inComponent((ctx) =>
+      ctx.db.patch(id, { configHash: "mutable-then" }),
+    );
+    await h.inComponent(async (ctx) => {
+      const [config] = (await ctx.db.query("config").collect()) as unknown as {
+        config: { stores: Record<string, Record<string, unknown>> };
+      }[];
+      const stores2 = config?.config.stores ?? {};
+      await (
+        ctx.db as unknown as {
+          insert(t: string, d: Record<string, unknown>): Promise<string>;
+        }
+      ).insert("config", {
+        hash: "mutable-then",
+        config: {
+          ...config?.config,
+          hash: "mutable-then",
+          stores: {
+            ...stores2,
+            files: { ...stores2.files, immutable: false },
+          },
+        },
+        updatedAt: 0,
+      });
+    });
+    await t.run((ctx) => objects.delete(ctx, id));
+    await settle();
+    await advance(DAY + HOUR);
+    expect(await row(id)).toBeNull();
+    expect(await rows("retiredKeys")).toMatchObject([{ key: "late.png" }]);
   });
 });

@@ -37,7 +37,8 @@ Some keys are skipped, and counted in the job's `progress.skipped`:
 
 - folder placeholders (keys ending in `/`, such as `photos/`), and other keys the register can't take, such as one with an empty segment;
 - keys your owner query maps to `null`;
-- keys a delete still holds (a key the component is cleaning up).
+- keys a delete still holds (a key the component is cleaning up);
+- on an [`immutable`](reference/stores.md#storesimmutable) store, keys anything was ever registered at.
 
 An adopted object has **no `contentType`**: a listing doesn't return one. Your app can set it with [`updateMetadata`](reference/register.md#updatemetadata) (a server-side copy onto itself, where the provider can copy), or read it per object with [`head`](reference/server-side.md#head).
 
