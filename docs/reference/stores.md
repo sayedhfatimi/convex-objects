@@ -236,6 +236,7 @@ tombstoneRetention?: Duration;
 How long a deleted object's tombstone (and a failed upload, once its stray bytes are cleaned up) stays listable before it is purged.
 
 - Default `"30d"`.
+- On an [`immutable`](#storesimmutable) store a purged row's key stays taken.
 
 **See also:** [Deletes and tombstones](../housekeeping.md#deletes-and-tombstones).
 

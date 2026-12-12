@@ -891,7 +891,7 @@ export type JobStatus = {
    * Objects done, bytes moved, items failed. Adoption: objects registered
    * and their bytes (reconciliation: unregistered objects found), and keys
    * `skipped` (unsafe keys, keys the owner query mapped to `null`, keys a
-   * delete still holds).
+   * delete still holds, an immutable store's keys ever registered).
    */
   progress: {
     objects: number;

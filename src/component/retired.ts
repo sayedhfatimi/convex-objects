@@ -3,18 +3,30 @@ import type { MutationCtx, QueryCtx } from "./_generated/server.js";
 import type { NamedStore } from "./config.js";
 
 /**
- * Records that a keyed row of an `immutable` store (by the row's own
- * config) leaves the register, so its key stays taken for good once no row
- * is left at it. Does nothing for a row without a key, or of a store that
- * isn't immutable; one entry per key.
+ * Records that a keyed row leaves the register from an `immutable` store,
+ * so its key stays taken for good once no row is left at it. The store is
+ * immutable by the row's own config (`own`; `null` if that config is gone)
+ * or by the newest one, so a store made immutable later keeps the keys its
+ * older rows held too. Nothing for a row without a key, or of a store
+ * without `appKeys` (its keys are never chosen, so never checked). One
+ * entry per key.
  */
 export async function retireKey(
   ctx: MutationCtx,
-  store: NamedStore,
+  own: NamedStore | null,
   row: Pick<Doc<"objects">, "store" | "key">,
 ): Promise<void> {
   const { key } = row;
-  if (key === undefined || !store.config.immutable) return;
+  if (key === undefined) return;
+  const newest = await ctx.db
+    .query("config")
+    .withIndex("by_updatedAt")
+    .order("desc")
+    .first();
+  const current = newest?.config.stores[row.store];
+  const immutable =
+    own?.config.immutable === true || current?.immutable === true;
+  if (!immutable || (own !== null && !own.caps.appKeys)) return;
   if (await isRetired(ctx, row.store, key)) return;
   await ctx.db.insert("retiredKeys", {
     store: row.store,

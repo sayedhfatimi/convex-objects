@@ -61,7 +61,7 @@ export const deleteFile = mutation({
 
 The object becomes `deleting` at once, so it gets no more links, and the provider delete is queued. It is retried until it succeeds (after the retries run out, again an hour later, and so on). Then the object becomes a **tombstone** (`deleted`), its quota is released and `onDeleted` runs. An unknown ref, or an object already deleting or deleted, is left alone, so a repeated delete is harmless. A `pending` upload can be deleted too: its multipart upload, if any, is aborted.
 
-Tombstones stay listable for the store's [`tombstoneRetention`](reference/stores.md#storestombstoneretention) (30 days by default), so your app can see what was removed and when, and are then purged. A failed upload is kept the same way once its stray bytes are cleaned up.
+Tombstones stay listable for the store's [`tombstoneRetention`](reference/stores.md#storestombstoneretention) (30 days by default), so your app can see what was removed and when, and are then purged. A failed upload is kept the same way once its stray bytes are cleaned up. On an [`immutable`](reference/stores.md#storesimmutable) store the key stays taken after the purge.
 
 ## Uploads nobody finished
 
