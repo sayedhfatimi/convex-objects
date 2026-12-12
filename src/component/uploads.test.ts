@@ -1463,6 +1463,31 @@ describe("uploadLinks expiresAt and overwrite", () => {
     },
   );
 
+  test("overwrite with plainPut and a repeated key fails on the combination at any length", async () => {
+    for (const length of [10, 501]) {
+      const h = fakeSetup({ files });
+      const items = Array.from({ length }, (_, i) => ({
+        key: `k/${i === 5 ? 1 : i}`,
+        contentType: "text/plain",
+        size: 1,
+      }));
+      await expect(
+        h.t.action((ctx) =>
+          h.objects.uploadLinks(ctx, {
+            store: "files",
+            owner: "user_1",
+            plainPut: true,
+            overwrite: true,
+            items,
+          } as Parameters<typeof h.objects.uploadLinks>[1]),
+        ),
+        `${length} items`,
+      ).rejects.toThrow("overwrite and plainPut can't be combined");
+      expect(await h.rows("objects")).toEqual([]);
+      resetAdapters();
+    }
+  });
+
   test("a repeated key and a non-finite expiry fail the same way at any length", async () => {
     for (const length of [10, 501]) {
       const h = fakeSetup({ files });

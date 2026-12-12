@@ -756,10 +756,11 @@ export class Objects {
     const { items, ...rest } = input;
     const chunks: (typeof items)[] = [];
     if (isAction(ctx) && items.length > MAX_BATCH) {
-      // Each chunk commits on its own: what one transaction refuses before
-      // writing (the store, an expiry that is no finite time, a key named
-      // twice across chunks) is refused before any chunk is sent.
-      // In `createBatch`'s order: the store, every expiry, repeated keys.
+      // Each chunk commits on its own: the store's refusals, an expiry that
+      // is no finite time and a key named twice across chunks are refused
+      // before any chunk is sent, in `createBatch`'s order, as one
+      // transaction refuses them. (Other per-item refusals still come from
+      // the chunk that holds the item.)
       const store = storeNamed(config, input.store);
       checkLinksStore(input.store, store, capabilitiesOf(store), input);
       for (const { expiresAt } of items) checkExpiresAt(expiresAt);

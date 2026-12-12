@@ -314,3 +314,15 @@ export class ObjectsError extends ConvexError<ObjectsErrorData> {
     this.message = message;
   }
 }
+
+/** `CAPABILITY`: `what` needs `capability`, which the store's provider lacks. */
+export function capabilityError(
+  capability: string,
+  what: string,
+): ObjectsError {
+  return new ObjectsError(
+    "CAPABILITY",
+    `${what} is not supported by this store (${capability})`,
+    capability,
+  );
+}
