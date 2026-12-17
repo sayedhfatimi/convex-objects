@@ -16,7 +16,7 @@ import { registerAdapter, resetAdapters } from "../providers/registry.js";
 import { type ObjectId, ObjectsError } from "../shared/types.js";
 import { register } from "../test.js";
 import { components } from "./_generated/api.js";
-import { joinEvidence } from "./verify.js";
+import { joinEvidence, stillHolds } from "./verify.js";
 
 const appModules = import.meta.glob("../../test/app/**/*.*s");
 
@@ -1125,5 +1125,50 @@ describe("a store behind a compressing proxy", () => {
     expect(r?.failure).toMatch(
       /can't measure the object: no content-length and a weak ETag/,
     );
+  });
+});
+
+describe("stillHolds", () => {
+  const unmeasuredReply = () =>
+    new ObjectsError(
+      "PROVIDER",
+      "HEAD can't measure the object: no content-length",
+      undefined,
+      { providerCode: "UnmeasuredReply" },
+    );
+
+  async function held() {
+    const fake = createFakeAdapter();
+    const { etag } = await fake.put({}, "k", "old", { contentLength: 3 });
+    return { fake, etag };
+  }
+
+  test("a HEAD that can't be measured is asked once more", async () => {
+    const { fake, etag } = await held();
+    fake.fail("head", 1, unmeasuredReply());
+    const head = vi.spyOn(fake, "head");
+    expect(await stillHolds(fake, {}, "k", etag)).toBe(true);
+    expect(head).toHaveBeenCalledTimes(2);
+  });
+
+  test("a HEAD that can't be measured twice keeps the previous version: something answered at the key", async () => {
+    const { fake } = await held();
+    fake.fail("head", 2, unmeasuredReply());
+    expect(await stillHolds(fake, {}, "k", '"anything"')).toBe(true);
+  });
+
+  test("any other failure, or another etag, is not the previous version", async () => {
+    const { fake, etag } = await held();
+    fake.fail(
+      "head",
+      1,
+      new ObjectsError("PROVIDER", "AccessDenied (HTTP 403)", undefined, {
+        providerCode: "AccessDenied",
+        status: 403,
+      }),
+    );
+    expect(await stillHolds(fake, {}, "k", etag)).toBe(false);
+    expect(await stillHolds(fake, {}, "k", '"other"')).toBe(false);
+    expect(await stillHolds(fake, {}, "k", etag)).toBe(true);
   });
 });

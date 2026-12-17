@@ -238,6 +238,29 @@ describe("bucket check", () => {
       expect(del.detail).toMatch(/\.convex-objects-check\//);
     });
 
+    test("a HEAD after the delete that answers but can't be measured counts as the probe still there", async () => {
+      const s = setup({ files: minio });
+      s.fake.fail(
+        "head",
+        1,
+        new ObjectsError(
+          "PROVIDER",
+          "HEAD can't measure the object: no content-length",
+          undefined,
+          { providerCode: "UnmeasuredReply" },
+        ),
+      );
+      const del = named(await check(s), "delete");
+      expect(del.ok).toBe(false);
+      expect(del.detail).toMatch(/still there/);
+    });
+
+    test("a HEAD after the delete refused for want of read access leaves the delete's answer", async () => {
+      const s = setup({ files: minio });
+      s.fake.fail("head", 1, providerError("AccessDenied", 403));
+      expect(named(await check(s), "delete").ok).toBe(true);
+    });
+
     test("an error text carrying a credential is scrubbed", async () => {
       const s = setup({ files: minio });
       s.fake.fail(
