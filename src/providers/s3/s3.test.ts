@@ -877,6 +877,52 @@ describe("content coding", () => {
     expect(calls).toHaveLength(2);
   });
 
+  test("a HEAD with no etag is not measured, even with a length", async () => {
+    const { adapter, ctx, calls } = setup(
+      "r2",
+      encoded({ "content-length": "120" }),
+    );
+    const err = await adapter.head(ctx, "a.json").catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      data: { code: "PROVIDER", providerCode: "UnmeasuredReply" },
+    });
+    expect((err as ObjectsError).data.message).toMatch(/no ETag/);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("the gzip HEAD is refused when its etag isn't the identity reply's, unweakened", async () => {
+    const { adapter, ctx } = setup(
+      "gcs",
+      encoded({ etag: 'W/"abc"' }),
+      encoded({
+        "content-encoding": "gzip",
+        "content-length": "667",
+        etag: '"other"',
+      }),
+    );
+    await expect(adapter.head(ctx, "a.json")).rejects.toMatchObject({
+      data: { providerCode: "UnmeasuredReply" },
+    });
+  });
+
+  test("the gzip HEAD is refused when the identity reply had no etag, unless the store says it is stored gzipped", async () => {
+    const gzip = {
+      "content-encoding": "gzip",
+      "content-length": "667",
+      etag: '"abc"',
+    };
+    const plain = setup("gcs", encoded({}), encoded(gzip));
+    await expect(plain.adapter.head(plain.ctx, "a.json")).rejects.toMatchObject(
+      { data: { providerCode: "UnmeasuredReply" } },
+    );
+    const stored = { "x-goog-stored-content-encoding": "gzip" };
+    const said = setup("gcs", encoded(stored), encoded({ ...gzip, ...stored }));
+    expect(await said.adapter.head(said.ctx, "a.json")).toMatchObject({
+      size: 667,
+      etag: '"abc"',
+    });
+  });
+
   test("an empty object measures 0 bytes", async () => {
     const { adapter, ctx } = setup(
       "r2",
