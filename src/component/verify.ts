@@ -459,11 +459,19 @@ async function join(
   };
 }
 
+/** A HEAD that got an answer but couldn't measure it (`UnmeasuredReply`). */
+export function isUnmeasured(e: unknown): boolean {
+  return e instanceof ObjectsError && e.data.providerCode === "UnmeasuredReply";
+}
+
 /**
  * Whether an in-place write left `key` holding the version tagged
  * `previousEtag`: S3 writes are atomic, so a write that failed and whose
  * HEAD still finds that etag landed nothing. A HEAD that fails counts as
- * "no" (the previous version may be gone).
+ * "no" (the previous version may be gone), except one that got an answer
+ * it couldn't measure: that is asked once more, and if it still can't be
+ * measured something is at the key, so the previous version is kept
+ * ("yes") rather than failed, which would clean up what may be intact.
  */
 export async function stillHolds(
   adapter: ObjectAdapter,
@@ -472,8 +480,14 @@ export async function stillHolds(
   previousEtag: string | undefined,
 ): Promise<boolean> {
   if (previousEtag === undefined) return false;
-  const meta = await adapter.head(actx, key).catch(() => null);
-  return meta?.etag === previousEtag;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return (await adapter.head(actx, key))?.etag === previousEtag;
+    } catch (e) {
+      if (!isUnmeasured(e)) return false;
+      if (attempt === 1) return true;
+    }
+  }
 }
 
 /** The adapter context for a row's provider work: credentials and target (S3), or storage access (Convex). */

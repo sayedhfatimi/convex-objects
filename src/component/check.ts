@@ -11,7 +11,7 @@ import { vCheckReport, vRuntimeConfig } from "../shared/validators.js";
 import { action } from "./_generated/server.js";
 import { type NamedStore, storeOf } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
-import { adapterContext } from "./verify.js";
+import { adapterContext, isUnmeasured } from "./verify.js";
 
 /**
  * The read-only bucket check (spec: Bucket check). It reports what is wrong
@@ -369,8 +369,11 @@ export async function checkStore(
           let left = false;
           try {
             left = (await adapter.head(actx, handle)) !== null;
-          } catch {
-            // No read access: the delete's own answer stands.
+          } catch (e) {
+            // A HEAD that answered but couldn't be measured found something
+            // there; any other failure (no read access) leaves the delete's
+            // own answer.
+            left = isUnmeasured(e);
           }
           record(
             "delete",
