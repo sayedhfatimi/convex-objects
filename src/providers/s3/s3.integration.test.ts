@@ -489,6 +489,44 @@ describe.each(targets)("S3 adapter on $name", (t) => {
     expect(seen).toEqual(keys);
   });
 
+  test("every request asks for the identity coding, and the server takes the signature", async () => {
+    const codings: (string | undefined)[] = [];
+    const rec: AdapterContext = {
+      ...ctx,
+      fetch: (async (url: string, init: RequestInit) => {
+        codings.push(
+          (init.headers as Record<string, string>)["accept-encoding"],
+        );
+        return fetch(url, init);
+      }) as typeof fetch,
+    };
+    // A compressible type, the kind a proxy compresses on the fly.
+    const k = key("coding.json");
+    const body = JSON.stringify({ lines: Array(40).fill("hello world") });
+    const { etag } = await adapter.put(rec, k, body, {
+      contentLength: body.length,
+      contentType: "application/json",
+    });
+    const meta = await adapter.head(rec, k);
+    expect(meta).toMatchObject({ size: body.length, etag });
+    expect(meta?.etag.startsWith("W/")).toBe(false);
+    const whole = await adapter.get(rec, k, { ifMatch: etag });
+    expect(whole.headers.get("content-length")).toBe(String(body.length));
+    expect(await whole.text()).toBe(body);
+    const part = await adapter.get(rec, k, { range: [0, 9], ifMatch: etag });
+    expect(await part.text()).toBe(body.slice(0, 10));
+    const listed = await adapter.list(rec, k, { limit: 1 });
+    expect(listed.items).toMatchObject([{ key: k, size: body.length }]);
+    if (adapter.capabilities.serverSideCopy) {
+      const to = key("coding-copy.json");
+      await adapter.copy(rec, k, to, { ifMatch: etag });
+      expect(await adapter.head(rec, to)).toMatchObject({ size: body.length });
+    }
+    await adapter.delete(rec, k);
+    expect(codings.length).toBeGreaterThanOrEqual(7);
+    expect(codings.every((c) => c === "identity")).toBe(true);
+  });
+
   test("deleteMany removes all", async () => {
     const all = await adapter.list(ctx, `${run}/${t.name}/`, { limit: 1000 });
     expect(all.items.length).toBeGreaterThan(5);

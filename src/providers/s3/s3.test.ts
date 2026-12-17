@@ -4,7 +4,12 @@ import corsXml from "../../../test/fixtures/s3/cors-configuration.xml?raw";
 import deleteXml from "../../../test/fixtures/s3/delete-result.xml?raw";
 import errorXml from "../../../test/fixtures/s3/error.xml?raw";
 import listXml from "../../../test/fixtures/s3/list-objects-v2.xml?raw";
-import type { ProviderName, StoreConfig } from "../../shared/types.js";
+import { isPermanent } from "../../component/verify.js";
+import {
+  ObjectsError,
+  type ProviderName,
+  type StoreConfig,
+} from "../../shared/types.js";
 import { adapterFor } from "../registry.js";
 import type { AdapterContext } from "../types.js";
 import { resolveTarget } from "./target.js";
@@ -720,5 +725,131 @@ describe("presignPut with plain", () => {
     expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).toBe(
       "content-length;content-type;host;if-none-match",
     );
+  });
+});
+
+describe("content coding", () => {
+  /** The headers a call went out with, lower-case. */
+  const sent = (c: Call) => c.init.headers as Record<string, string>;
+  /** The header names in the call's SigV4 `Authorization`. */
+  const signedNames = (c: Call) =>
+    /SignedHeaders=([^,]+)/.exec(sent(c).authorization ?? "")?.[1] ?? "";
+
+  test("every request asks for the identity coding, outside the signature", async () => {
+    const { adapter, ctx, calls } = setup(
+      "minio",
+      () => new Response(null, { status: 500 }),
+    );
+    const quiet = (p: Promise<unknown>) => p.catch(() => undefined);
+    await quiet(adapter.head(ctx, "a.json"));
+    await quiet(adapter.get(ctx, "a.json"));
+    await quiet(adapter.get(ctx, "a.json", { range: [0, 9], ifMatch: '"e"' }));
+    await quiet(adapter.put(ctx, "a.json", "{}", { contentLength: 2 }));
+    await quiet(adapter.list(ctx, "", { limit: 1 }));
+    await quiet(adapter.delete(ctx, "a.json"));
+    await quiet(adapter.deleteMany(ctx, ["a.json"]));
+    await quiet(adapter.copy(ctx, "a.json", "b.json", { ifMatch: '"e"' }));
+    await quiet(adapter.createMultipart(ctx, "big", {}));
+    await quiet(
+      adapter.uploadPart(ctx, "big", "up", 1, new Blob(["x"]).stream(), 1),
+    );
+    await quiet(adapter.uploadPartCopy(ctx, "big", "up", 2, "a.json", [0, 1]));
+    await quiet(
+      adapter.completeMultipart(ctx, "big", "up", [
+        { partNumber: 1, etag: '"a"' },
+      ]),
+    );
+    await quiet(adapter.abortMultipart(ctx, "big", "up"));
+    await quiet(adapter.getCors(ctx));
+    expect(calls).toHaveLength(14);
+    for (const c of calls) {
+      expect(sent(c)["accept-encoding"]).toBe("identity");
+      expect(signedNames(c)).toMatch(/host/);
+      expect(signedNames(c)).not.toMatch(/accept-encoding/);
+    }
+  });
+
+  test("presigned links sign no accept-encoding", async () => {
+    const { adapter, ctx } = setup("minio");
+    const put = await adapter.presignPut(ctx, "a.json", {
+      ttl: 900,
+      signedAt,
+      contentType: "application/json",
+    });
+    const get = await adapter.presignGet(ctx, "a.json", { ttl: 900, signedAt });
+    for (const url of [put.url, get]) {
+      expect(new URL(url).searchParams.get("X-Amz-SignedHeaders")).not.toMatch(
+        /accept-encoding/,
+      );
+    }
+    expect(put.headers).not.toHaveProperty("accept-encoding");
+  });
+
+  /** A HEAD answered the way a proxy compressing on the fly answers it. */
+  const encoded = (headers: Record<string, string>) => () =>
+    new Response(null, {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "last-modified": "Wed, 16 Dec 2026 10:00:00 GMT",
+        ...headers,
+      },
+    });
+
+  test("a gzipped HEAD (no length, a weak etag) is not measured: it throws a PROVIDER error a retry may fix", async () => {
+    const { adapter, ctx } = setup(
+      "r2",
+      encoded({ "content-encoding": "gzip", etag: 'W/"abc"' }),
+    );
+    const err = await adapter.head(ctx, "a.json").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ObjectsError);
+    const data = (err as ObjectsError).data;
+    expect(data.code).toBe("PROVIDER");
+    expect(data.providerCode).toBe("UnmeasuredReply");
+    expect(isPermanent(data)).toBe(false);
+    expect(data.message).toMatch(/no content-length/);
+  });
+
+  test("a HEAD with a length but a weak etag is not measured", async () => {
+    const { adapter, ctx } = setup(
+      "r2",
+      encoded({ "content-length": "120", etag: 'W/"abc"' }),
+    );
+    await expect(adapter.head(ctx, "a.json")).rejects.toMatchObject({
+      data: { code: "PROVIDER", providerCode: "UnmeasuredReply" },
+    });
+  });
+
+  test("a HEAD with a strong etag but no length is not measured", async () => {
+    const { adapter, ctx } = setup("r2", encoded({ etag: '"abc"' }));
+    await expect(adapter.head(ctx, "a.json")).rejects.toMatchObject({
+      data: { code: "PROVIDER", providerCode: "UnmeasuredReply" },
+    });
+  });
+
+  test("an object stored with a content-encoding is measured: its length and strong etag are the stored bytes'", async () => {
+    const { adapter, ctx } = setup(
+      "r2",
+      encoded({
+        "content-encoding": "gzip",
+        "content-length": "667",
+        etag: '"abc"',
+      }),
+    );
+    expect(await adapter.head(ctx, "a.json")).toMatchObject({
+      size: 667,
+      etag: '"abc"',
+    });
+  });
+
+  test("an empty object measures 0 bytes", async () => {
+    const { adapter, ctx } = setup(
+      "r2",
+      encoded({
+        "content-length": "0",
+        etag: '"d41d8cd98f00b204e9800998ecf8427e"',
+      }),
+    );
+    expect(await adapter.head(ctx, "a.json")).toMatchObject({ size: 0 });
   });
 });

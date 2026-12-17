@@ -1045,3 +1045,84 @@ describe("plainPut verification without a declared type", () => {
     expect(await c.row(bad.id)).toMatchObject({ status: "failed" });
   });
 });
+
+describe("a store behind a compressing proxy", () => {
+  const BODY = '{"hello":"world"}';
+  const ETAG = '"5eb63bbbe01eeed093cb22bb8f5acdc3"';
+
+  /**
+   * The built-in S3 adapter, over a `fetch` that answers a HEAD the way a
+   * proxy compressing JSON on the fly does when the request allows gzip (as
+   * a runtime's `fetch` does by default): no `content-length`, a weak ETag.
+   * With `honoursIdentity: false` it compresses whatever was asked.
+   */
+  function proxied(honoursIdentity: boolean) {
+    resetAdapters();
+    const heads: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const h = (init.headers ?? {}) as Record<string, string>;
+      if (init.method !== "HEAD") return new Response(null, { status: 500 });
+      const coding = h["accept-encoding"] ?? "gzip, deflate, br";
+      heads.push(coding);
+      const base = {
+        "content-type": "application/json",
+        "last-modified": new Date(NOW).toUTCString(),
+      };
+      return coding === "identity" && honoursIdentity
+        ? new Response(null, {
+            headers: {
+              ...base,
+              "content-length": String(BODY.length),
+              etag: ETAG,
+            },
+          })
+        : new Response(null, {
+            headers: {
+              ...base,
+              "content-encoding": "gzip",
+              etag: `W/${ETAG}`,
+            },
+          });
+    });
+    return heads;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test("an upload is verified at its stored size and strong ETag", async () => {
+    const { t, objects, row, drain, create } = setup({ files: minio });
+    const heads = proxied(true);
+    const { id } = await create({
+      contentType: "application/json",
+      size: BODY.length,
+    });
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await drain();
+    expect(heads).toEqual(["identity"]);
+    expect(await row(id)).toMatchObject({
+      status: "ready",
+      size: BODY.length,
+      etag: ETAG,
+    });
+  });
+
+  test("a reply still compressed is never registered: verification retries, then fails", async () => {
+    const { t, objects, row, drain, create } = setup({ files: minio });
+    const heads = proxied(false);
+    const { id } = await create({
+      contentType: "application/json",
+      size: BODY.length,
+    });
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await drain();
+    expect(heads).toHaveLength(5);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.size).not.toBe(0);
+    expect(r?.failure).toMatch(
+      /can't measure the object: no content-length and a weak ETag/,
+    );
+  });
+});

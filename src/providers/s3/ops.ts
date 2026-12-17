@@ -128,6 +128,29 @@ export async function presignGet(
   });
 }
 
+/**
+ * Why a HEAD reply can't be taken as the stored object's size and ETag, or
+ * `null`. A reply compressed on the way (despite `accept-encoding: identity`)
+ * has no `content-length` and a weak ETag; an object stored with a
+ * `content-encoding` still has both, so that header alone proves nothing.
+ */
+function unmeasured(h: Headers): string | null {
+  const length = h.get("content-length");
+  const etag = h.get("etag");
+  const why: string[] = [];
+  if (length === null || !/^\d+$/.test(length.trim())) {
+    why.push("no content-length");
+  }
+  if (etag?.trim().startsWith("W/")) why.push(`a weak ETag (${etag})`);
+  if (why.length === 0) return null;
+  const coding = h.get("content-encoding");
+  const via =
+    coding === null || coding.trim().toLowerCase() === "identity"
+      ? ""
+      : `, content-encoding ${coding}`;
+  return `${why.join(" and ")}${via}`;
+}
+
 export async function head(
   ctx: AdapterContext,
   key: string,
@@ -138,10 +161,21 @@ export async function head(
   if (res.status === 404) return null;
   // A HEAD reply has no body, so the status text stands in for the S3 Code.
   if (!res.ok) throw providerError(ctx, res.status, "", res.statusText);
+  // Never a size of 0 or a weak ETag taken as the object's: the error has no
+  // HTTP status, so it is retried like a network failure.
+  const why = unmeasured(res.headers);
+  if (why !== null) {
+    throw new ObjectsError(
+      "PROVIDER",
+      `HEAD can't measure the object: ${why} (HTTP ${res.status})`,
+      undefined,
+      { providerCode: "UnmeasuredReply" },
+    );
+  }
   const contentType = res.headers.get("content-type");
   const lastModified = res.headers.get("last-modified");
   return {
-    size: Number(res.headers.get("content-length") ?? 0),
+    size: Number(res.headers.get("content-length")),
     etag: res.headers.get("etag") ?? "",
     ...(contentType === null ? {} : { contentType }),
     lastModified: lastModified === null ? 0 : Date.parse(lastModified),
