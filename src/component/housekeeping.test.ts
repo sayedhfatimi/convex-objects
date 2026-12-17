@@ -379,7 +379,7 @@ describe("tombstones and failures", () => {
     expect(r?.purgeAt).toEqual(expect.any(Number));
   });
 
-  test("a failed upload's key can't be taken until its cleanup has run; then a new upload keeps its bytes", async () => {
+  test("a failed upload's key can't be taken while its link may still write it; then a new upload keeps its bytes", async () => {
     const { t, fake, objects, row, settle, advance, create, upload } = setup({
       files: { ...minio, pendingTtl: "1h" },
     });
@@ -388,15 +388,18 @@ describe("tombstones and failures", () => {
     fake.fail("head", 5, transient());
     await t.run((ctx) => objects.completeUpload(ctx, { id: first.id }));
     await settle();
+    // Its cleanup ran at once, but its link can still write the key: the
+    // late-link stray owes a delete there, so a new owner's bytes would go
+    // with it.
     expect(await row(first.id)).toMatchObject({ status: "failed" });
-    // Its cleanup still owes a delete at the key: a new owner's bytes would go with it.
+    expect((await row(first.id))?.purgeAt).toEqual(expect.any(Number));
+    expect(fake.objects.has("k.png")).toBe(false);
     await expect(create({ key: "k.png" })).rejects.toMatchObject({
       data: { code: "KEY_TAKEN" },
     });
 
     await advance(HOUR);
-    expect((await row(first.id))?.purgeAt).toEqual(expect.any(Number));
-    expect(fake.objects.has("k.png")).toBe(false);
+    expect((await row(first.id))?.strays).toBeUndefined();
     const second = await create({ key: "k.png" });
     await upload("k.png", "again", "image/png");
     await t.run((ctx) => objects.completeUpload(ctx, { id: second.id }));
@@ -573,14 +576,20 @@ describe("a failed upload's key frees once no upload link can write it", () => {
     });
   });
 
-  test("an immutable store keeps a failed upload's key taken", async () => {
-    const { t, objects, settle, until, create } = setup({
-      files: { ...minio, immutable: true },
+  test("an immutable store keeps a failed upload's key taken, cleaned up and purged or not", async () => {
+    const { t, objects, row, settle, until, create } = setup({
+      files: { ...minio, immutable: true, tombstoneRetention: "1d" },
     });
     const { id } = await create({ key: "i.png" });
     await t.run((ctx) => objects.completeUpload(ctx, { id }));
     await settle();
+    expect((await row(id))?.purgeAt).toEqual(expect.any(Number));
     await until(NOW + UPLOAD_TTL + HOUR);
+    await expect(create({ key: "i.png" })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+    await until(NOW + DAY + HOUR);
+    expect(await row(id)).toBeNull();
     await expect(create({ key: "i.png" })).rejects.toMatchObject({
       data: { code: "KEY_TAKEN" },
     });
