@@ -534,6 +534,54 @@ describe("a restore whose written key can't be measured", () => {
   });
 });
 
+describe("a restore whose write failed before it returned", () => {
+  const failingPut = () =>
+    new ObjectsError("PROVIDER", "InternalError (HTTP 500)", undefined, {
+      status: 500,
+    });
+
+  test("two unmeasured HEADs keep the previous version", async () => {
+    const { t, fake, objects, ready, row } = stores();
+    const { id, key } = await ready({ key: "a/r.png" }, "hello");
+    const etag = fake.objects.get(key)?.etag;
+    fake.fail("put", 1, failingPut());
+    fake.fail(
+      "head",
+      2,
+      new ObjectsError(
+        "PROVIDER",
+        "HEAD can't measure the object: no content-length",
+        undefined,
+        { providerCode: "UnmeasuredReply" },
+      ),
+    );
+    fakeFetch(() => body("HELLO"));
+    await expect(
+      t.action((ctx) =>
+        objects.restoreFromUrl(ctx, id, { url: "https://backup.example/obj" }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "PROVIDER" } });
+    expect(await row(id)).toMatchObject({ status: "ready", etag });
+    expect(fake.objects.has(key)).toBe(true);
+  });
+
+  test("a row registered with a weak etag is kept: etags compare without W/", async () => {
+    const { t, fake, objects, ready, row, inComponent } = stores();
+    const { id, key } = await ready({ key: "a/r.png" }, "hello");
+    const etag = fake.objects.get(key)?.etag as string;
+    await inComponent((ctx) => ctx.db.patch(id, { etag: `W/${etag}` }));
+    fake.fail("put", 1, failingPut());
+    fakeFetch(() => body("HELLO"));
+    await expect(
+      t.action((ctx) =>
+        objects.restoreFromUrl(ctx, id, { url: "https://backup.example/obj" }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "PROVIDER" } });
+    expect(await row(id)).toMatchObject({ status: "ready" });
+    expect(fake.objects.has(key)).toBe(true);
+  });
+});
+
 describe("restore failures", () => {
   test.each([
     ["before", false],

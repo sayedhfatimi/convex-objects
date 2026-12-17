@@ -459,6 +459,12 @@ async function join(
   };
 }
 
+/**
+ * An ETag without `W/`: a row 0.3.2 registered from a compressed HEAD holds
+ * the weakened form of the strong ETag a HEAD reads now.
+ */
+const unweakened = (etag: string) => etag.trim().replace(/^W\//, "");
+
 /** A HEAD that got an answer but couldn't measure it (`UnmeasuredReply`). */
 export function isUnmeasured(e: unknown): boolean {
   return e instanceof ObjectsError && e.data.providerCode === "UnmeasuredReply";
@@ -467,13 +473,16 @@ export function isUnmeasured(e: unknown): boolean {
 /**
  * Whether an in-place write left `key` holding the version tagged
  * `previousEtag`: S3 writes are atomic, so a write that failed and whose
- * HEAD still finds that etag landed nothing. A HEAD that fails counts as
- * "no" (the previous version may be gone), except one that got an answer
- * it couldn't measure: that is asked once more. If it still can't be
- * measured, something is at the key: after a write that failed, the
- * previous version is kept ("yes") rather than failed, which would clean
- * up what may be intact; after a write known to have `landed` (it returned,
- * and what failed came after), the previous version is gone ("no").
+ * HEAD still finds that etag (compared without `W/`) landed nothing. A
+ * HEAD that fails counts as "no" (the previous version may be gone),
+ * except one that got an answer it couldn't measure: that is asked once
+ * more. If it still can't be measured, which version is at the key is
+ * unknown. When the write is known to have `landed` (it returned), the
+ * previous version is gone ("no"). Otherwise the write threw, which
+ * usually means nothing was stored but not always (a 2xx with no ETag, a
+ * reply lost after the store committed): the previous version is kept
+ * ("yes"), the safer guess, since failing it would clean up what may be
+ * intact.
  */
 export async function stillHolds(
   adapter: ObjectAdapter,
@@ -485,7 +494,10 @@ export async function stillHolds(
   if (previousEtag === undefined) return false;
   for (let attempt = 0; ; attempt++) {
     try {
-      return (await adapter.head(actx, key))?.etag === previousEtag;
+      const etag = (await adapter.head(actx, key))?.etag;
+      return (
+        etag !== undefined && unweakened(etag) === unweakened(previousEtag)
+      );
     } catch (e) {
       if (!isUnmeasured(e)) return false;
       if (attempt === 1) return o.landed !== true;

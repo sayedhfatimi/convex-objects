@@ -557,7 +557,9 @@ export const restoreFromUrl = action({
     // failure after it overwrote the previous version, unless a HEAD
     // still finds that version.
     let wrote: { dst: Side; key: string } | undefined;
-    // Set once that write returned: what failed came after it.
+    // Set once that write returned, so its bytes are known to be at the
+    // key. A write that threw may have stored them too: false means "not
+    // known".
     let landed = false;
     try {
       const { body, size, ...fetched } = await getFromUrl(url, policy);

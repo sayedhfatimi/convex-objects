@@ -328,8 +328,9 @@ export const put = action({
     // Set once the write may have reached the key: until then the previous
     // version (if any) is untouched.
     let sent: AdapterContext | undefined;
-    // Set once the write returned: the previous version (if any) is gone,
-    // unless a HEAD finds its etag (the same bytes written again).
+    // Set once the write returned, so its bytes are known to be at the key.
+    // A write that threw may have stored them too (a 2xx with no ETag, a
+    // reply lost after the store committed): false means "not known".
     let landed = false;
     try {
       const actx = await adapterContext(ctx, w, "write", (c) => {

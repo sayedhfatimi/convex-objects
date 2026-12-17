@@ -383,6 +383,53 @@ describe("server.put and a HEAD that can't be measured", () => {
     });
   });
 
+  test("after an overwriting put that failed before it returned, two unmeasured HEADs keep the previous version", async () => {
+    const s = setup({ files: minio });
+    const id = await putJson(s);
+    const etag = s.fake.objects.get("state.json")?.etag;
+    const { ObjectsError } = await import("../shared/types.js");
+    s.fake.fail(
+      "put",
+      1,
+      new ObjectsError("PROVIDER", "InternalError (HTTP 500)", undefined, {
+        status: 500,
+      }),
+    );
+    s.fake.fail("head", 2, await unmeasuredReply());
+    await expect(putJson(s)).rejects.toMatchObject({
+      data: { code: "PROVIDER" },
+    });
+    expect(await s.row(id)).toMatchObject({
+      status: "ready",
+      etag,
+      failure: expect.stringMatching(/the replace failed/),
+    });
+    expect(s.fake.objects.has("state.json")).toBe(true);
+  });
+
+  test("a row registered with a weak etag is kept when a failed put leaves its bytes: etags compare without W/", async () => {
+    const s = setup({ files: minio });
+    const id = await putJson(s);
+    const etag = s.fake.objects.get("state.json")?.etag as string;
+    // As 0.3.2 registered it from a compressed HEAD.
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, { etag: `W/${etag}`, size: 0 }),
+    );
+    const { ObjectsError } = await import("../shared/types.js");
+    s.fake.fail(
+      "put",
+      1,
+      new ObjectsError("PROVIDER", "InternalError (HTTP 500)", undefined, {
+        status: 500,
+      }),
+    );
+    await expect(putJson(s)).rejects.toMatchObject({
+      data: { code: "PROVIDER" },
+    });
+    expect(await s.row(id)).toMatchObject({ status: "ready" });
+    expect(s.fake.objects.has("state.json")).toBe(true);
+  });
+
   test("twice after a put whose etag is weak, the put fails", async () => {
     const s = setup({ files: minio });
     s.fake.fail("head", 2, await unmeasuredReply());
