@@ -59,7 +59,7 @@ From an action, a multipart upload calls the provider to start it. If the provid
 - With `plainPut` the checks that run at registration and verification are the same (size, quota, `accept`, key rules, `KEY_TAKEN`, the stored size and type); only what the link signs changes.
 - Where the provider can, the declared size is signed as `content-length` (`signedContentLength`), and a link to a key no object has ever held signs `If-None-Match: *` (`conditionalPut`), so it writes once.
 - The object is `pending` and holds its declared size in the quota until it is verified, fails, or its [`pendingTtl`](stores.md#storespendingttl) runs out and the sweep settles it.
-- Keys: `KEY_TAKEN` is per store across tenants, because tenants sharing a bucket would otherwise overwrite one object; prefix app keys with the tenant. A key stays taken while the provider may still be owed a delete for it (after a failed upload or a delete, up to `uploadTtl`), and on an [`immutable`](stores.md#storesimmutable) store for good.
+- Keys: `KEY_TAKEN` is per store across tenants, because tenants sharing a bucket would otherwise overwrite one object; prefix app keys with the tenant. A key stays taken while the provider may still be owed a delete for it (after a failed upload or a delete, up to `uploadTtl` after its last link was signed), and on an [`immutable`](stores.md#storesimmutable) store for good.
 - Multipart, from an action: the object is registered first, then the provider's upload is started and every part signed, each part link for `uploadTtl`. Report it with its parts' ETags; the bucket's CORS rule must expose `ETag` for a browser to read them.
 
 **Example:**
@@ -252,7 +252,7 @@ Report uploads sent, so the component verifies them. It works from a mutation (a
 **Behaviour:**
 
 - An id already reported is skipped, not queued again, so a worker's retry is harmless.
-- For each upload the component joins a multipart upload's parts at the provider, then checks the object: it must exist, fit the store's `maxSize`, be stored with the declared type, and its real size must still fit the quota. It then becomes `ready` with its real size and ETag, and [`onUploaded`](hooks.md#onuploaded) runs. Otherwise its bytes are deleted from the provider, and it becomes `failed` with the reason in `failure`, its quota released.
+- For each upload the component joins a multipart upload's parts at the provider, then checks the object: it must exist, fit the store's `maxSize`, be stored with the declared type, and its real size must still fit the quota. It then becomes `ready` with its real size and ETag, and [`onUploaded`](hooks.md#onuploaded) runs. Otherwise its bytes are deleted from the provider, and it becomes `failed` with the reason in `failure`, its quota released. Its key is free again once its upload link has expired, except on an [`immutable`](stores.md#storesimmutable) store.
 - A `PUT` retried after its first attempt landed gets HTTP 412 where the link signed `If-None-Match: *`; report the upload anyway, and the bytes that are there are verified.
 - An upload nobody reports is settled by the sweep when its `pendingTtl` runs out, with `completedBy: "sweep"` in the hook's event.
 

@@ -143,7 +143,7 @@ How long an upload link stays valid: a single `PUT`, or each part of a multipart
 
 - Default `"15m"`. At most the provider's longest link (7 days on SigV4 providers); the constructor throws past it.
 - Separate from `linkTtl`, so a long download lifetime never lengthens what an upload link can do. Raise it for large uploads on slow connections: a part sent after its link expired fails with HTTP 403.
-- A key whose upload failed or whose object was deleted stays taken until no upload link could still write it, up to `uploadTtl`.
+- A key whose upload failed or whose object was deleted stays taken until no upload link could still write it, up to `uploadTtl` after its last link was signed.
 
 **See also:** [How upload links are hardened](../uploads.md#how-upload-links-are-hardened).
 
