@@ -1,3 +1,4 @@
+import { unweakened } from "../../shared/etag.js";
 import { type Capabilities, ObjectsError } from "../../shared/types.js";
 import { xmlBlocks, xmlText } from "../../shared/xml.js";
 import type {
@@ -153,9 +154,6 @@ function unmeasured(h: Headers): string | null {
       : `, content-encoding ${coding}`;
   return `${why.join(" and ")}${via}`;
 }
-
-/** Strips `W/` from an ETag: a proxy that recodes a reply weakens its ETag. */
-const unweakened = (etag: string) => etag.trim().replace(/^W\//, "");
 
 /**
  * Whether the gzip reply is the object the identity reply was about: the

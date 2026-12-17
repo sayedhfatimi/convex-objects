@@ -556,11 +556,14 @@ describe("a restore whose write failed before it returned", () => {
       ),
     );
     fakeFetch(() => body("HELLO"));
+    const head = vi.spyOn(fake, "head");
     await expect(
       t.action((ctx) =>
         objects.restoreFromUrl(ctx, id, { url: "https://backup.example/obj" }),
       ),
     ).rejects.toMatchObject({ data: { code: "PROVIDER" } });
+    // Both unmeasured replies went to stillHolds: the write never returned.
+    expect(head).toHaveBeenCalledTimes(2);
     expect(await row(id)).toMatchObject({ status: "ready", etag });
     expect(fake.objects.has(key)).toBe(true);
   });
