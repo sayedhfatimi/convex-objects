@@ -312,6 +312,67 @@ describe("server.put", () => {
   });
 });
 
+describe("server.put and a HEAD that can't be measured", () => {
+  const unmeasuredReply = async () => {
+    const { ObjectsError } = await import("../shared/types.js");
+    return new ObjectsError(
+      "PROVIDER",
+      "HEAD can't measure the object: no content-length",
+      undefined,
+      { providerCode: "UnmeasuredReply" },
+    );
+  };
+  const putJson = (s: ReturnType<typeof setup>) =>
+    s.t.action((ctx) =>
+      s.objects.put(ctx, {
+        store: "files",
+        owner: "user_1",
+        key: "state.json",
+        body: '{"day":1}',
+        contentType: "application/json",
+      }),
+    );
+
+  test("is asked once more", async () => {
+    const s = setup({ files: minio });
+    s.fake.fail("head", 1, await unmeasuredReply());
+    const head = vi.spyOn(s.fake, "head");
+    const id = await putJson(s);
+    expect(head).toHaveBeenCalledTimes(2);
+    expect(await s.row(id)).toMatchObject({
+      status: "ready",
+      size: 9,
+      etag: s.fake.objects.get("state.json")?.etag,
+    });
+  });
+
+  test("twice, the put's own strong etag and the bytes written are registered", async () => {
+    const s = setup({ files: minio });
+    s.fake.fail("head", 2, await unmeasuredReply());
+    const id = await putJson(s);
+    expect(await s.row(id)).toMatchObject({
+      status: "ready",
+      size: 9,
+      contentType: "application/json",
+      etag: s.fake.objects.get("state.json")?.etag,
+    });
+  });
+
+  test("twice after a put whose etag is weak, the put fails", async () => {
+    const s = setup({ files: minio });
+    s.fake.fail("head", 2, await unmeasuredReply());
+    const put = s.fake.put.bind(s.fake);
+    vi.spyOn(s.fake, "put").mockImplementationOnce(async (...a) => {
+      await put(...a);
+      return { etag: 'W/"weak"' };
+    });
+    await expect(putJson(s)).rejects.toMatchObject({
+      data: { code: "PROVIDER", providerCode: "UnmeasuredReply" },
+    });
+    expect(await s.rows("objects")).toMatchObject([{ status: "failed" }]);
+  });
+});
+
 describe("the content type bound", () => {
   test("a declared content type over 255 characters is refused everywhere one is taken", async () => {
     const { t, objects, ready } = setup({ files: minio });

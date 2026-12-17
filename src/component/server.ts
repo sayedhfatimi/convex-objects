@@ -1,6 +1,10 @@
 import { v } from "convex/values";
 import { adapterFor } from "../providers/registry.js";
-import type { AdapterContext, ObjectMeta } from "../providers/types.js";
+import type {
+  AdapterContext,
+  ObjectAdapter,
+  ObjectMeta,
+} from "../providers/types.js";
 import { type ObjectId, ObjectsError } from "../shared/types.js";
 import {
   vObjectRef,
@@ -23,6 +27,7 @@ import { reserve } from "./usage.js";
 import {
   acceptUpload,
   adapterContext,
+  isUnmeasured,
   refusal,
   rejectUpload,
   stillHolds,
@@ -251,6 +256,33 @@ export const failPut = internalMutation({
 });
 
 /**
+ * What a `put` left at `key`, by a HEAD. A HEAD that answered but couldn't be
+ * measured is asked once more. If it still can't be, the write's own answer
+ * stands, provided its ETag is strong: a PutObject that succeeded stored
+ * exactly the bytes sent, with the type given (S3 writes are atomic), which
+ * is all the HEAD would have read; a write racing it at the key would beat
+ * a HEAD just as well. A weak ETag vouches for nothing, so the put fails.
+ */
+async function measurePut(
+  adapter: ObjectAdapter,
+  actx: AdapterContext,
+  key: string,
+  written: { size: number; etag: string; contentType: string },
+): Promise<ObjectMeta | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await adapter.head(actx, key);
+    } catch (e) {
+      if (!isUnmeasured(e)) throw e;
+      if (attempt === 1) {
+        if (written.etag.trim().startsWith("W/")) throw e;
+        return { ...written, lastModified: Date.now() };
+      }
+    }
+  }
+}
+
+/**
  * Writes a small body (at most 5 MiB, as an argument: Plutarc's control
  * objects) and registers it in one step, with the store's `cacheControl`;
  * returns the object's id once it is `ready` and `onUploaded` has been
@@ -327,7 +359,11 @@ export const put = action({
           );
         }
       }
-      meta = await adapter.head(actx, key);
+      meta = await measurePut(adapter, actx, key, {
+        size: bytes.length,
+        etag,
+        contentType: w.contentType,
+      });
     } catch (e) {
       const error = scrubError(e, secrets);
       let intact: boolean | undefined;
