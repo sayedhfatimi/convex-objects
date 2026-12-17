@@ -16,9 +16,10 @@ import { discardUpload, enqueueVerify } from "./verify.js";
 /**
  * A row's scheduled check. Each row schedules its own (no cron, no scan of
  * the register): at `pendingExpiresAt` when created, at a replacement's
- * `pendingExpiresAt`, at `expiresAt` once ready, at `purgeAt` once a
- * tombstone or a cleaned-up failure, at a stray's `after`, and an hour
- * after provider work that ran out of retries. A check that fires early, or for a state the row has
+ * `pendingExpiresAt`, at `expiresAt` once ready, at once when it fails
+ * (`cleanupNow`), at `purgeAt` once a tombstone or a cleaned-up failure, at
+ * a stray's `after`, and an hour after provider work that ran out of
+ * retries. A check that fires early, or for a state the row has
  * left, does nothing; one for a row that is gone does nothing. A row whose
  * config is gone is skipped: nothing about it can be done.
  *
@@ -133,7 +134,8 @@ export const due = internalMutation({
         }
         return null;
       case "failed":
-        // A failure's cleanup that ran out of retries, or its late-link strays.
+        // A failure's first cleanup (scheduled as it fails, `cleanupNow`), a
+        // retry of one that ran out of retries, or its late-link strays.
         if (row.purgeAt === undefined || straysDue) {
           await enqueueClean(ctx, id, cleanupPool);
         }

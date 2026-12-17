@@ -469,6 +469,44 @@ describe("restoreFromUrl", () => {
   });
 });
 
+describe("a restore that failed in place", () => {
+  test("frees its key once the object's last upload link has expired", async () => {
+    const MIN = 60_000;
+    const UPLOAD_TTL = 15 * MIN;
+    const { t, fake, objects, ready, row, settle, until, create } = stores();
+    // Its upload link was signed at NOW.
+    const { id, key } = await ready({ key: "a/r.png" }, "hello");
+    const head = fake.head.bind(fake);
+    fake.head = async (ctx, k) => {
+      const meta = await head(ctx, k);
+      return meta === null ? null : { ...meta, size: meta.size - 1 };
+    };
+    fakeFetch(() => body("HELLO"));
+    await expect(
+      t.action((ctx) =>
+        objects.restoreFromUrl(ctx, id, { url: "https://backup.example/obj" }),
+      ),
+    ).rejects.toThrow(/4 bytes arrived, 5 expected/);
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({
+      status: "failed",
+      failure: expect.stringMatching(/previous version was overwritten/),
+    });
+    expect(r?.purgeAt).toEqual(expect.any(Number));
+    await expect(create({ key })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+    await until(NOW + UPLOAD_TTL - MIN);
+    await expect(create({ key })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+    await until(NOW + UPLOAD_TTL);
+    const again = await create({ key });
+    expect(await row(again.id)).toMatchObject({ status: "pending" });
+  });
+});
+
 describe("restore failures", () => {
   test.each([
     ["before", false],

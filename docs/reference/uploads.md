@@ -252,7 +252,7 @@ Report uploads sent, so the component verifies them. It works from a mutation (a
 **Behaviour:**
 
 - An id already reported is skipped, not queued again, so a worker's retry is harmless.
-- For each upload the component joins a multipart upload's parts at the provider, then checks the object: it must exist, fit the store's `maxSize`, be stored with the declared type, and its real size must still fit the quota. It then becomes `ready` with its real size and ETag, and [`onUploaded`](hooks.md#onuploaded) runs. Otherwise its bytes are deleted from the provider, and it becomes `failed` with the reason in `failure`, its quota released. Its key is free again once its upload link has expired, except on an [`immutable`](stores.md#storesimmutable) store.
+- For each upload the component joins a multipart upload's parts at the provider, then checks the object: it must exist, fit the store's `maxSize`, be stored with the declared type, and its real size must still fit the quota. It then becomes `ready` with its real size and ETag, and [`onUploaded`](hooks.md#onuploaded) runs. Otherwise its bytes are deleted from the provider, and it becomes `failed` with the reason in `failure`, its quota released. Its key is free again once its cleanup has run, which is once its upload link has expired unless the provider delete keeps failing; on an [`immutable`](stores.md#storesimmutable) store it stays taken.
 - A `PUT` retried after its first attempt landed gets HTTP 412 where the link signed `If-None-Match: *`; report the upload anyway, and the bytes that are there are verified.
 - An upload nobody reports is settled by the sweep when its `pendingTtl` runs out, with `completedBy: "sweep"` in the hook's event.
 
