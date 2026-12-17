@@ -1117,7 +1117,8 @@ describe("a store behind a compressing proxy", () => {
     });
     await t.run((ctx) => objects.completeUpload(ctx, { id }));
     await drain();
-    expect(heads).toHaveLength(5);
+    // Five attempts, each asking for identity and then for gzip.
+    expect(heads).toEqual(Array(5).fill(["identity", "gzip"]).flat());
     const r = await row(id);
     expect(r).toMatchObject({ status: "failed" });
     expect(r?.size).not.toBe(0);

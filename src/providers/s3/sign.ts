@@ -93,9 +93,10 @@ export type SendInit = {
  * Every request asks for `accept-encoding: identity`. A runtime's `fetch`
  * may ask for gzip by default, and a proxy in front of the store (R2's, for
  * one) then compresses a compressible type on the fly: no `content-length`,
- * a weak ETag, and a HEAD that can't measure the object. The header is added
- * after signing, so a runtime or proxy that rewrites it never breaks the
- * signature.
+ * a weak ETag, and a HEAD that can't measure the object. A caller may ask for
+ * another coding with its own `accept-encoding`. Either way the header is
+ * added after signing, so a runtime or proxy that rewrites it never breaks
+ * the signature.
  */
 export async function send(
   ctx: AdapterContext,
@@ -103,18 +104,20 @@ export async function send(
   init: SendInit,
 ): Promise<Response> {
   const t = targetOf(ctx);
+  const { "accept-encoding": coding = "identity", ...given } =
+    init.headers ?? {};
   const signed = await clientFor(t).sign(url, {
     method: init.method,
-    headers: { ...init.headers, "x-amz-content-sha256": "UNSIGNED-PAYLOAD" },
+    headers: { ...given, "x-amz-content-sha256": "UNSIGNED-PAYLOAD" },
     aws: { service: "s3", region: t.region },
   });
   // Start from the caller's headers: a runtime's `Request` may drop
   // `content-length`, which is never signed, so it is safe to put back.
-  const headers: Record<string, string> = { ...init.headers };
+  const headers: Record<string, string> = { ...given };
   signed.headers.forEach((v, k) => {
     headers[k] = v;
   });
-  headers["accept-encoding"] = "identity";
+  headers["accept-encoding"] = coding;
   const request: RequestInit & { duplex?: "half" } = {
     method: init.method,
     headers,
