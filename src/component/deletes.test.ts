@@ -63,22 +63,19 @@ describe("deletes that ran out of retries", () => {
     expect(await row(id)).toMatchObject({ status: "deleted" });
   });
 
-  test("a failed upload whose verification ran out of retries is cleaned up on the cleanup pool", async () => {
-    const { t, fake, objects, row, settle, until, create, upload, dues } =
-      setup({ files: minio });
+  test("a failed upload whose verification ran out of retries is cleaned up at once, on the cleanup pool", async () => {
+    const { t, fake, objects, row, settle, create, upload } = setup({
+      files: minio,
+    });
     const { id, key } = await create({ size: 5 });
     await upload(key, "hello", "text/html");
     const counts = cleansByPool();
     // The verification can't delete the refused bytes: its retries run out.
     fake.fail("delete", 5, outage());
     await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    // The failure's cleanup is scheduled as it fails, off the verify pool.
     await settle();
     expect(await row(id)).toMatchObject({ status: "failed" });
-    expect(fake.objects.has(key)).toBe(true);
-    expect(counts).toEqual({ verify: 0, cleanup: 0 });
-    // Housekeeping cleans it up later, off the verify pool.
-    const due = (await dues(id))[0] as number;
-    await until(due);
     expect(counts).toEqual({ verify: 0, cleanup: 1 });
     expect(fake.objects.has(key)).toBe(false);
   });

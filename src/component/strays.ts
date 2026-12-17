@@ -93,6 +93,22 @@ export async function scheduleStrays(
 }
 
 /**
+ * Schedules a failed row's cleanup now (`housekeeping.due`, which queues
+ * `deletes.clean`): what is at its key is deleted and an open multipart
+ * aborted, and a key its upload link may still write is kept as a stray
+ * until that link expires. A failed row holds its key until this cleanup
+ * has run (`keyHeld`), so waiting for the row's next scheduled check (its
+ * `pendingExpiresAt`, a day by default) would keep the key from a new
+ * upload that long.
+ */
+export async function cleanupNow(
+  ctx: Pick<MutationCtx, "scheduler">,
+  id: Id<"objects">,
+): Promise<void> {
+  await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id });
+}
+
+/**
  * Brings `strayKeys` in step with row `id`'s `strays` (none once the row is
  * gone): one entry per key it still owes a delete. Called after every write
  * of a row's `strays`.

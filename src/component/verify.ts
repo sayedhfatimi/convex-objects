@@ -36,6 +36,7 @@ import { failReplacement } from "./replace.js";
 import { retireKey } from "./retired.js";
 import {
   addStray,
+  cleanupNow,
   keyStrays,
   scheduleStrays,
   syncStrayKeys,
@@ -707,7 +708,8 @@ export async function acceptUpload(
  * Marks a pending row `failed` with `reason` and releases its reservation,
  * per the config it was created under. `bytesGone` says its bytes were
  * deleted or its multipart aborted, so `uploadId` is cleared; otherwise it
- * stays for housekeeping's cleanup. With its config missing, nothing can be
+ * stays for the failure's cleanup. That cleanup is scheduled now, whatever
+ * the upload was (`cleanupNow`). With its config missing, nothing can be
  * released or cleaned up, and the failure says so.
  */
 async function fail(
@@ -728,6 +730,7 @@ async function fail(
       bytes: -heldBytes(row),
       count: -1,
     });
+    await cleanupNow(ctx, row._id);
   }
 }
 
@@ -738,8 +741,9 @@ const vCleaned = v.optional(v.object({ store: v.string(), key: v.string() }));
  * The upload failed: a pending row is `failed` with the reason and its quota
  * is released; an open replacement fails (`failReplacement`). Its bytes are
  * gone (deleted, or the multipart aborted) unless `uploadOpen` says the
- * multipart upload is still open (not aborted yet, or the abort failed):
- * the row's cleanup then aborts it, a pending row's at once. With `key`,
+ * upload may have left something (a multipart not aborted yet, or whose
+ * abort failed; bytes a server-side write left): the row's cleanup, which
+ * every failure schedules at once (`fail`), then deals with it. With `key`,
  * only an upload at that key is rejected.
  */
 export const reject = internalMutation({
@@ -823,10 +827,6 @@ export async function rejectUpload(
     );
   } else {
     await fail(ctx, row, reason, uploadOpen !== true);
-    // An upload left open is aborted by the failure's cleanup, now.
-    if (uploadOpen === true) {
-      await ctx.scheduler.runAfter(0, internal.housekeeping.due, { id });
-    }
   }
   return null;
 }
