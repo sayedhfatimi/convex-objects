@@ -131,8 +131,9 @@ export async function presignGet(
 /**
  * Why a HEAD reply can't be taken as the stored object's size and ETag, or
  * `null`. A reply compressed on the way (despite `accept-encoding: identity`)
- * has no `content-length` and a weak ETag; an object stored with a
- * `content-encoding` still has both, so that header alone proves nothing.
+ * has no `content-length` and a weak ETag; so has one decompressed on the
+ * way. An object stored with a `content-encoding`, served as stored, has
+ * both, so that header alone proves nothing.
  */
 function unmeasured(h: Headers): string | null {
   const length = h.get("content-length");
@@ -151,19 +152,42 @@ function unmeasured(h: Headers): string | null {
   return `${why.join(" and ")}${via}`;
 }
 
-export async function head(
+async function headAs(
   ctx: AdapterContext,
   key: string,
-): Promise<ObjectMeta | null> {
+  coding: "identity" | "gzip",
+): Promise<Response | null> {
   const res = await send(ctx, objectUrl(targetOf(ctx), key), {
     method: "HEAD",
+    headers: { "accept-encoding": coding },
   });
   if (res.status === 404) return null;
   // A HEAD reply has no body, so the status text stands in for the S3 Code.
   if (!res.ok) throw providerError(ctx, res.status, "", res.statusText);
+  return res;
+}
+
+/**
+ * What the store holds at `key`, as stored. Asked for `identity` first. A
+ * store that decompresses an object stored gzipped for a client that won't
+ * take gzip (GCS's decompressive transcoding) can't be measured that way,
+ * so an unmeasured reply gets a second HEAD that takes gzip: the stored
+ * bytes' length and strong ETag. Neither reply is used unless it measures.
+ */
+export async function head(
+  ctx: AdapterContext,
+  key: string,
+): Promise<ObjectMeta | null> {
+  let res = await headAs(ctx, key, "identity");
+  if (res === null) return null;
+  let why = unmeasured(res.headers);
+  if (why !== null) {
+    res = await headAs(ctx, key, "gzip");
+    if (res === null) return null;
+    why = unmeasured(res.headers);
+  }
   // Never a size of 0 or a weak ETag taken as the object's: the error has no
   // HTTP status, so it is retried like a network failure.
-  const why = unmeasured(res.headers);
   if (why !== null) {
     throw new ObjectsError(
       "PROVIDER",

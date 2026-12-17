@@ -842,6 +842,41 @@ describe("content coding", () => {
     });
   });
 
+  test("a store that decompresses for identity (an object stored gzipped) is measured from a second HEAD that takes gzip", async () => {
+    const { adapter, ctx, calls } = setup(
+      "gcs",
+      // Asked for identity: served decompressed, so no length to read.
+      encoded({ etag: 'W/"abc"' }),
+      // Asked for gzip: the stored bytes, their length and strong etag.
+      encoded({
+        "content-encoding": "gzip",
+        "content-length": "667",
+        etag: '"abc"',
+      }),
+    );
+    expect(await adapter.head(ctx, "a.json")).toMatchObject({
+      size: 667,
+      etag: '"abc"',
+    });
+    expect(calls.map((c) => sent(c)["accept-encoding"])).toEqual([
+      "identity",
+      "gzip",
+    ]);
+    // The second HEAD's coding is outside the signature too.
+    expect(signedNames(calls[1] as Call)).not.toMatch(/accept-encoding/);
+  });
+
+  test("a HEAD that takes gzip is never measured when it was compressed on the way", async () => {
+    const { adapter, ctx, calls } = setup(
+      "r2",
+      encoded({ "content-encoding": "gzip", etag: 'W/"abc"' }),
+    );
+    await expect(adapter.head(ctx, "a.json")).rejects.toMatchObject({
+      data: { providerCode: "UnmeasuredReply" },
+    });
+    expect(calls).toHaveLength(2);
+  });
+
   test("an empty object measures 0 bytes", async () => {
     const { adapter, ctx } = setup(
       "r2",

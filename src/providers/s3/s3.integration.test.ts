@@ -527,6 +527,29 @@ describe.each(targets)("S3 adapter on $name", (t) => {
     expect(codings.every((c) => c === "identity")).toBe(true);
   });
 
+  test("an object stored with a content-encoding of its own is measured at its stored size", async () => {
+    const k = key("stored.json.gz");
+    const stored = bytes(300, 7);
+    const put = await adapter.presignPut(ctx, k, {
+      ttl: 900,
+      signedAt: Date.now(),
+      plain: true,
+    });
+    const res = await fetch(put.url, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      },
+      body: stored,
+    });
+    await res.body?.cancel();
+    expect(res.status).toBe(200);
+    const meta = await adapter.head(ctx, k);
+    expect(meta?.size).toBe(300);
+    expect(meta?.etag.startsWith("W/")).toBe(false);
+  });
+
   test("deleteMany removes all", async () => {
     const all = await adapter.list(ctx, `${run}/${t.name}/`, { limit: 1000 });
     expect(all.items.length).toBeGreaterThan(5);
