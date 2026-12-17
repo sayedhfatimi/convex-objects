@@ -103,7 +103,7 @@ export const startNamedUpload = mutation({
 
 A key can be registered once per store. A second upload to it throws `KEY_TAKEN`, so two racing uploads (a worker's retry, two tabs) can't both win. This holds across tenants too: two tenants sharing a bucket would otherwise overwrite one object, so prefix your keys with the tenant ([Tenants and quotas](tenants-and-quotas.md)).
 
-A key stays taken while the provider may still be owed a delete for it: after a failed upload or a delete, until its cleanup has run, which waits until no upload link could still write to the key (up to the store's [`uploadTtl`](reference/stores.md#storesuploadttl)). On an [`immutable`](reference/stores.md#storesimmutable) store a key is taken for good once anything registered it, a tombstone or a failed upload included.
+A key stays taken while the provider may still be owed a delete for it: after a failed upload or a delete, until its cleanup has run, which waits until no upload link could still write to the key (up to the store's [`uploadTtl`](reference/stores.md#storesuploadttl) after its last link was signed). A failed upload's cleanup starts as soon as it fails, so its key is free again once that link has expired. On an [`immutable`](reference/stores.md#storesimmutable) store a key is taken for good once anything registered it, a tombstone or a failed upload included.
 
 Keys may hold spaces, `+`, `=` and Unicode; they are signed, listed, copied and adopted exactly as given. Empty segments and a few other shapes are refused (`KEY_INVALID`).
 

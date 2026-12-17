@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A failed upload's key is free again once its upload link has expired (the store's `uploadTtl` after the last link for it was signed), as documented. Until now only some failures of a new object cleaned up at once (a multipart upload left open, a server-side `put`, a copy or URL transfer); any other failure waited for the object's next scheduled check, for most its `pendingTtl` from the upload's start (24 hours by default), so `createUpload`, `uploadLinks`, `put` or a copy to that key threw `KEY_TAKEN` for that long. Every path that marks an upload `failed` now starts its cleanup at once: `completeUpload` finding no bytes, a size over `maxSize`, a stored type other than the declared one, a real size past the quota, a verification that ran out of retries, a sweep that kept failing, and a `replace`, a `put` to a registered key or a `restoreFromUrl` that failed after overwriting its key in place. The cleanup deletes what is at the key (aborting an open multipart) and deletes it once more when the upload link expires, as before. The failed object itself is unchanged: it stays `failed` with its reason, `get` and `getByKey` answer it, and it is purged after `tombstoneRetention`. On an `immutable` store the key stays taken for good.
+
 ## 0.3.1 — 2026-12-12
 
 ### Fixed
