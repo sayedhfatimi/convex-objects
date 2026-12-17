@@ -133,7 +133,8 @@ export async function presignGet(
  * `null`. A reply compressed on the way (despite `accept-encoding: identity`)
  * has no `content-length` and a weak ETag; so has one decompressed on the
  * way. An object stored with a `content-encoding`, served as stored, has
- * both, so that header alone proves nothing.
+ * both, so that header alone proves nothing. No ETag at all is unmeasured
+ * too, as a write without one is (`requireEtag`).
  */
 function unmeasured(h: Headers): string | null {
   const length = h.get("content-length");
@@ -142,7 +143,8 @@ function unmeasured(h: Headers): string | null {
   if (length === null || !/^\d+$/.test(length.trim())) {
     why.push("no content-length");
   }
-  if (etag?.trim().startsWith("W/")) why.push(`a weak ETag (${etag})`);
+  if (etag === null || etag.trim() === "") why.push("no ETag");
+  else if (etag.trim().startsWith("W/")) why.push(`a weak ETag (${etag})`);
   if (why.length === 0) return null;
   const coding = h.get("content-encoding");
   const via =
@@ -150,6 +152,23 @@ function unmeasured(h: Headers): string | null {
       ? ""
       : `, content-encoding ${coding}`;
   return `${why.join(" and ")}${via}`;
+}
+
+/** Strips `W/` from an ETag: a proxy that recodes a reply weakens its ETag. */
+const unweakened = (etag: string) => etag.trim().replace(/^W\//, "");
+
+/**
+ * Whether the gzip reply is the object the identity reply was about: the
+ * same ETag but for a `W/`, or the store says it is stored gzipped (GCS's
+ * `x-goog-stored-content-encoding`).
+ */
+function sameStored(identity: Headers, gzip: Headers): boolean {
+  const a = identity.get("etag");
+  const b = gzip.get("etag");
+  if (a !== null && b !== null && unweakened(a) === unweakened(b)) return true;
+  return (
+    gzip.get("x-goog-stored-content-encoding")?.trim().toLowerCase() === "gzip"
+  );
 }
 
 async function headAs(
@@ -172,7 +191,8 @@ async function headAs(
  * store that decompresses an object stored gzipped for a client that won't
  * take gzip (GCS's decompressive transcoding) can't be measured that way,
  * so an unmeasured reply gets a second HEAD that takes gzip: the stored
- * bytes' length and strong ETag. Neither reply is used unless it measures.
+ * bytes' length and strong ETag. That reply is used only if it measures and
+ * is the same object (`sameStored`); neither reply is used otherwise.
  */
 export async function head(
   ctx: AdapterContext,
@@ -182,9 +202,13 @@ export async function head(
   if (res === null) return null;
   let why = unmeasured(res.headers);
   if (why !== null) {
+    const first = res.headers;
     res = await headAs(ctx, key, "gzip");
     if (res === null) return null;
     why = unmeasured(res.headers);
+    if (why === null && !sameStored(first, res.headers)) {
+      why = `the reply that takes gzip (ETag ${res.headers.get("etag")}) isn't vouched for by the identity reply (ETag ${first.get("etag") ?? "none"})`;
+    }
   }
   // Never a size of 0 or a weak ETag taken as the object's: the error has no
   // HTTP status, so it is retried like a network failure.
@@ -200,7 +224,8 @@ export async function head(
   const lastModified = res.headers.get("last-modified");
   return {
     size: Number(res.headers.get("content-length")),
-    etag: res.headers.get("etag") ?? "",
+    // `unmeasured` refused a reply without one.
+    etag: res.headers.get("etag") as string,
     ...(contentType === null ? {} : { contentType }),
     lastModified: lastModified === null ? 0 : Date.parse(lastModified),
   };
