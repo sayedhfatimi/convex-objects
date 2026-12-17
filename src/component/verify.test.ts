@@ -1109,7 +1109,9 @@ describe("a store behind a compressing proxy", () => {
   });
 
   test("a reply still compressed is never registered: verification retries, then fails", async () => {
-    const { t, objects, row, drain, create } = setup({ files: minio });
+    const { t, objects, row, rows, drain, create } = setup({
+      files: { ...minio, quota: { perOwner: { bytes: 1000 } } },
+    });
     const heads = proxied(false);
     const { id } = await create({
       contentType: "application/json",
@@ -1121,7 +1123,12 @@ describe("a store behind a compressing proxy", () => {
     expect(heads).toEqual(Array(5).fill(["identity", "gzip"]).flat());
     const r = await row(id);
     expect(r).toMatchObject({ status: "failed" });
-    expect(r?.size).not.toBe(0);
+    // Nothing the weak reply said was registered, nothing was announced,
+    // and the reservation was released.
+    expect(r?.etag).toBeUndefined();
+    expect(r?.readyAt).toBeUndefined();
+    expect(script.uploaded).toEqual([]);
+    expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
     expect(r?.failure).toMatch(
       /can't measure the object: no content-length and a weak ETag/,
     );
