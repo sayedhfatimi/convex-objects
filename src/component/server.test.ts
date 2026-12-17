@@ -249,6 +249,43 @@ describe("server.put", () => {
     expect(text(fake.objects.get("state.json")?.body)).toBe("{}");
   });
 
+  test("an overwriting put that fails in place frees its key once its cleanup has run", async () => {
+    const { t, fake, objects, row, settle, create } = setup({ files: minio });
+    const put = (body: string) =>
+      t.action((ctx) =>
+        objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          key: "state.json",
+          body,
+          contentType: "application/json",
+        }),
+      );
+    const id = await put("{}");
+    // The store keeps fewer bytes than were written: refused after the
+    // previous version was overwritten.
+    const head = fake.head.bind(fake);
+    fake.head = async (ctx, key) => {
+      const meta = await head(ctx, key);
+      return meta === null ? null : { ...meta, size: meta.size - 1 };
+    };
+    await expect(put('{"v":2}')).rejects.toThrow(/stored, 7 written/);
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({
+      status: "failed",
+      failure: expect.stringMatching(/previous version was overwritten/),
+    });
+    expect(r?.purgeAt).toEqual(expect.any(Number));
+    expect(fake.objects.has("state.json")).toBe(false);
+    // No upload link was ever signed for the key: it is free at once.
+    const again = await create({
+      key: "state.json",
+      contentType: "application/json",
+    });
+    expect(await row(again.id)).toMatchObject({ status: "pending" });
+  });
+
   test("an overwriting put whose credentials fail never touched the key: the previous version stays ready", async () => {
     const { t, fake, objects, row } = setup({ files: minio });
     const put = (body: string) =>
