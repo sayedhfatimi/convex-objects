@@ -507,6 +507,33 @@ describe("a restore that failed in place", () => {
   });
 });
 
+describe("a restore whose written key can't be measured", () => {
+  test("fails as overwritten: its write landed, so the previous version is gone", async () => {
+    const { t, fake, objects, ready, row } = stores();
+    const { id } = await ready({ key: "a/r.png" }, "hello");
+    fake.fail(
+      "head",
+      100,
+      new ObjectsError(
+        "PROVIDER",
+        "HEAD can't measure the object: no content-length",
+        undefined,
+        { providerCode: "UnmeasuredReply" },
+      ),
+    );
+    fakeFetch(() => body("HELLO"));
+    await expect(
+      t.action((ctx) =>
+        objects.restoreFromUrl(ctx, id, { url: "https://backup.example/obj" }),
+      ),
+    ).rejects.toMatchObject({ data: { providerCode: "UnmeasuredReply" } });
+    expect(await row(id)).toMatchObject({
+      status: "failed",
+      failure: expect.stringMatching(/previous version was overwritten/),
+    });
+  });
+});
+
 describe("restore failures", () => {
   test.each([
     ["before", false],

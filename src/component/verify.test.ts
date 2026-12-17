@@ -1164,6 +1164,17 @@ describe("stillHolds", () => {
     expect(await stillHolds(fake, {}, "k", '"anything"')).toBe(true);
   });
 
+  test("after a write known to have landed, a HEAD that can't be measured twice is not the previous version", async () => {
+    const { fake, etag } = await held();
+    fake.fail("head", 2, unmeasuredReply());
+    expect(await stillHolds(fake, {}, "k", etag, { landed: true })).toBe(false);
+  });
+
+  test("after a write known to have landed, a measured HEAD still decides: identical bytes are the previous version", async () => {
+    const { fake, etag } = await held();
+    expect(await stillHolds(fake, {}, "k", etag, { landed: true })).toBe(true);
+  });
+
   test("any other failure, or another etag, is not the previous version", async () => {
     const { fake, etag } = await held();
     fake.fail(

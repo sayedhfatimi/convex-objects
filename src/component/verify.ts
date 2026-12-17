@@ -469,15 +469,18 @@ export function isUnmeasured(e: unknown): boolean {
  * `previousEtag`: S3 writes are atomic, so a write that failed and whose
  * HEAD still finds that etag landed nothing. A HEAD that fails counts as
  * "no" (the previous version may be gone), except one that got an answer
- * it couldn't measure: that is asked once more, and if it still can't be
- * measured something is at the key, so the previous version is kept
- * ("yes") rather than failed, which would clean up what may be intact.
+ * it couldn't measure: that is asked once more. If it still can't be
+ * measured, something is at the key: after a write that failed, the
+ * previous version is kept ("yes") rather than failed, which would clean
+ * up what may be intact; after a write known to have `landed` (it returned,
+ * and what failed came after), the previous version is gone ("no").
  */
 export async function stillHolds(
   adapter: ObjectAdapter,
   actx: AdapterContext,
   key: string,
   previousEtag: string | undefined,
+  o: { landed?: boolean } = {},
 ): Promise<boolean> {
   if (previousEtag === undefined) return false;
   for (let attempt = 0; ; attempt++) {
@@ -485,7 +488,7 @@ export async function stillHolds(
       return (await adapter.head(actx, key))?.etag === previousEtag;
     } catch (e) {
       if (!isUnmeasured(e)) return false;
-      if (attempt === 1) return true;
+      if (attempt === 1) return o.landed !== true;
     }
   }
 }
