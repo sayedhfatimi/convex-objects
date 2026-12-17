@@ -1175,6 +1175,12 @@ describe("stillHolds", () => {
     expect(await stillHolds(fake, {}, "k", etag, { landed: true })).toBe(true);
   });
 
+  test("a weak previous etag is the same version as the strong etag a HEAD now reads", async () => {
+    const { fake, etag } = await held();
+    expect(await stillHolds(fake, {}, "k", `W/${etag}`)).toBe(true);
+    expect(await stillHolds(fake, {}, "k", 'W/"other"')).toBe(false);
+  });
+
   test("any other failure, or another etag, is not the previous version", async () => {
     const { fake, etag } = await held();
     fake.fail(
