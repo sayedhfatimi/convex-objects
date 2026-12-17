@@ -915,11 +915,35 @@ describe("content coding", () => {
     await expect(plain.adapter.head(plain.ctx, "a.json")).rejects.toMatchObject(
       { data: { providerCode: "UnmeasuredReply" } },
     );
-    const stored = { "x-goog-stored-content-encoding": "gzip" };
+    const stored = {
+      "x-goog-stored-content-encoding": "gzip",
+      "x-goog-stored-content-length": "667",
+    };
     const said = setup("gcs", encoded(stored), encoded({ ...gzip, ...stored }));
     expect(await said.adapter.head(said.ctx, "a.json")).toMatchObject({
       size: 667,
       etag: '"abc"',
+    });
+  });
+
+  test("the store's word that it is stored gzipped counts only with its stored length", async () => {
+    const gzip = {
+      "content-encoding": "gzip",
+      "content-length": "667",
+      etag: '"abc"',
+      "x-goog-stored-content-encoding": "gzip",
+    };
+    const wrong = setup(
+      "gcs",
+      encoded({}),
+      encoded({ ...gzip, "x-goog-stored-content-length": "700" }),
+    );
+    await expect(wrong.adapter.head(wrong.ctx, "a.json")).rejects.toMatchObject(
+      { data: { providerCode: "UnmeasuredReply" } },
+    );
+    const none = setup("gcs", encoded({}), encoded(gzip));
+    await expect(none.adapter.head(none.ctx, "a.json")).rejects.toMatchObject({
+      data: { providerCode: "UnmeasuredReply" },
     });
   });
 

@@ -160,14 +160,18 @@ const unweakened = (etag: string) => etag.trim().replace(/^W\//, "");
 /**
  * Whether the gzip reply is the object the identity reply was about: the
  * same ETag but for a `W/`, or the store says it is stored gzipped (GCS's
- * `x-goog-stored-content-encoding`).
+ * `x-goog-stored-content-encoding`) at the length the reply gives
+ * (`x-goog-stored-content-length`).
  */
 function sameStored(identity: Headers, gzip: Headers): boolean {
   const a = identity.get("etag");
   const b = gzip.get("etag");
   if (a !== null && b !== null && unweakened(a) === unweakened(b)) return true;
   return (
-    gzip.get("x-goog-stored-content-encoding")?.trim().toLowerCase() === "gzip"
+    gzip.get("x-goog-stored-content-encoding")?.trim().toLowerCase() ===
+      "gzip" &&
+    gzip.get("x-goog-stored-content-length")?.trim() ===
+      gzip.get("content-length")?.trim()
   );
 }
 
