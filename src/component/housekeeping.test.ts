@@ -332,7 +332,7 @@ describe("tombstones and failures", () => {
     expect(await rows("retiredKeys")).toEqual([]);
   });
 
-  test("a failed upload's stray bytes are deleted at its expiry and the row purged after retention", async () => {
+  test("a failed upload's stray bytes are deleted at once and the row purged after retention", async () => {
     const { t, fake, objects, row, settle, advance, create, upload } = setup({
       files: { ...minio, pendingTtl: "1h", tombstoneRetention: "1d" },
     });
@@ -340,11 +340,8 @@ describe("tombstones and failures", () => {
     await upload(key, "hello", "image/png");
     fake.fail("head", 100, transient());
     await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    // Its verification runs out of retries; its cleanup runs as it fails.
     await settle();
-    expect(await row(id)).toMatchObject({ status: "failed" });
-    expect(fake.objects.has(key)).toBe(true);
-
-    await advance(HOUR);
     const r = await row(id);
     expect(r).toMatchObject({ status: "failed" });
     expect(r?.purgeAt).toEqual(expect.any(Number));
@@ -354,8 +351,8 @@ describe("tombstones and failures", () => {
     expect(await row(id)).toBeNull();
   });
 
-  test("a failed multipart upload left open is aborted", async () => {
-    const { t, fake, objects, row, settle, advance } = setup({
+  test("a failed multipart upload left open is aborted at once", async () => {
+    const { t, fake, objects, row, settle } = setup({
       files: { ...minio, pendingTtl: "1h", multipartThreshold: "32 MiB" },
     });
     const { id } = await t.action((ctx) =>
@@ -373,16 +370,11 @@ describe("tombstones and failures", () => {
         parts: [{ partNumber: 1, etag: '"x"' }],
       }),
     );
+    // Its verification runs out of retries; its cleanup runs as it fails.
     await settle();
-    expect(await row(id)).toMatchObject({
-      status: "failed",
-      uploadId: "upload-1",
-    });
-    expect(fake.uploads.size).toBe(1);
-
-    await advance(HOUR);
     expect(fake.uploads.size).toBe(0);
     const r = await row(id);
+    expect(r).toMatchObject({ status: "failed" });
     expect(r?.uploadId).toBeUndefined();
     expect(r?.purgeAt).toEqual(expect.any(Number));
   });
@@ -415,6 +407,183 @@ describe("tombstones and failures", () => {
     expect(new TextDecoder().decode(fake.objects.get("k.png")?.body)).toBe(
       "again",
     );
+  });
+});
+
+describe("a failed upload's key frees once no upload link can write it", () => {
+  const MIN = 60_000;
+  /** The default `uploadTtl`; the default `pendingTtl` is a day. */
+  const UPLOAD_TTL = 15 * MIN;
+
+  /**
+   * `key` is taken until the link issued at `issuedAt` expires, a minute
+   * before included, and free from then on: a new upload at it is `pending`.
+   */
+  async function freesWithTheLink(
+    h: ReturnType<typeof setup>,
+    key: string,
+    issuedAt: number,
+    input: Parameters<ReturnType<typeof setup>["create"]>[0] = {},
+  ) {
+    const { row, until, create } = h;
+    await expect(create({ ...input, key })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+    await until(issuedAt + UPLOAD_TTL - MIN);
+    await expect(create({ ...input, key })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
+    await until(issuedAt + UPLOAD_TTL);
+    const again = await create({ ...input, key });
+    expect(await row(again.id)).toMatchObject({ status: "pending" });
+    return again;
+  }
+
+  test("completeUpload with no bytes: the key is free after the link's uploadTtl, not after housekeeping", async () => {
+    const h = setup({ files: minio });
+    const { t, objects, row, settle, create } = h;
+    const first = await create({ key: "r.png" });
+    await t.run((ctx) => objects.completeUpload(ctx, { id: first.id }));
+    await settle();
+    expect(await row(first.id)).toMatchObject({
+      status: "failed",
+      failure: "no object was uploaded",
+    });
+    // The failure's cleanup ran at once: kept until its retention.
+    expect((await row(first.id))?.purgeAt).toEqual(expect.any(Number));
+
+    const second = await freesWithTheLink(h, "r.png", NOW);
+    // The failure itself stays, listed beside the new upload.
+    const { page } = await t.run((ctx) =>
+      objects.list(ctx, {
+        owner: "user_1",
+        store: "files",
+        paginationOpts: { numItems: 10, cursor: null },
+      }),
+    );
+    expect(page).toMatchObject([
+      { id: first.id, key: "r.png", status: "failed" },
+      { id: second.id, key: "r.png", status: "pending" },
+    ]);
+  });
+
+  test("getByKey answers the failure until a new upload registers the key", async () => {
+    const h = setup({ files: minio });
+    const { t, objects, settle, until, create } = h;
+    const first = await create({ key: "g.png" });
+    await t.run((ctx) => objects.completeUpload(ctx, { id: first.id }));
+    await settle();
+    await until(NOW + UPLOAD_TTL);
+    expect(
+      await t.run((ctx) => objects.getByKey(ctx, "files", "g.png")),
+    ).toMatchObject({ id: first.id, status: "failed" });
+    const second = await create({ key: "g.png" });
+    expect(
+      await t.run((ctx) => objects.getByKey(ctx, "files", "g.png")),
+    ).toMatchObject({ id: second.id, status: "pending" });
+  });
+
+  test("a size over maxSize", async () => {
+    const h = setup({ files: { ...minio, maxSize: 5 } });
+    const { t, fake, objects, row, settle, create, upload } = h;
+    const { id } = await create({ key: "s.png", size: 5 });
+    await upload("s.png", "toobig", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect((await row(id))?.failure).toMatch(/over store "files"'s limit/);
+    expect(fake.objects.has("s.png")).toBe(false);
+    await freesWithTheLink(h, "s.png", NOW, { size: 5 });
+  });
+
+  test("a stored type other than the declared one", async () => {
+    const h = setup({ files: minio });
+    const { t, objects, row, settle, create, upload } = h;
+    const { id } = await create({ key: "t.png" });
+    await upload("t.png", "hello", "text/html");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect((await row(id))?.failure).toMatch(/stored as text\/html/);
+    await freesWithTheLink(h, "t.png", NOW);
+  });
+
+  test("a real size past the quota", async () => {
+    const h = setup({ files: { ...minio, quota: { perOwner: { bytes: 5 } } } });
+    const { t, objects, row, rows, settle, create, upload } = h;
+    const { id } = await create({ key: "q.png", size: 5 });
+    await upload("q.png", "hello!", "image/png");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect((await row(id))?.failure).toMatch(/6 bytes stored, 5 declared/);
+    expect(await rows("usage")).toMatchObject([{ bytes: 0, count: 0 }]);
+    await freesWithTheLink(h, "q.png", NOW, { size: 5 });
+  });
+
+  test("a verification that ran out of retries", async () => {
+    const h = setup({ files: minio });
+    const { t, fake, objects, row, settle, create, upload } = h;
+    const { id } = await create({ key: "v.png" });
+    await upload("v.png", "hello", "image/png");
+    fake.fail("head", 5, transient());
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    expect((await row(id))?.failure).toMatch(/verification failed/);
+    expect(fake.objects.has("v.png")).toBe(false);
+    await freesWithTheLink(h, "v.png", NOW);
+  });
+
+  test("a sweep that kept failing: its link long expired, the key is free once it fails", async () => {
+    const { fake, row, until, create, upload, inComponent } = setup({
+      files: { ...minio, pendingTtl: "1h" },
+    });
+    const { id } = await create({ key: "w.png" });
+    await upload("w.png", "hello", "image/png");
+    fake.fail("head", 10_000, transient());
+    // As if it had expired a day before this sweep runs out of retries.
+    await inComponent((ctx) =>
+      ctx.db.patch(id, { pendingExpiresAt: NOW + HOUR - DAY }),
+    );
+    await until(NOW + HOUR);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.purgeAt).toEqual(expect.any(Number));
+    expect(fake.objects.has("w.png")).toBe(false);
+    const again = await create({ key: "w.png" });
+    expect(await row(again.id)).toMatchObject({ status: "pending" });
+  });
+
+  test("a replace that failed in place frees its key after the replacement's link expires", async () => {
+    const h = setup({ files: minio });
+    const { t, objects, row, settle, ready, upload } = h;
+    const { id } = await ready(
+      { key: "doc.json", contentType: "application/json" },
+      "{}",
+    );
+    const issuedAt = Date.now();
+    await t.run((ctx) =>
+      objects.replace(ctx, id, { contentType: "application/json", size: 6 }),
+    );
+    await upload("doc.json", "<html>", "text/html");
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    const r = await row(id);
+    expect(r?.failure).toMatch(/previous version was overwritten/);
+    expect(r?.purgeAt).toEqual(expect.any(Number));
+    await freesWithTheLink(h, "doc.json", issuedAt, {
+      contentType: "application/json",
+    });
+  });
+
+  test("an immutable store keeps a failed upload's key taken", async () => {
+    const { t, objects, settle, until, create } = setup({
+      files: { ...minio, immutable: true },
+    });
+    const { id } = await create({ key: "i.png" });
+    await t.run((ctx) => objects.completeUpload(ctx, { id }));
+    await settle();
+    await until(NOW + UPLOAD_TTL + HOUR);
+    await expect(create({ key: "i.png" })).rejects.toMatchObject({
+      data: { code: "KEY_TAKEN" },
+    });
   });
 });
 

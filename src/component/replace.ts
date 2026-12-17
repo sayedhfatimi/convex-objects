@@ -36,6 +36,7 @@ import { sweepConvexWrites } from "./orphans.js";
 import { keyHeld, resolveRef, rowsAtKey } from "./queries.js";
 import {
   addStray,
+  cleanupNow,
   keyStrays,
   linkExpiry,
   type Stray,
@@ -400,7 +401,7 @@ export const replaceFromAction = action({
  * An open replacement failed. In place (an app key, status `replacing`),
  * once a single PUT or a joined multipart may have written the key, the
  * previous version was overwritten: the row fails and releases all it held,
- * and housekeeping later deletes what is at the key. Otherwise (a fresh
+ * and its cleanup, scheduled now, deletes what is at the key. Otherwise (a fresh
  * key, or an in-place multipart not yet joined) the previous version is
  * intact: the row is `ready`, serving it, with the reason in `failure`, and
  * releases what the replacement added (no hook runs). An open multipart is
@@ -443,6 +444,8 @@ export async function failReplacement(
       ...(row.strays === undefined ? {} : { strays: unreserved(row.strays) }),
     });
     await release({ bytes: -heldBytes(row), count: -1 });
+    // The failed bytes at the key are cleaned up now, as any failure's.
+    if (found !== null) await cleanupNow(ctx, row._id);
     return;
   }
   // The previous version is intact and keeps serving. An open multipart is
