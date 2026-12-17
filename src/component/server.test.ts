@@ -396,9 +396,12 @@ describe("server.put and a HEAD that can't be measured", () => {
       }),
     );
     s.fake.fail("head", 2, await unmeasuredReply());
+    const head = vi.spyOn(s.fake, "head");
     await expect(putJson(s)).rejects.toMatchObject({
       data: { code: "PROVIDER" },
     });
+    // Both unmeasured replies went to stillHolds: the write never returned.
+    expect(head).toHaveBeenCalledTimes(2);
     expect(await s.row(id)).toMatchObject({
       status: "ready",
       etag,

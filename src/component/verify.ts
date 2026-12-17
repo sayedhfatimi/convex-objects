@@ -8,6 +8,7 @@ import type {
   ObjectAdapter,
   ObjectMeta,
 } from "../providers/types.js";
+import { unweakened } from "../shared/etag.js";
 import {
   type CredentialPurpose,
   type ObjectId,
@@ -458,12 +459,6 @@ async function join(
     open: false,
   };
 }
-
-/**
- * An ETag without `W/`: a row 0.3.2 registered from a compressed HEAD holds
- * the weakened form of the strong ETag a HEAD reads now.
- */
-const unweakened = (etag: string) => etag.trim().replace(/^W\//, "");
 
 /** A HEAD that got an answer but couldn't measure it (`UnmeasuredReply`). */
 export function isUnmeasured(e: unknown): boolean {
