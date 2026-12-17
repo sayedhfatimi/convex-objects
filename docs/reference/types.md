@@ -810,7 +810,7 @@ export type ProviderMeta = {
 };
 ```
 
-What the provider says of an object, as [`head`](server-side.md#head) returns it: its `size` in bytes, its `etag`, its `contentType` when the provider has one, and `lastModified` in epoch milliseconds.
+What the provider says of an object, as [`head`](server-side.md#head) returns it: its `size` in bytes, its `etag`, its `contentType` when the provider has one, and `lastModified` in epoch milliseconds. On an S3 store `size` and `etag` are the stored bytes': every request to the store asks for `accept-encoding: identity`, so a proxy in front of it doesn't compress the reply, and a reply that is compressed anyway is refused rather than measured.
 
 **See also:** [`head`](server-side.md#head).
 
