@@ -89,6 +89,13 @@ export type SendInit = {
  * a streamed body is never hashed or buffered) and send it through
  * `ctx.fetch`. A stream goes out with `duplex: "half"` and the caller's
  * `content-length`.
+ *
+ * Every request asks for `accept-encoding: identity`. A runtime's `fetch`
+ * may ask for gzip by default, and a proxy in front of the store (R2's, for
+ * one) then compresses a compressible type on the fly: no `content-length`,
+ * a weak ETag, and a HEAD that can't measure the object. The header is added
+ * after signing, so a runtime or proxy that rewrites it never breaks the
+ * signature.
  */
 export async function send(
   ctx: AdapterContext,
@@ -107,6 +114,7 @@ export async function send(
   signed.headers.forEach((v, k) => {
     headers[k] = v;
   });
+  headers["accept-encoding"] = "identity";
   const request: RequestInit & { duplex?: "half" } = {
     method: init.method,
     headers,
