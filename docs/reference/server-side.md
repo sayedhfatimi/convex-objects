@@ -131,6 +131,7 @@ What the provider holds for a registered object. It needs an action.
 **Errors:**
 
 - `credentials callback failed`: as for `read`. The code is `CREDENTIALS`.
+- `HEAD can't measure the object`: on an S3 store, the reply had no `content-length` or a weak ETag, which a proxy that compresses replies on the way sends. The code is `PROVIDER`, with `providerCode: "UnmeasuredReply"` and no `status`, so the component's own work (verification, copies) retries it as it does a network failure; `head` never returns a size of 0 or a weak ETag for such a reply.
 
 A provider error other than a missing object throws, as `PROVIDER`, scrubbed of credentials.
 

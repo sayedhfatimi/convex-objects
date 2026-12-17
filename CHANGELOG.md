@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- On an S3 store behind a proxy that compresses replies (Cloudflare's, in front of R2), an object of a compressible type (`text/plain`, `application/json` and the like) is measured at its stored size and strong ETag. A runtime's `fetch` asks for gzip by default, so a `HEAD` came back compressed, with no `content-length` and a weak ETag (`W/"…"`): verification registered the object `ready` with size 0, and a copy or move from it failed with "the source changed during the copy". Every request to an S3 store now asks for `accept-encoding: identity`, a header left out of the signature, so a runtime or proxy that rewrites it can't break the request; presigned links are unchanged. A `HEAD` reply that still has no `content-length`, or has a weak ETag, is never taken as the object's size and ETag: it throws `PROVIDER` with `providerCode: "UnmeasuredReply"` and no `status`, so verification retries it like a network failure and, if it never changes, fails the upload instead of registering size 0. An object stored with a `content-encoding` of its own is measured as before, from its length and strong ETag.
+
 ## 0.3.2 — 2026-12-17
 
 ### Fixed
