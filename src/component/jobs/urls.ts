@@ -557,6 +557,8 @@ export const restoreFromUrl = action({
     // failure after it overwrote the previous version, unless a HEAD
     // still finds that version.
     let wrote: { dst: Side; key: string } | undefined;
+    // Set once that write returned: what failed came after it.
+    let landed = false;
     try {
       const { body, size, ...fetched } = await getFromUrl(url, policy);
       // An error reading the body may name the final hop's URL.
@@ -587,6 +589,7 @@ export const restoreFromUrl = action({
           ? {}
           : { contentDisposition: s.contentDisposition }),
       });
+      landed = true;
       // A Convex write allocates the key: its storage id comes back as the etag.
       const key = target.key ?? etag;
       if (target.key === undefined) {
@@ -623,6 +626,7 @@ export const restoreFromUrl = action({
           wrote.dst.actx,
           wrote.key,
           s.etag,
+          { landed },
         );
       }
       throw await failed(ctx, s.item, e, secrets, intact);

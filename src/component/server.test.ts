@@ -349,12 +349,37 @@ describe("server.put and a HEAD that can't be measured", () => {
   test("twice, the put's own strong etag and the bytes written are registered", async () => {
     const s = setup({ files: minio });
     s.fake.fail("head", 2, await unmeasuredReply());
+    const head = vi.spyOn(s.fake, "head");
+    const put = s.fake.put.bind(s.fake);
+    vi.spyOn(s.fake, "put").mockImplementationOnce(async (...a) => {
+      await put(...a);
+      return { etag: '"from-the-write"' };
+    });
     const id = await putJson(s);
+    expect(head).toHaveBeenCalledTimes(2);
     expect(await s.row(id)).toMatchObject({
       status: "ready",
       size: 9,
       contentType: "application/json",
-      etag: s.fake.objects.get("state.json")?.etag,
+      etag: '"from-the-write"',
+    });
+  });
+
+  test("after an overwriting put that landed, the object fails as overwritten, never ready on its old version", async () => {
+    const s = setup({ files: minio });
+    const first = await putJson(s);
+    s.fake.fail("head", 100, await unmeasuredReply());
+    const put = s.fake.put.bind(s.fake);
+    vi.spyOn(s.fake, "put").mockImplementationOnce(async (...a) => {
+      await put(...a);
+      return { etag: 'W/"weak"' };
+    });
+    await expect(putJson(s)).rejects.toMatchObject({
+      data: { providerCode: "UnmeasuredReply" },
+    });
+    expect(await s.row(first)).toMatchObject({
+      status: "failed",
+      failure: expect.stringMatching(/previous version was overwritten/),
     });
   });
 

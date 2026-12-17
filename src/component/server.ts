@@ -328,6 +328,9 @@ export const put = action({
     // Set once the write may have reached the key: until then the previous
     // version (if any) is untouched.
     let sent: AdapterContext | undefined;
+    // Set once the write returned: the previous version (if any) is gone,
+    // unless a HEAD finds its etag (the same bytes written again).
+    let landed = false;
     try {
       const actx = await adapterContext(ctx, w, "write", (c) => {
         secrets = secretsOf(c);
@@ -343,6 +346,7 @@ export const put = action({
           ? {}
           : { contentDisposition: w.contentDisposition }),
       });
+      landed = true;
       if (key === undefined) {
         // A Convex write allocates the key: its storage id is the etag.
         key = etag;
@@ -371,7 +375,9 @@ export const put = action({
         intact =
           sent === undefined ||
           (key !== undefined &&
-            (await stillHolds(adapter, sent, key, w.previousEtag)));
+            (await stillHolds(adapter, sent, key, w.previousEtag, {
+              landed,
+            })));
       }
       await ctx.runMutation(internal.server.failPut, {
         id: w.id,
