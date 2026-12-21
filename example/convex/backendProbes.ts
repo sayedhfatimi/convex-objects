@@ -387,6 +387,104 @@ export const appListing = internalAction({
 });
 
 // ---------------------------------------------------------------------------
+// Adopting the app's own files in place (the `app` store's live run, driven
+// by hand with `convex run`): the run's files are POSTed to the app's own
+// upload URL (`appStorage:uploadUrl`) with `LIVE_RUN_TYPE` as their type, so
+// the owner query can tell them from every other file in the storage.
+
+/** The content type the live run stores its files with; only these are adopted. */
+const LIVE_RUN_TYPE = "application/x-convex-objects-live-run";
+
+/** `adopt`'s owner query: the probes user for the live run's files, `null` for every other file. */
+export const liveRunOwners = internalQuery({
+  args: { store: v.string(), keys: v.array(v.string()) },
+  handler: async (ctx, { keys }): Promise<(string | null)[]> =>
+    await Promise.all(
+      keys.map(async (key) => {
+        const id = ctx.db.system.normalizeId("_storage", key);
+        const file =
+          id === null ? null : await ctx.db.system.get("_storage", id);
+        return file?.contentType === LIVE_RUN_TYPE ? OWNER : null;
+      }),
+    ),
+});
+
+/** `reconcile` (with `report`) or `adopt` of the whole `app` store with `liveRunOwners`, then the probes user's `app` objects. */
+export const appAdopt = internalAction({
+  args: { report: v.boolean() },
+  handler: async (ctx, { report }) => {
+    const input = { store: "app", prefix: "" };
+    const jobId = report
+      ? await objects.reconcile(ctx, input)
+      : await objects.adopt(ctx, {
+          ...input,
+          owner: internal.backendProbes.liveRunOwners,
+        });
+    const job = await finished(ctx, objects, jobId);
+    const { page: items } = await objects.jobItems(ctx, jobId, {
+      paginationOpts: { numItems: 100, cursor: null },
+    });
+    const { page } = await objects.list(ctx, {
+      owner: OWNER,
+      store: "app",
+      paginationOpts: { numItems: 100, cursor: null },
+    });
+    return {
+      job,
+      items,
+      objects: page.map((o) => ({
+        id: o.id,
+        key: o.key,
+        status: o.status,
+        origin: o.origin,
+        size: o.size,
+        contentType: o.contentType,
+      })),
+    };
+  },
+});
+
+/** The component's download links for `app` objects, signed in one query. */
+export const appDownloadUrls = internalQuery({
+  args: { ids: v.array(v.string()) },
+  handler: async (ctx, { ids }): Promise<(string | null)[]> =>
+    await objects.downloadUrls(ctx, ids as ObjectId[]),
+});
+
+/** `register` of a file the app stored itself, for the probes user. */
+export const appRegister = internalMutation({
+  args: { storageId: v.string() },
+  handler: async (ctx, { storageId }): Promise<ObjectId> =>
+    await objects.register(ctx, {
+      store: "app",
+      key: storageId,
+      owner: OWNER,
+    }),
+});
+
+/** `completeUpload` for an `app` upload whose file the caller POSTed. */
+export const appComplete = internalMutation({
+  args: { id: v.string(), storageId: v.string() },
+  handler: async (ctx, { id, storageId }) => {
+    await objects.completeUpload(ctx, { id: id as ObjectId, storageId });
+  },
+});
+
+/** `forget` of an object: a tombstone, its file left where it is. */
+export const appForget = internalMutation({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) => {
+    await objects.forget(ctx, id as ObjectId);
+  },
+});
+
+/** An object of the example app's mount, as `get` returns it. */
+export const appObject = internalQuery({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) => await objects.get(ctx, id as ObjectId),
+});
+
+// ---------------------------------------------------------------------------
 // 200 MiB streamed into MinIO, then moved into Convex storage.
 
 export const bigMove = internalAction({
