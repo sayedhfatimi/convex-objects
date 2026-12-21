@@ -1009,8 +1009,12 @@ export class Objects {
   }
 
   /**
-   * Lets the register go of an object and leaves its file where it is. Not
-   * implemented yet.
+   * Lets the register go of an object and leaves its file where it is: a
+   * tombstone with `forgotten: true`, its quota released, nothing deleted at
+   * the provider and no `onDeleted`. An unregistered ref is `NOT_FOUND`; a
+   * `pending`, `replacing` or `deleting` object, one with an open replacement
+   * or a content type change, and a failed one with cleanup still owed are
+   * `NOT_READY`.
    */
   async forget(ctx: RunMutationCtx, ref: ObjectRef): Promise<void> {
     await asMutation(ctx).runMutation(this.component.deletes.forget, {
