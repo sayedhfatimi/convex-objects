@@ -15,6 +15,7 @@ import { createFakeAdapter } from "../src/providers/fake.js";
 import { registerAdapter } from "../src/providers/registry.js";
 import type { Capabilities } from "../src/shared/types.js";
 import { register } from "../src/test.js";
+import type * as appStorageModule from "./app/appStorage.js";
 import type * as hooks from "./app/hooks.js";
 import appSchema from "./app/schema.js";
 
@@ -33,6 +34,14 @@ const internal = anyApi as unknown as FilterApi<
   ApiFromModules<{ hooks: typeof hooks }>,
   FunctionReference<"mutation", "internal">
 >;
+
+/** The app's own file storage functions, mounted in `test/app/appStorage.ts`, typed as codegen types `internal.appStorage`. */
+export const appStorage = (
+  anyApi as unknown as FilterApi<
+    ApiFromModules<{ appStorage: typeof appStorageModule }>,
+    FunctionReference<"query" | "mutation", "internal">
+  >
+).appStorage;
 
 /** The app's hooks, declared with `vUploadedEvent` and `vDeletedEvent`: they fit the options as they are. */
 export const onUploaded = internal.hooks.uploaded;
@@ -163,6 +172,7 @@ export function setup(
   const objects = new Objects(component, {
     credentials,
     stores,
+    appStorage,
     onUploaded,
     onDeleted,
   });

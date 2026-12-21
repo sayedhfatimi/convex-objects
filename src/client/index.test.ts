@@ -6,6 +6,7 @@ import appSchema from "../../test/app/schema.js";
 import { resetScript } from "../../test/app/script.js";
 import { createFakeAdapter } from "../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
+import { resolveTarget } from "../providers/s3/target.js";
 import type { ObjectId, RuntimeConfig } from "../shared/types.js";
 import { register } from "../test.js";
 import { envCredentials, Objects, type ObjectsOptions } from "./index.js";
@@ -121,7 +122,13 @@ describe("constructor", () => {
   });
 
   test("an app store takes no S3 target, so no bucket or endpoint is asked for", () => {
-    expect(make({ a: { provider: "app" } })).not.toThrow();
+    expect(() =>
+      resolveTarget(
+        { provider: "app", keyPrefix: "" } as never,
+        { accessKeyId: "-", secretAccessKey: "-" },
+        "a",
+      ),
+    ).toThrow("store a: provider app has no S3 target");
   });
 
   test("rejects other preset rules: endpoint, accountId, capability overrides", () => {

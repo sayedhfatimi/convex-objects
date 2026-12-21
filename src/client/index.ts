@@ -735,7 +735,12 @@ export class Objects {
     ) => Promise<string>,
   ): Promise<Record<string, StoreConfig>> {
     const api = this.options.appStorage;
-    if (api === undefined) return this.stores;
+    if (
+      api === undefined ||
+      !Object.values(this.stores).some((s) => s.provider === "app")
+    ) {
+      return this.stores;
+    }
     const handles: AppStorageHandles = {
       uploadUrl: await h(api.uploadUrl),
       fileUrls: await h(api.fileUrls),
