@@ -9,6 +9,7 @@ import type {
   ObjectAdapter,
   ObjectMeta,
   PutBody,
+  StorageMeta,
   WriteHeaders,
 } from "./types.js";
 
@@ -117,8 +118,32 @@ export async function postToUploadUrl(
   return { etag: storageId };
 }
 
+/** A file's `_storage` row as the adapter's `head` answers it (`etag` is the `sha256`); shared with the app adapter. */
+export function objectMetaOf(meta: StorageMeta | null): ObjectMeta | null {
+  if (meta === null) return null;
+  return {
+    size: meta.size,
+    etag: meta.sha256,
+    ...(meta.contentType === undefined
+      ? {}
+      : { contentType: meta.contentType }),
+    lastModified: meta.creationTime,
+  };
+}
+
+/** A Convex download link never expires: refuses `requireExpiry`, else resolves the serving URL. Shared with the app adapter. */
+export async function presignConvexGet(
+  o: { requireExpiry?: boolean },
+  url: () => Promise<string>,
+): Promise<string> {
+  if (o.requireExpiry) {
+    throw capabilityError("expiringLinks", "a download link that expires");
+  }
+  return url();
+}
+
 /** An adapter method this store can't offer: throws `CAPABILITY` naming the capability. */
-const unsupported =
+export const unsupported =
   (capability: string, what: string) => async (): Promise<never> => {
     throw capabilityError(capability, what);
   };
@@ -133,28 +158,14 @@ export const convexAdapter: ObjectAdapter = {
     "a signed upload to a chosen key (use uploadUrl)",
   ),
 
-  async presignGet(ctx, key, o) {
-    if (o.requireExpiry) {
-      throw capabilityError("expiringLinks", "a download link that expires");
-    }
-    return servingUrl(ctx, key);
-  },
+  presignGet: (ctx, key, o) => presignConvexGet(o, () => servingUrl(ctx, key)),
 
   presignPart: unsupported("multipart", "multipart upload"),
 
   async head(ctx, key): Promise<ObjectMeta | null> {
     if (!ctx.storageMeta)
       throw new Error("the Convex adapter needs ctx.storageMeta");
-    const meta = await ctx.storageMeta(key);
-    if (meta === null) return null;
-    return {
-      size: meta.size,
-      etag: meta.sha256,
-      ...(meta.contentType === undefined
-        ? {}
-        : { contentType: meta.contentType }),
-      lastModified: meta.creationTime,
-    };
+    return objectMetaOf(await ctx.storageMeta(key));
   },
 
   // `ifMatch` needs no check: a Convex file never changes under its id.
