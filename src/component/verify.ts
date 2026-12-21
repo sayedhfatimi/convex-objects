@@ -1,6 +1,6 @@
 import { vOnCompleteArgs, Workpool } from "@convex-dev/workpool";
 import { v } from "convex/values";
-import { adapterKindOf } from "../providers/presets.js";
+import { filesOf } from "../providers/presets.js";
 import { adapterFor } from "../providers/registry.js";
 import { resolveTarget } from "../providers/s3/target.js";
 import type {
@@ -29,10 +29,10 @@ import {
   type MutationCtx,
 } from "./_generated/server.js";
 import { logCleaned } from "./cleaned.js";
-import { configForRow } from "./config.js";
+import { appContext, configForRow } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { enqueueUploaded } from "./hooks.js";
-import { keyHeld } from "./queries.js";
+import { keyHeld, keyHeldInFiles } from "./queries.js";
 import { failReplacement } from "./replace.js";
 import { retireKey } from "./retired.js";
 import {
@@ -275,9 +275,10 @@ export const run = internalAction({
     // The key, for the mutation that settles the row to log (`cleaned.ts`),
     // whether or not this run found bytes to delete: a retry after a crash
     // between the delete and that mutation finds none. Logging a key whose
-    // bytes stayed does no harm. Convex stores can't be listed: not theirs.
+    // bytes stayed does no harm. The component's own storage can't be
+    // listed: not its keys.
     const cleaned = (key: string) =>
-      adapterKindOf(storeConfig) === "convex"
+      filesOf(storeConfig) === "component"
         ? {}
         : { cleaned: { store: name, key } };
     let secrets: string[] = [];
@@ -500,7 +501,7 @@ export async function stillHolds(
   }
 }
 
-/** The adapter context for a row's provider work: credentials and target (S3), or storage access (Convex). */
+/** The adapter context for a row's provider work: credentials and target (S3), storage access (Convex), or the app's storage functions (app). */
 export async function adapterContext(
   ctx: ActionCtx,
   job: {
@@ -513,7 +514,11 @@ export async function adapterContext(
   onCredentials: (creds: S3Credentials) => void,
 ): Promise<AdapterContext> {
   const { storeConfig } = job;
-  if (adapterKindOf(storeConfig) === "convex") {
+  const files = filesOf(storeConfig);
+  if (files === "app") {
+    return appContext(ctx, { name: job.store, config: storeConfig });
+  }
+  if (files === "component") {
     return {
       storage: ctx.storage,
       storageMeta: (storageId) =>
@@ -611,15 +616,20 @@ export async function acceptUpload(
       ? "the object was deleted while its upload was verified"
       : null;
   }
-  // Two rows never claim one key (a Convex file reported for both): the
-  // bytes are the other row's, so they are left alone.
-  if (await keyHeld(ctx, row.store, key, id)) {
+  const found = await configForRow(ctx, row);
+  // Two rows never claim one key (a Convex file reported for both; on the
+  // app's storage, by any app store): the bytes are the other row's, so
+  // they are left alone.
+  if (
+    found === null
+      ? await keyHeld(ctx, row.store, key, id)
+      : await keyHeldInFiles(ctx, found.store, key, id)
+  ) {
     const reason = `key "${key}" is held by another object`;
     if (upload.replacement) await failReplacement(ctx, row, reason, true);
     else await fail(ctx, row, reason, true);
     return null;
   }
-  const found = await configForRow(ctx, row);
   if (found === null) return "the upload can't be accepted";
   const { config, store } = found;
   // The quota's bytes are re-checked against the real size: a declared

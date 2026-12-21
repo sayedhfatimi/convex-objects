@@ -1,6 +1,6 @@
 import { vOnCompleteArgs } from "@convex-dev/workpool";
 import { v } from "convex/values";
-import { adapterKindOf } from "../../providers/presets.js";
+import { filesOf } from "../../providers/presets.js";
 import type { ObjectsErrorData } from "../../shared/types.js";
 import { vJobKind } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
@@ -487,8 +487,7 @@ export const step = internalAction({
           headers,
           copyHeaders,
           // A Convex file never changes under its id (its etag is a sha256).
-          ...(job.srcEtag === undefined ||
-          adapterKindOf(src.config) === "convex"
+          ...(job.srcEtag === undefined || filesOf(src.config) !== "s3"
             ? {}
             : { ifMatch: job.srcEtag }),
         },

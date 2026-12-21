@@ -3,6 +3,7 @@ import {
   paginationResultValidator,
 } from "convex/server";
 import { v } from "convex/values";
+import { filesOf } from "../providers/presets.js";
 import { capabilityError } from "../providers/s3/errors.js";
 import { prefixRange } from "../shared/keys.js";
 import type {
@@ -19,7 +20,7 @@ import {
 } from "../shared/validators.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { type QueryCtx, query } from "./_generated/server.js";
-import { assertPrefix, storeOf } from "./config.js";
+import { appStores, assertPrefix, type NamedStore, storeOf } from "./config.js";
 import { usageOf } from "./usage.js";
 
 export const ping = query({
@@ -87,6 +88,27 @@ export async function keyHeld(
     .withIndex("by_store_key", (q) => q.eq("store", store).eq("key", key))
     .collect();
   return strays.some((s) => s.object !== except);
+}
+
+/**
+ * `keyHeld` over the key space `key` lives in: every app store shares the
+ * app's storage ids (`appStores`), so for an app store a key any app store
+ * holds is held; for any other store, its own.
+ */
+export async function keyHeldInFiles(
+  ctx: Pick<QueryCtx, "db">,
+  store: Pick<NamedStore, "name" | "config">,
+  key: string,
+  except?: Id<"objects">,
+): Promise<boolean> {
+  if (filesOf(store.config) !== "app") {
+    return await keyHeld(ctx, store.name, key, except);
+  }
+  const names = new Set([store.name, ...(await appStores(ctx)).keys()]);
+  for (const name of names) {
+    if (await keyHeld(ctx, name, key, except)) return true;
+  }
+  return false;
 }
 
 /**

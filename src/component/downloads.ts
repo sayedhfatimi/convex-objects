@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { adapterKindOf } from "../providers/presets.js";
+import { filesOf } from "../providers/presets.js";
 import { capabilityError } from "../providers/s3/errors.js";
 import { contentDisposition } from "../providers/s3/ops.js";
 import { encodeKey, resolveTarget } from "../providers/s3/target.js";
@@ -13,7 +13,7 @@ import {
 import { vObjectRef, vRuntimeConfig } from "../shared/validators.js";
 import type { Doc } from "./_generated/dataModel.js";
 import { type QueryCtx, query } from "./_generated/server.js";
-import { type NamedStore, storeOf } from "./config.js";
+import { appContext, type NamedStore, storeOf } from "./config.js";
 import { requireForStore } from "./credentials.js";
 import { resolveRef } from "./queries.js";
 
@@ -91,6 +91,9 @@ export function linkExpires(ttl: number, maxLinkTtl: number): number {
   return Math.min(maxLinkTtl, ttl + LINK_BUCKET_MS / 1000);
 }
 
+/** The most ids one `fileUrls` call takes. */
+const FILE_URLS_BATCH = 500;
+
 /** A link for a key, or `null` when the store no longer holds the object (Convex storage). */
 type Sign = (
   key: string,
@@ -142,7 +145,8 @@ function overridesFor(
  * and its derived key. A Convex store returns its serving URL, which doesn't
  * expire, so asking for a `ttl` there throws (`overridesFor`). A ready row
  * whose Convex file is gone gets `null` for that ref, so one vanished file
- * doesn't fail a whole batch; any other error is rethrown.
+ * doesn't fail a whole batch; any other error is rethrown. An app store's
+ * serving URLs were read ahead, all of the call's at once (`appLinks`).
  */
 async function signerFor(
   ctx: QueryCtx,
@@ -150,9 +154,13 @@ async function signerFor(
   store: NamedStore,
   tenant: string | undefined,
   o: DownloadOptions & { signedAt: number },
+  prefetched: Map<string, string | null> | undefined,
 ): Promise<Sign> {
+  if (prefetched !== undefined) {
+    return async (key) => prefetched.get(key) ?? null;
+  }
   const ttl = linkExpires(o.ttl ?? store.config.linkTtl, store.caps.maxLinkTtl);
-  if (adapterKindOf(store.config) === "convex") {
+  if (filesOf(store.config) === "component") {
     return async (key) => {
       try {
         return await store.adapter.presignGet({ storage: ctx.storage }, key, {
@@ -185,6 +193,48 @@ async function signerFor(
 }
 
 /**
+ * The serving URL of every key that may get a link in an app store (a
+ * `ready` row with a key, in a store the caller's config declares), by
+ * store and key: one `fileUrls` call per store and 500 keys, through the
+ * handles the caller's config carries. `null` for a file that is gone.
+ */
+async function appLinks(
+  ctx: QueryCtx,
+  config: RuntimeConfig,
+  rows: (Doc<"objects"> | null)[],
+): Promise<Map<string, Map<string, string | null>>> {
+  const keys = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const declared = row === null ? undefined : config.stores[row.store];
+    if (
+      row === null ||
+      declared === undefined ||
+      filesOf(declared) !== "app" ||
+      !SERVED.has(row.status) ||
+      row.key === undefined
+    ) {
+      continue;
+    }
+    keys.set(row.store, (keys.get(row.store) ?? new Set()).add(row.key));
+  }
+  const links = new Map<string, Map<string, string | null>>();
+  for (const [name, inStore] of keys) {
+    const { app } = appContext(ctx, storeOf(config, name));
+    const ids = [...inStore];
+    const urls = new Map<string, string | null>();
+    for (let i = 0; i < ids.length; i += FILE_URLS_BATCH) {
+      const batch = ids.slice(i, i + FILE_URLS_BATCH);
+      const got = (await app.runQuery(app.handles.fileUrls, {
+        ids: batch,
+      })) as (string | null)[];
+      for (const [j, id] of batch.entries()) urls.set(id, got[j] ?? null);
+    }
+    links.set(name, urls);
+  }
+  return links;
+}
+
+/**
  * A link for each ref, in order. `null` for a ref that is unregistered (for
  * a key-form ref, within its tenant), whose row isn't `ready` (a
  * `replacing` row's new bytes are unverified), or whose row's store the
@@ -208,11 +258,13 @@ async function linksFor(
   // re-run as time passes: `at` is how a long-open page moves on. It comes
   // from the client, so it is clamped to the query's own clock.
   const signedAt = signingTime(o.at, Date.now());
+  const rows: (Doc<"objects"> | null)[] = [];
+  for (const ref of refs) rows.push(await resolveRef(ctx, ref));
+  const prefetched = await appLinks(ctx, config, rows);
   const stores = new Map<string, NamedStore>();
   const signers = new Map<string, Promise<Sign>>();
   const links: (string | null)[] = [];
-  for (const ref of refs) {
-    const row = await resolveRef(ctx, ref);
+  for (const row of rows) {
     if (row === null || !config.stores[row.store]) {
       links.push(null);
       continue;
@@ -230,7 +282,14 @@ async function linksFor(
     const scope = JSON.stringify([row.store, row.tenant ?? null]);
     let signer = signers.get(scope);
     if (!signer) {
-      signer = signerFor(ctx, config, store, row.tenant, { ...o, signedAt });
+      signer = signerFor(
+        ctx,
+        config,
+        store,
+        row.tenant,
+        { ...o, signedAt },
+        prefetched.get(row.store),
+      );
       signers.set(scope, signer);
     }
     links.push(await (await signer)(row.key, overrides));

@@ -23,7 +23,8 @@ export const LISTING_SKEW_MS = 60_000;
 /**
  * Logs that `key`'s bytes in `store` were deleted now: the key's one entry
  * gets this `cleanedAt`. Schedules the sweep if none is pending. Not for
- * Convex stores: they can't be listed, so nothing adopts from them.
+ * stores on the component's own Convex storage: it can't be listed, so
+ * nothing adopts from it (the app's can, so app stores log).
  */
 export async function logCleaned(
   ctx: MutationCtx,

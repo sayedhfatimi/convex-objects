@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { adapterKindOf } from "../../providers/presets.js";
+import { filesOf } from "../../providers/presets.js";
 import { ObjectsError } from "../../shared/types.js";
 import { checkSize } from "../../shared/uploadRules.js";
 import { vObjectRef, vRuntimeConfig } from "../../shared/validators.js";
@@ -247,7 +247,7 @@ export const copyToUrl = action({
     try {
       const src = await side(ctx, s.source, (x) => secrets.push(...x), "read");
       const ifMatch =
-        s.srcEtag === undefined || adapterKindOf(src.config) === "convex"
+        s.srcEtag === undefined || filesOf(src.config) !== "s3"
           ? {}
           : { ifMatch: s.srcEtag };
       const open = async () => {

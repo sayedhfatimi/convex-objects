@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { adapterKindOf } from "../providers/presets.js";
+import { filesOf } from "../providers/presets.js";
 import { capabilityError } from "../providers/s3/errors.js";
 import { assertStoreKey } from "../shared/keys.js";
 import { checkLinkItems, checkNewLinkItem } from "../shared/linkStore.js";
@@ -33,6 +33,7 @@ import {
   mutation,
 } from "./_generated/server.js";
 import {
+  appContext,
   configForRow,
   convexStores,
   type NamedStore,
@@ -40,7 +41,7 @@ import {
   storeOf,
 } from "./config.js";
 import { sweepConvexWrites } from "./orphans.js";
-import { keyHeld, resolveRef, rowsAtKey } from "./queries.js";
+import { keyHeld, keyHeldInFiles, resolveRef, rowsAtKey } from "./queries.js";
 import { openReplacement } from "./replace.js";
 import { isRetired } from "./retired.js";
 import { partPlan, type Signer, signer, signParts } from "./uploadChecks.js";
@@ -160,7 +161,7 @@ export async function insertPending(
   // Every S3 store keys by `keyPrefix + id` by default (`appKeys: false` only
   // refuses app-chosen keys); a Convex row's key is its storage id, known on
   // completion.
-  if (key === undefined && adapterKindOf(store.config) === "s3") {
+  if (key === undefined && filesOf(store.config) === "s3") {
     key = store.config.keyPrefix + id;
     await ctx.db.patch(id, { key });
   }
@@ -219,7 +220,7 @@ export const create = mutation({
     // Any throw below rolls the whole transaction back, row included.
     const { id, key, fresh } = await insertPending(ctx, config.hash, store, {
       ...input,
-      link: adapterKindOf(store.config) === "s3",
+      link: filesOf(store.config) === "s3",
       ...(plainPut ? { plain: true } : {}),
     });
     checkSinglePut(store, input.size);
@@ -469,7 +470,7 @@ export const uploadTarget = mutation({
         `upload ${raw} is past its pendingTtl: start a new upload`,
       );
     }
-    const s3 = adapterKindOf(store.config) === "s3";
+    const s3 = filesOf(store.config) === "s3";
     const pendingExpiresAt = Math.max(
       row.pendingExpiresAt ?? now,
       now + store.config.uploadTtl * 1000,
@@ -649,7 +650,13 @@ export const complete = mutation({
       }
       if (row.replacing !== undefined && upload.replacement) {
         const key = store.adapter.uploadUrl
-          ? await checkStorageId(ctx, row, storageId, row.replacing.startedAt)
+          ? await checkStorageId(
+              ctx,
+              row,
+              store,
+              storageId,
+              row.replacing.startedAt,
+            )
           : row.replacing.key;
         await ctx.db.patch(row._id, {
           replacing: {
@@ -665,7 +672,13 @@ export const complete = mutation({
       }
       const patch: Partial<Doc<"objects">> = { completedBy: "app" };
       if (store.adapter.uploadUrl) {
-        patch.key = await checkStorageId(ctx, row, storageId, row.createdAt);
+        patch.key = await checkStorageId(
+          ctx,
+          row,
+          store,
+          storageId,
+          row.createdAt,
+        );
       }
       await ctx.db.patch(row._id, patch);
       jobs.push(parts === undefined ? { id: row._id } : { id: row._id, parts });
@@ -676,14 +689,16 @@ export const complete = mutation({
 });
 
 /**
- * The storage id a Convex upload reports, checked to be a file of this
- * component that was stored after the upload was created (`since`) and that
- * no live row or open replacement in any Convex store holds: a caller can't
- * claim a file another upload stored, or one that predates its own.
+ * The storage id a Convex upload reports, checked to be a file of the
+ * store's storage (the component's, or the app's) that was stored after the
+ * upload was created (`since`) and that no live row or open replacement in
+ * any store over that storage holds: a caller can't claim a file another
+ * upload stored, or one that predates its own.
  */
 async function checkStorageId(
   ctx: MutationCtx,
   row: Doc<"objects">,
+  store: NamedStore,
   storageId: string | undefined,
   since: number,
 ): Promise<string> {
@@ -691,6 +706,9 @@ async function checkStorageId(
     throw new Error(
       `upload ${row._id} is in Convex store "${row.store}": complete it with its storageId`,
     );
+  }
+  if (filesOf(store.config) === "app") {
+    return await checkAppFile(ctx, row, store, storageId, since);
   }
   const fileId = ctx.db.system.normalizeId("_storage", storageId);
   const file = fileId === null ? null : await ctx.db.system.get(fileId);
@@ -710,6 +728,36 @@ async function checkStorageId(
         `Convex file ${storageId} is already registered in store "${name}"`,
       );
     }
+  }
+  return storageId;
+}
+
+/** `checkStorageId` on an app store: the file is read through the app's `fileMeta`, and held against every app store. */
+async function checkAppFile(
+  ctx: MutationCtx,
+  row: Doc<"objects">,
+  store: NamedStore,
+  storageId: string,
+  since: number,
+): Promise<string> {
+  const meta = await store.adapter.head(appContext(ctx, store), storageId);
+  if (meta === null) {
+    throw new ObjectsError(
+      "NOT_FOUND",
+      `no file with id ${storageId} in the app's storage`,
+    );
+  }
+  if (meta.lastModified < since) {
+    throw new ObjectsError(
+      "KEY_INVALID",
+      `the app's file ${storageId} was stored before upload ${row._id} was created`,
+    );
+  }
+  if (await keyHeldInFiles(ctx, store, storageId)) {
+    throw new ObjectsError(
+      "KEY_TAKEN",
+      `the app's file ${storageId} is already registered in an app store`,
+    );
   }
   return storageId;
 }

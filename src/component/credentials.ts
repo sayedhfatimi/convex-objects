@@ -1,6 +1,6 @@
 import type { FunctionHandle } from "convex/server";
 import { ConvexError } from "convex/values";
-import { adapterKindOf } from "../providers/presets.js";
+import { filesOf } from "../providers/presets.js";
 import { scrub } from "../shared/scrub.js";
 import {
   type CredentialPurpose,
@@ -37,8 +37,9 @@ function isS3Credentials(x: unknown): x is S3Credentials {
  * The app's credentials for one call, from its `credentials` query handle
  * (callable from queries, mutations and actions alike). Used for that call and
  * never stored. Whatever the callback throws is dropped: its message may carry
- * a secret, so `CREDENTIALS` with our own text is all that escapes. A Convex
- * store needs no credentials and gets `null` without a call.
+ * a secret, so `CREDENTIALS` with our own text is all that escapes. A store
+ * on Convex storage (the component's or the app's) needs no credentials and
+ * gets `null` without a call.
  */
 export async function forStore(
   ctx: RunQueryCtx,
@@ -50,7 +51,7 @@ export async function forStore(
   const declared = config.stores[store];
   if (!declared)
     throw new ObjectsError("NOT_FOUND", `unknown store "${store}"`);
-  if (adapterKindOf(declared) === "convex") return null;
+  if (filesOf(declared) !== "s3") return null;
   let result: unknown;
   try {
     result = await (ctx as Pick<QueryCtx, "runQuery">).runQuery(
