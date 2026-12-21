@@ -1,13 +1,17 @@
 import { ObjectsError } from "../shared/types.js";
-import { postToUploadUrl, readFromUrl } from "./convex.js";
+import {
+  objectMetaOf,
+  postToUploadUrl,
+  presignConvexGet,
+  readFromUrl,
+  unsupported,
+} from "./convex.js";
 import { APP_CAPABILITIES } from "./presets.js";
-import { capabilityError } from "./s3/errors.js";
 import { checkStoredHeaders } from "./s3/http.js";
 import type {
   AdapterContext,
   ListedObject,
   ObjectAdapter,
-  ObjectMeta,
   PutBody,
   StorageMeta,
   WriteHeaders,
@@ -63,18 +67,6 @@ async function fileMeta(
   })) as (StorageMeta | null)[];
 }
 
-const metaOf = (meta: StorageMeta | null): ObjectMeta | null =>
-  meta === null
-    ? null
-    : {
-        size: meta.size,
-        etag: meta.sha256,
-        ...(meta.contentType === undefined
-          ? {}
-          : { contentType: meta.contentType }),
-        lastModified: meta.creationTime,
-      };
-
 async function servingUrl(ctx: AdapterContext, id: string): Promise<string> {
   const url = (await fileUrls(ctx, [id]))[0];
   if (url === null || url === undefined) {
@@ -85,12 +77,6 @@ async function servingUrl(ctx: AdapterContext, id: string): Promise<string> {
   }
   return url;
 }
-
-/** An adapter method this store can't offer: throws `CAPABILITY` naming the capability. */
-const unsupported =
-  (capability: string, what: string) => async (): Promise<never> => {
-    throw capabilityError(capability, what);
-  };
 
 export const appAdapter: ObjectAdapter = {
   capabilities: APP_CAPABILITIES,
@@ -103,17 +89,12 @@ export const appAdapter: ObjectAdapter = {
     "a signed upload to a chosen key (use uploadUrl)",
   ),
 
-  async presignGet(ctx, key, o) {
-    if (o.requireExpiry) {
-      throw capabilityError("expiringLinks", "a download link that expires");
-    }
-    return servingUrl(ctx, key);
-  },
+  presignGet: (ctx, key, o) => presignConvexGet(o, () => servingUrl(ctx, key)),
 
   presignPart: unsupported("multipart", "multipart upload"),
 
   async head(ctx, key) {
-    return metaOf((await fileMeta(ctx, [key]))[0] ?? null);
+    return objectMetaOf((await fileMeta(ctx, [key]))[0] ?? null);
   },
 
   async headMany(ctx, keys) {
@@ -123,7 +104,7 @@ export const appAdapter: ObjectAdapter = {
       );
     }
     if (keys.length === 0) return [];
-    return (await fileMeta(ctx, keys)).map(metaOf);
+    return (await fileMeta(ctx, keys)).map(objectMetaOf);
   },
 
   // `ifMatch` needs no check: a Convex file never changes under its id.
