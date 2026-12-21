@@ -32,7 +32,7 @@ import { logCleaned } from "./cleaned.js";
 import { appContext, configForRow } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { enqueueUploaded } from "./hooks.js";
-import { keyHeld, keyHeldInFiles } from "./queries.js";
+import { keyHeld, keyHeldInFiles, namedByCaller } from "./queries.js";
 import { failReplacement } from "./replace.js";
 import { retireKey } from "./retired.js";
 import {
@@ -230,6 +230,7 @@ export function refusal(
  * then HEADs the object. It passes when the object exists, fits `maxSize`
  * and its type's essence is the declared one (`accept`); otherwise its bytes
  * are deleted (or the multipart aborted) and the row fails with the reason.
+ * On an app store the file is left in the app's storage: a caller named it.
  * Provider errors throw, scrubbed, so the pool retries them.
  *
  * A `sweep` run settles an upload nobody reported by its `pendingExpiresAt`
@@ -272,15 +273,18 @@ export const run = internalAction({
       return null;
     }
     const adapter = adapterFor(storeConfig);
+    // On an app store the key is a storage id a caller named (only
+    // `completeUpload` and the sweep queue a run there): it may be any file
+    // of the app's, so a failed upload leaves it where it is (`fail` says
+    // so), and nothing is logged as cleaned.
+    const keep = filesOf(storeConfig) === "app";
     // The key, for the mutation that settles the row to log (`cleaned.ts`),
     // whether or not this run found bytes to delete: a retry after a crash
     // between the delete and that mutation finds none. Logging a key whose
     // bytes stayed does no harm. The component's own storage can't be
     // listed: not its keys.
     const cleaned = (key: string) =>
-      filesOf(storeConfig) === "component"
-        ? {}
-        : { cleaned: { store: name, key } };
+      filesOf(storeConfig) !== "s3" ? {} : { cleaned: { store: name, key } };
     let secrets: string[] = [];
     try {
       const actx = await adapterContext(
@@ -368,7 +372,7 @@ export const run = internalAction({
         });
         if (reason === null) return null;
       }
-      if (meta !== null) await adapter.delete(actx, key);
+      if (meta !== null && !keep) await adapter.delete(actx, key);
       const log = cleaned(key);
       if (sweep) {
         await ctx.runMutation(internal.verify.discard, { id, ...log });
@@ -610,21 +614,23 @@ export async function acceptUpload(
   const row = await ctx.db.get(id);
   if (row === null) return null;
   const upload = awaited(row);
+  const found = await configForRow(ctx, row);
+  // Whether another row holds the key (on the app's storage, in any app
+  // store): its bytes are then that row's.
+  const heldElsewhere = async () =>
+    found === null
+      ? await keyHeld(ctx, row.store, key, id)
+      : await keyHeldInFiles(ctx, found.store, key, id);
   if (upload === null || upload.key !== key) {
     const gone = row.status === "deleting" || row.status === "deleted";
-    return gone && !(await keyHeld(ctx, row.store, key, id))
+    return gone && !(await heldElsewhere())
       ? "the object was deleted while its upload was verified"
       : null;
   }
-  const found = await configForRow(ctx, row);
   // Two rows never claim one key (a Convex file reported for both; on the
   // app's storage, by any app store): the bytes are the other row's, so
   // they are left alone.
-  if (
-    found === null
-      ? await keyHeld(ctx, row.store, key, id)
-      : await keyHeldInFiles(ctx, found.store, key, id)
-  ) {
+  if (await heldElsewhere()) {
     const reason = `key "${key}" is held by another object`;
     if (upload.replacement) await failReplacement(ctx, row, reason, true);
     else await fail(ctx, row, reason, true);
@@ -743,8 +749,10 @@ export async function acceptUpload(
  * per the config it was created under. `bytesGone` says its bytes were
  * deleted or its multipart aborted, so `uploadId` is cleared; otherwise it
  * stays for the failure's cleanup. That cleanup is scheduled now, whatever
- * the upload was (`cleanupNow`). With its config missing, nothing can be
- * released or cleaned up, and the failure says so.
+ * the upload was (`cleanupNow`). A file a caller named on an app store
+ * (`namedByCaller`) is left in the app's storage, and the failure says so.
+ * With its config missing, nothing can be released or cleaned up, and the
+ * failure says so.
  */
 async function fail(
   ctx: MutationCtx,
@@ -753,9 +761,13 @@ async function fail(
   bytesGone: boolean,
 ): Promise<void> {
   const found = await configForRow(ctx, row);
+  // A file a caller named is left where it is: its cleanup keeps it too.
+  const left = namedByCaller(found?.store ?? null, row, "own")
+    ? `; the file ${row.key} was left in the app's storage`
+    : "";
   await ctx.db.patch(row._id, {
     status: "failed",
-    failure: found === null ? `${reason}; ${NOT_CLEANED_UP}` : reason,
+    failure: found === null ? `${reason}; ${NOT_CLEANED_UP}` : reason + left,
     pendingExpiresAt: undefined,
     ...(bytesGone && found !== null ? { uploadId: undefined } : {}),
   });

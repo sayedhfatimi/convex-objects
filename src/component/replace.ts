@@ -33,7 +33,7 @@ import {
   storeOf,
 } from "./config.js";
 import { sweepConvexWrites } from "./orphans.js";
-import { keyHeld, resolveRef, rowsAtKey } from "./queries.js";
+import { keyHeld, namedByCaller, resolveRef, rowsAtKey } from "./queries.js";
 import {
   addStray,
   cleanupNow,
@@ -406,7 +406,9 @@ export const replaceFromAction = action({
  * intact: the row is `ready`, serving it, with the reason in `failure`, and
  * releases what the replacement added (no hook runs). An open multipart is
  * aborted through a stray unless `bytesGone`; a fresh key's bytes are
- * deleted (unless `bytesGone`) and once more when its link expires.
+ * deleted (unless `bytesGone`) and once more when its link expires. A file
+ * a caller named on an app store is left in the app's storage, and the
+ * failure says so.
  */
 export async function failReplacement(
   ctx: MutationCtx,
@@ -450,9 +452,11 @@ export async function failReplacement(
   }
   // The previous version is intact and keeps serving. An open multipart is
   // aborted (kept as a stray until it is); a fresh key's bytes are deleted,
-  // and once more when a link still live for it expires.
+  // and once more when a link still live for it expires, unless a caller
+  // named them (an app store's file, `namedByCaller`): those are left.
   const added: Stray[] = [];
-  if (r?.key !== undefined) {
+  const left = namedByCaller(found?.store ?? null, row, "replacement");
+  if (r?.key !== undefined && !left) {
     if (r.uploadId !== undefined) {
       if (!bytesGone) {
         added.push({
@@ -476,7 +480,7 @@ export async function failReplacement(
   await ctx.db.patch(row._id, {
     ...(row.status === "replacing" ? { status: "ready" as const } : {}),
     replacing: undefined,
-    failure: `the replace failed: ${reason}`,
+    failure: `the replace failed: ${reason}${left ? `; the file ${r?.key} was left in the app's storage` : ""}`,
     ...(added.length > 0 ? { strays } : {}),
   });
   await syncStrayKeys(ctx, row._id);

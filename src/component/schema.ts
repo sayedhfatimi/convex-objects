@@ -93,6 +93,12 @@ export default defineSchema({
         /** When its single-PUT link was signed (as the row's `linkIssuedAt`). */
         linkIssuedAt: v.optional(v.number()),
         completedBy: v.optional(v.union(v.literal("app"), v.literal("sweep"))),
+        /**
+         * `key` is an app store's storage id a caller named
+         * (`completeUpload`), not yet verified: it may be any file of the
+         * app's, so the component never deletes it (`namedByCaller`).
+         */
+        callerNamed: v.optional(v.literal(true)),
       }),
     ),
     /**
