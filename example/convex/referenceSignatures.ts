@@ -30,6 +30,7 @@ import type {
   ProviderMeta,
   PutInput,
   QuotaUsage,
+  RegisterInput,
   ReplaceInput,
   S3Credentials,
   UpdateMetadataInput,
@@ -58,6 +59,8 @@ interface ObjectsMethods {
   uploadTarget(ctx: MutationCtx | ActionCtx, input: UploadTargetInput): Promise<UploadTarget>;
   replace(ctx: MutationCtx | ActionCtx, ref: ObjectRef, input: ReplaceInput): Promise<{ id: ObjectId; target: UploadTarget }>;
   updateMetadata(ctx: MutationCtx | ActionCtx, ref: ObjectRef, input: UpdateMetadataInput): Promise<void>;
+  register(ctx: MutationCtx | ActionCtx, input: RegisterInput): Promise<ObjectId>;
+  forget(ctx: MutationCtx | ActionCtx, ref: ObjectRef): Promise<void>;
   delete(ctx: MutationCtx | ActionCtx, ref: ObjectRef): Promise<void>;
   deleteMany(ctx: MutationCtx | ActionCtx, refs: ObjectRef[]): Promise<void>;
   get(ctx: QueryCtx | MutationCtx | ActionCtx, ref: ObjectRef): Promise<ObjectInfo | null>;
@@ -68,7 +71,7 @@ interface ObjectsMethods {
   put(ctx: ActionCtx, input: PutInput): Promise<ObjectId>;
   read(ctx: ActionCtx, ref: ObjectRef, opts?: { range?: [number, number] }): Promise<{ url: string; headers: Record<string, string> } | null>;
   head(ctx: ActionCtx, ref: ObjectRef): Promise<ProviderMeta | null>;
-  listProvider(ctx: ActionCtx, input: ListProviderInput): Promise<{ items: { key: string; size: number; etag: string; lastModified: number }[]; cursor?: string }>;
+  listProvider(ctx: ActionCtx, input: ListProviderInput): Promise<{ items: { key: string; size: number; etag: string; lastModified: number; contentType?: string }[]; cursor?: string }>;
   check(ctx: ActionCtx, input: CheckInput): Promise<CheckReport>;
   copy(ctx: MutationCtx | ActionCtx, input: CopyInput): Promise<string>;
   move(ctx: MutationCtx | ActionCtx, input: MoveInput): Promise<string>;

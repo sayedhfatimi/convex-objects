@@ -132,6 +132,7 @@ export function toInfo(row: Doc<"objects">): ObjectInfo {
     "expiresAt",
     "deletedAt",
     "failure",
+    "forgotten",
   ] as const;
   for (const field of optional) {
     if (row[field] !== undefined) {

@@ -170,6 +170,18 @@ export const remove = mutation({
   },
 });
 
+/**
+ * Lets the register go of an object without touching its bytes: a tombstone
+ * whose file stays where it is. Not implemented yet.
+ */
+export const forget = mutation({
+  args: { config: vRuntimeConfig, ref: vObjectRef },
+  returns: v.null(),
+  handler: async () => {
+    throw new Error("forget is not implemented yet");
+  },
+});
+
 export const vWork = v.object({
   key: v.string(),
   uploadId: v.optional(v.string()),

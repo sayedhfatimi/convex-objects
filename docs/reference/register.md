@@ -1,6 +1,6 @@
 # The register
 
-Read what the register holds about objects, change an object's metadata, and delete objects. Every method here is on `Objects`; construct it as described in [Objects client](objects-client.md#objects). Types are in [Types](types.md).
+Read what the register holds about objects, change an object's metadata, register a file already in your app's storage, and delete objects or let the register forget them. Every method here is on `Objects`; construct it as described in [Objects client](objects-client.md#objects). Types are in [Types](types.md).
 
 The register is the component's table of every object: its store, key, owner, tenant, status, size and type. These methods read and write the register; none of them returns a link (see [Downloads](downloads.md)) or reads the provider (see [Server-side](server-side.md)).
 
@@ -271,6 +271,59 @@ export const keepFile = mutation({
 ```
 
 **See also:** [`ObjectInfo`](types.md#objectinfo), [Adoption](../adoption.md#adopt-what-is-already-there), [Expiry](../housekeeping.md#expiry).
+
+## `register`
+
+```ts
+register(ctx: MutationCtx | ActionCtx, input: RegisterInput): Promise<ObjectId>;
+```
+
+Register a file that is already in your app's own Convex storage, under its storage id, from your own upload code. It works from a mutation or an action, on `app` stores only.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `input` ([`RegisterInput`](types.md#registerinput)), required. Its fields:
+  - `store` (`string`), required. An `app` store's name.
+  - `key` (`string`), required. The file's storage id.
+  - `owner` (`string`), required. From your own authorisation, never from client arguments.
+  - `tenant` (`string`), optional.
+  - `metadata` (`Record<string, unknown>`), optional. Your own data.
+  - `expiresAt` (`number`), optional. When the object is deleted, in epoch milliseconds.
+
+**Returns:** `Promise<ObjectId>`: the new object's id.
+
+**Behaviour:**
+
+- The object is `ready` at once, with `origin: "adopted"`: its `size`, `etag` (the file's `sha256`) and `contentType` are the file's own, and `readyAt` is the file's creation time. No `onUploaded` runs.
+- Everything is checked before anything is written, and a refusal never deletes the file: an unknown store (`NOT_FOUND`), a store that is not an `app` store (`CAPABILITY`, capability `register`), a bad `expiresAt`, a storage id that names no file (`NOT_FOUND`), a file another object already holds (`KEY_TAKEN`), a file over the store's `maxSize` (`TOO_LARGE`) or of a type outside its `accept` (`TYPE_REFUSED`), and a quota that would be passed (`QUOTA`).
+- Registering a storage id claims that file for the owner you name: the component can't tell whose file an id is. Take the id from a file your own code just stored, never from a client's arguments.
+
+**See also:** [`forget`](#forget), [`adopt`](jobs.md#adopt), [`completeUpload`](uploads.md#completeupload).
+
+## `forget`
+
+```ts
+forget(ctx: MutationCtx | ActionCtx, ref: ObjectRef): Promise<void>;
+```
+
+Let the register go of an object without touching its file. It works from a mutation or an action, on every store.
+
+**Parameters:**
+
+- `ctx` (`MutationCtx | ActionCtx`), required.
+- `ref` ([`ObjectRef`](types.md#objectref)), required. The object, by id or `{ store, key, tenant? }`.
+
+**Returns:** `Promise<void>`.
+
+**Behaviour:**
+
+- A `ready` object becomes a tombstone (`deleted`) at once, with `forgotten: true` ([`ObjectInfo`](types.md#objectinfo)), kept for the store's [`tombstoneRetention`](stores.md#storestombstoneretention). Its quota share is released. Nothing is deleted at the provider, and no [`onDeleted`](hooks.md#ondeleted) runs: the bytes are still there, and an adoption may register them again.
+- An unregistered ref, and an object already `deleted`, are left alone.
+- An object that is `pending`, `replacing` or `deleting`, has an open replacement or a type change in progress, or is `failed` with its cleanup still owed, is refused with `NOT_READY`.
+- Its key is free again once it is a tombstone, except on an `immutable` store, which keeps it taken.
+
+**See also:** [`delete`](#delete), [`register`](#register).
 
 ## `delete`
 

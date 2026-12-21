@@ -15,9 +15,11 @@ import { resolveTarget } from "../providers/s3/target.js";
 import { assertSafeKey } from "../shared/keys.js";
 import { checkLinkItems, storeNamed } from "../shared/linkStore.js";
 import {
+  type AppStorageHandles,
   type CheckReport,
   type CredentialPurpose,
   type DeletedEvent,
+  type FileMeta,
   type JobItem,
   type JobItemStatus,
   type JobStatus,
@@ -36,7 +38,9 @@ import {
 import { parseDuration, parseSize } from "../shared/units.js";
 import { vCredentialPurpose } from "../shared/validators.js";
 
+export { APP_CAPABILITIES } from "../providers/presets.js";
 export type {
+  AppStorageHandles,
   Capabilities,
   CheckName,
   CheckReport,
@@ -44,6 +48,7 @@ export type {
   CredentialPurpose,
   DeletedEvent,
   ErrorCode,
+  FileMeta,
   JobItem,
   JobItemStatus,
   JobKind,
@@ -67,11 +72,13 @@ export { ObjectsError } from "../shared/types.js";
 export {
   vCredentialPurpose,
   vDeletedEvent,
+  vFileMeta,
   vObjectInfo,
   vObjectRef,
   vUploadedEvent,
   vUploadTarget,
 } from "../shared/validators.js";
+export { appStorageFunctions } from "./appStorage.js";
 
 /** A size: bytes, or a string such as `"2 GB"` (10⁹) or `"16 MiB"` (2²⁰). */
 export type Size = number | string;
@@ -100,6 +107,7 @@ export type StoreInput = Omit<
   | "multipartThreshold"
   | "partSize"
   | "streamCopyMax"
+  | "appStorage"
 > & {
   keyPrefix?: string;
   maxSize?: Size;
@@ -134,6 +142,43 @@ export const credentialsArgs = {
   purpose: vCredentialPurpose,
 };
 
+/**
+ * The app's five storage functions, as `appStorageFunctions()` mounts them:
+ * pass `internal.<module>` of the module that exports them.
+ */
+export type AppStorageApi = {
+  uploadUrl: FunctionReference<
+    "mutation",
+    "internal",
+    Record<string, never>,
+    string
+  >;
+  fileUrls: FunctionReference<
+    "query",
+    "internal",
+    { ids: string[] },
+    (string | null)[]
+  >;
+  fileMeta: FunctionReference<
+    "query",
+    "internal",
+    { ids: string[] },
+    (FileMeta | null)[]
+  >;
+  filePage: FunctionReference<
+    "query",
+    "internal",
+    { cursor: string | null; numItems: number },
+    { files: (FileMeta & { id: string })[]; cursor: string | null }
+  >;
+  deleteFiles: FunctionReference<
+    "mutation",
+    "internal",
+    { ids: string[] },
+    null
+  >;
+};
+
 export type ObjectsOptions = {
   /**
    * The app's internal **query** returning the credentials for
@@ -150,6 +195,24 @@ export type ObjectsOptions = {
   stores: Record<string, StoreInput>;
   onUploaded?: FunctionReference<"mutation", "internal", UploadedEvent, null>;
   onDeleted?: FunctionReference<"mutation", "internal", DeletedEvent, null>;
+  /**
+   * The functions `appStorageFunctions()` mounts, for stores with provider
+   * `app`; required when one is declared, and left out otherwise.
+   */
+  appStorage?: AppStorageApi;
+};
+
+/** A file already in the app's storage, to register under its storage id. */
+export type RegisterInput = {
+  store: string;
+  /** The file's storage id. */
+  key: string;
+  /** From the app's own authorisation, never from client arguments. */
+  owner: string;
+  tenant?: string;
+  metadata?: Record<string, unknown>;
+  /** When the object is deleted (ms since the epoch). */
+  expiresAt?: number;
 };
 
 export type CreateUploadInput = {
@@ -549,10 +612,12 @@ function parseStore(name: string, input: StoreInput): StoreConfig {
   });
 
   const caps = wrap(() => capabilitiesOf(store));
-  const convex = store.provider === "convex";
+  const convex = store.provider === "convex" || store.provider === "app";
   if (convex && store.keyPrefix !== "") {
     fail(
-      "keyPrefix must be empty for provider convex (Convex chooses its own keys)",
+      store.provider === "app"
+        ? "keyPrefix must be empty for provider app (Convex chooses its own keys)"
+        : "keyPrefix must be empty for provider convex (Convex chooses its own keys)",
     );
   }
   if (store.keyPrefix !== "") {
@@ -639,6 +704,13 @@ export class Objects {
         parseStore(name, s),
       ]),
     );
+    for (const [name, store] of Object.entries(this.stores)) {
+      if (store.provider === "app" && options.appStorage === undefined) {
+        throw new Error(
+          `store ${name}: provider app needs the appStorage option (the functions appStorageFunctions() mounts)`,
+        );
+      }
+    }
   }
 
   /** The per-call config the component records; it never carries credentials. */
@@ -648,12 +720,35 @@ export class Objects {
       createFunctionHandle(ref as never) as Promise<string>;
     const o = this.options;
     const config: Omit<RuntimeConfig, "hash"> = {
-      stores: this.stores,
+      stores: await this.storesWithHandles(h),
       credentialsHandle: await h(o.credentials),
       ...(o.onUploaded ? { onUploadedHandle: await h(o.onUploaded) } : {}),
       ...(o.onDeleted ? { onDeletedHandle: await h(o.onDeleted) } : {}),
     };
     return { ...config, hash: await sha256Hex(canonical(config)) };
+  }
+
+  /** The stores, each `app` store with the handles of the app's storage functions (created per call, as `credentialsHandle` is). */
+  private async storesWithHandles(
+    h: (
+      ref: FunctionReference<"query" | "mutation", "internal">,
+    ) => Promise<string>,
+  ): Promise<Record<string, StoreConfig>> {
+    const api = this.options.appStorage;
+    if (api === undefined) return this.stores;
+    const handles: AppStorageHandles = {
+      uploadUrl: await h(api.uploadUrl),
+      fileUrls: await h(api.fileUrls),
+      fileMeta: await h(api.fileMeta),
+      filePage: await h(api.filePage),
+      deleteFiles: await h(api.deleteFiles),
+    };
+    return Object.fromEntries(
+      Object.entries(this.stores).map(([name, store]) => [
+        name,
+        store.provider === "app" ? { ...store, appStorage: handles } : store,
+      ]),
+    );
   }
 
   /**
@@ -695,7 +790,9 @@ export class Objects {
   /** Whether an upload goes multipart: an S3 store past its threshold, or past its single-PUT limit. */
   private isMultipart(input: CreateUploadInput): boolean {
     const store = this.stores[input.store];
-    if (!store || store.provider === "convex") return false;
+    if (!store || store.provider === "convex" || store.provider === "app") {
+      return false;
+    }
     const caps = capabilitiesOf(store);
     return (
       caps.multipart !== false &&
@@ -889,6 +986,29 @@ export class Objects {
   }
 
   /**
+   * Registers a file already in the app's own storage, under its storage id,
+   * and returns the new object's id. Not implemented yet.
+   */
+  async register(ctx: RunMutationCtx, input: RegisterInput): Promise<ObjectId> {
+    const id = await asMutation(ctx).runMutation(
+      this.component.objects.register,
+      { config: await this.config(), ...input },
+    );
+    return id as ObjectId;
+  }
+
+  /**
+   * Lets the register go of an object and leaves its file where it is. Not
+   * implemented yet.
+   */
+  async forget(ctx: RunMutationCtx, ref: ObjectRef): Promise<void> {
+    await asMutation(ctx).runMutation(this.component.deletes.forget, {
+      config: await this.config(),
+      ref,
+    });
+  }
+
+  /**
    * As `delete` for many refs. One mutation takes at most 500; from an
    * action a longer list is split into mutations of 500.
    */
@@ -1065,7 +1185,13 @@ export class Objects {
     ctx: ActionCtx,
     input: ListProviderInput,
   ): Promise<{
-    items: { key: string; size: number; etag: string; lastModified: number }[];
+    items: {
+      key: string;
+      size: number;
+      etag: string;
+      lastModified: number;
+      contentType?: string;
+    }[];
     cursor?: string;
   }> {
     return await ctx.runAction(this.component.server.list, {

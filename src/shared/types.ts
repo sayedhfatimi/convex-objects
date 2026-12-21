@@ -23,7 +23,8 @@ export type ProviderName =
   | "railway"
   | "gcs"
   | "custom"
-  | "convex";
+  | "convex"
+  | "app";
 
 export type ObjectStatus =
   | "pending"
@@ -76,6 +77,29 @@ export type ScopeUsage = { bytes: number; count: number; limits: Limits };
 /** What `usage` reports: one entry per scope the store's `quota` declares. */
 export type QuotaUsage = { owner?: ScopeUsage; tenant?: ScopeUsage };
 
+/**
+ * The handles of the five functions `appStorageFunctions()` mounts in the
+ * app, as `createFunctionHandle` makes them. They ride on an `app` store's
+ * config, so background work reaches the app's file storage as it reaches
+ * its `credentials` query.
+ */
+export type AppStorageHandles = {
+  uploadUrl: string;
+  fileUrls: string;
+  fileMeta: string;
+  filePage: string;
+  deleteFiles: string;
+};
+
+/** A file in the app's own Convex storage, as its `_storage` row says. */
+export type FileMeta = {
+  size: number;
+  sha256: string;
+  contentType?: string;
+  /** `_creationTime`, milliseconds. */
+  creationTime: number;
+};
+
 /** A store's settings after parsing: sizes in bytes, durations in seconds. */
 export type StoreConfig = {
   provider: ProviderName;
@@ -102,6 +126,8 @@ export type StoreConfig = {
   partSize: number;
   streamCopyMax: number;
   capabilities?: Partial<Capabilities>;
+  /** An `app` store's functions in the app; the client fills it in, a declaration can't. */
+  appStorage?: AppStorageHandles;
 };
 
 export type RuntimeConfig = {
@@ -188,6 +214,8 @@ export type ObjectInfo = {
   expiresAt?: number;
   deletedAt?: number;
   failure?: string;
+  /** Set on a tombstone `forget` made: the file was left where it is. */
+  forgotten?: true;
 };
 
 /** What the app's `onUploaded` hook receives (through the `callbacks` pool). */

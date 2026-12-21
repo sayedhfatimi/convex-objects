@@ -3,6 +3,7 @@ import type { StoreConfig } from "../shared/types.js";
 import { convexAdapter } from "./convex.js";
 import { createFakeAdapter } from "./fake.js";
 import {
+  APP_CAPABILITIES,
   adapterKindOf,
   capabilitiesOf,
   FULL_CAPABILITIES,
@@ -157,6 +158,18 @@ describe("capabilitiesOf", () => {
       expiringLinks: false,
     });
   });
+  test("app is convex storage that can list and delete in batches", () => {
+    const app = capabilitiesOf(store({ provider: "app" }));
+    expect(app).toBe(APP_CAPABILITIES);
+    expect(app).toEqual({
+      ...capabilitiesOf(store({ provider: "convex" })),
+      list: true,
+      batchDelete: true,
+    });
+    expect(() =>
+      capabilitiesOf(store({ provider: "app", capabilities: { list: false } })),
+    ).toThrow(/only allowed for provider custom/);
+  });
   test("custom accepts an override; other providers throw", () => {
     expect(
       capabilitiesOf(
@@ -179,6 +192,7 @@ describe("capabilitiesOf", () => {
   test("adapterKindOf maps convex to convex and the rest to s3", () => {
     expect(adapterKindOf(store({ provider: "convex" }))).toBe("convex");
     expect(adapterKindOf(store({ provider: "r2" }))).toBe("s3");
+    expect(adapterKindOf(store({ provider: "app" }))).toBe("app");
   });
   test("FULL_CAPABILITIES enables everything", () => {
     expect(FULL_CAPABILITIES.list && FULL_CAPABILITIES.batchDelete).toBe(true);

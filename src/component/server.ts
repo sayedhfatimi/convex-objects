@@ -535,6 +535,7 @@ export const list = action({
         size: v.number(),
         etag: v.string(),
         lastModified: v.number(),
+        contentType: v.optional(v.string()),
       }),
     ),
     cursor: v.optional(v.string()),

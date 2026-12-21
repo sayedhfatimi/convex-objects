@@ -6,7 +6,7 @@ The exact contract of `@sayedhfatimi/convex-objects`: the `Objects` client class
 
 The public API is whatever the `exports` map in `package.json` exposes:
 
-- `@sayedhfatimi/convex-objects`: the `Objects` class, `ObjectsOptions`, `StoreInput` and the other exported types, `ObjectsError`, `envCredentials`, and the validators (`credentialsArgs`, `vCredentialPurpose`, `vUploadedEvent`, `vDeletedEvent`, `vObjectInfo`, `vObjectRef`, `vUploadTarget`).
+- `@sayedhfatimi/convex-objects`: the `Objects` class, `ObjectsOptions`, `StoreInput` and the other exported types, `ObjectsError`, `envCredentials`, `appStorageFunctions`, `APP_CAPABILITIES`, and the validators (`credentialsArgs`, `vCredentialPurpose`, `vUploadedEvent`, `vDeletedEvent`, `vFileMeta`, `vObjectInfo`, `vObjectRef`, `vUploadTarget`).
 - `@sayedhfatimi/convex-objects/react`: `uploadTo`, `useUpload`, `useTimeBucket` and their types `UploadOptions`, `UploadResult` and `UploadState`. It needs React 18 or 19.
 - `@sayedhfatimi/convex-objects/convex.config` (also importable as `@sayedhfatimi/convex-objects/convex.config.js`): the default export you pass to `app.use`.
 - `@sayedhfatimi/convex-objects/_generated/component.js`: the `ComponentApi` type, which is what `new Objects(...)` takes as its first argument.
@@ -26,6 +26,8 @@ Each method of `Objects` takes a Convex `ctx` as its first argument. A method th
 | `uploadTarget`   | mutation or action        |
 | `replace`        | mutation or action        |
 | `updateMetadata` | mutation or action        |
+| `register`       | mutation or action        |
+| `forget`         | mutation or action        |
 | `delete`         | mutation or action        |
 | `deleteMany`     | mutation or action        |
 | `get`            | query, mutation or action |
@@ -80,16 +82,16 @@ Each entry is a heading with the bare public name, such as `createUpload`, `stor
 
 ## Index
 
-- [Objects client](objects-client.md): the `Objects` constructor, `component`, `options` and the `stores` option.
+- [Objects client](objects-client.md): the `Objects` constructor, `component`, `options`, and the `stores` and `appStorage` options.
 - [Stores](stores.md): every field of a store declaration, `stores.<field>`.
 - [Mounting](mounting.md): `convex.config` and the `ComponentApi` type.
 - [Uploads](uploads.md): `createUpload`, `uploadLinks`, `uploadTarget`, `completeUpload` and `replace`.
 - [Downloads](downloads.md): `downloadUrl`, `downloadUrls` and `publicUrl`.
-- [The register](register.md): `get`, `getByKey`, `list`, `listPrefix`, `usage`, `updateMetadata`, `delete` and `deleteMany`.
+- [The register](register.md): `get`, `getByKey`, `list`, `listPrefix`, `usage`, `updateMetadata`, `register`, `forget`, `delete` and `deleteMany`.
 - [Server-side](server-side.md): `put`, `read`, `head`, `listProvider` and `deletePrefix`.
 - [Jobs](jobs.md): `copy`, `move`, `copyToUrl`, `restoreFromUrl`, `createFromUrl`, `adopt`, `reconcile`, `job` and `jobItems`.
 - [Bucket check](check.md): `check`.
-- [Hooks and callbacks](hooks.md): `credentials`, `onUploaded`, `onDeleted`, `envCredentials` and `credentialsArgs`.
+- [Hooks and callbacks](hooks.md): `credentials`, `onUploaded`, `onDeleted`, `envCredentials`, `credentialsArgs` and `appStorageFunctions`.
 - [React](react.md): `uploadTo`, `useUpload` and `useTimeBucket`.
 - [Types](types.md): every exported type, `ObjectsError` and the validators (`credentialsArgs` is with the hooks).
 - [Testing](testing.md): `register` and the default export of `@sayedhfatimi/convex-objects/test`.

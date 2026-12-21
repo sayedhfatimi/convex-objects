@@ -13,7 +13,7 @@ provider: ProviderName;
 The preset the store uses: its endpoint pattern, addressing, region default and capabilities.
 
 - Required, no default.
-- One of `"s3"`, `"r2"`, `"b2"`, `"minio"`, `"maxio"`, `"spaces"`, `"wasabi"`, `"railway"`, `"gcs"`, `"custom"` or `"convex"`. `"convex"` is this deployment's own file storage: no bucket, no credentials, and keys the component can't choose.
+- One of `"s3"`, `"r2"`, `"b2"`, `"minio"`, `"maxio"`, `"spaces"`, `"wasabi"`, `"railway"`, `"gcs"`, `"custom"`, `"convex"` or `"app"`. `"convex"` is the component's own Convex file storage: no bucket, no credentials, and keys the component can't choose. `"app"` is your app's own Convex file storage, reached through the [`appStorage`](objects-client.md#appstorage) option: no bucket, no credentials, no `keyPrefix`, no `cacheControl`, and keys that are the app's storage ids; its capabilities are [`APP_CAPABILITIES`](types.md#app_capabilities).
 - Asking a store for something its provider can't do throws `CAPABILITY` at the call, naming the capability.
 
 **See also:** [`ProviderName`](types.md#providername), [Capabilities](../providers/README.md).

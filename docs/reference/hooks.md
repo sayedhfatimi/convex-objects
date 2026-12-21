@@ -54,6 +54,8 @@ export const credentials = internalQuery({
 
 **See also:** [`envCredentials`](#envcredentials), [Credentials and the security model](../security.md), [The credentials query](../what-your-app-writes.md#the-credentials-query).
 
+The fourth function set, [`appStorageFunctions`](#appstoragefunctions), is for stores on your app's own file storage: it builds five functions at once, passed as one option.
+
 ## `onUploaded`
 
 ```ts
@@ -210,3 +212,38 @@ export const credentialsArgs = {
 The Convex validators of your `credentials` query's arguments: pass it as `args` to `internalQuery`, and the query's reference fits the [`credentials`](#credentials) option with no cast. It validates a [`CredentialsArgs`](types.md#credentialsargs). The example under [`credentials`](#credentials) uses it.
 
 **See also:** [`credentials`](#credentials), [`vCredentialPurpose`](types.md#vcredentialpurpose).
+
+## `appStorageFunctions`
+
+```ts
+export function appStorageFunctions() {
+```
+
+Build the five internal functions the `app` provider calls to reach your app's own Convex file storage. Export them from one module of your `convex/` folder and pass `internal.<module>` as the [`appStorage`](objects-client.md#appstorage) option. It needs no Convex `ctx` itself, and makes a new set of functions on every call.
+
+**Parameters:** none.
+
+**Returns:** an object of five internal functions, built with `internalMutationGeneric` and `internalQueryGeneric`:
+
+| Function      | Kind     | Arguments                                                 | Returns                                                                                                                      |
+| ------------- | -------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `uploadUrl`   | mutation | none                                                      | `string`: a fresh upload URL (`ctx.storage.generateUploadUrl()`)                                                             |
+| `fileUrls`    | query    | `{ ids: string[] }`, at most 500                          | `(string \| null)[]`: the serving URL of each file, `null` for an id that names no file of this app                          |
+| `fileMeta`    | query    | `{ ids: string[] }`, at most 500                          | `(FileMeta \| null)[]`: each file's details, `null` for an id that names no file                                             |
+| `filePage`    | query    | `{ cursor: string \| null, numItems: number }`, 1 to 1000 | `{ files, cursor }`: a page of files in creation order, each a `FileMeta` with its `id`; `cursor` is `null` on the last page |
+| `deleteFiles` | mutation | `{ ids: string[] }`, at most 100                          | `null`: each id that names a file is deleted; the others are skipped                                                         |
+
+**Errors:**
+
+- `too many ids:`: `fileUrls`, `fileMeta` or `deleteFiles` got more ids than its limit. A plain `Error`. The message reads `too many ids: <function> takes at most <limit>, got <count>`.
+- `filePage takes numItems from 1 to`: `numItems` is not a whole number from 1 to 1000. A plain `Error`.
+
+**Behaviour:**
+
+- These are not public names: they have no entries of their own, as they are called by the component and not by your code. Their [`FileMeta`](types.md#filemeta) results are validated with [`vFileMeta`](types.md#vfilemeta).
+- `filePage` pages the `_storage` system table, which Convex allows once per query, so the component calls it from actions only.
+- Export them from one module, for example `export const { uploadUrl, fileUrls, fileMeta, filePage, deleteFiles } = appStorageFunctions();` in `convex/appStorage.ts`, and pass `internal.appStorage`.
+- Keep the module's path: the component records the functions' handles with each object's configuration, and background work calls them later, as it calls [`credentials`](#credentials).
+- Mount the functions once per app's storage: the component treats every `app` store it knows as one set of files.
+
+**See also:** [`appStorage`](objects-client.md#appstorage), [`AppStorageApi`](types.md#appstorageapi), [`register`](register.md#register).

@@ -18,8 +18,10 @@ export function resolveTarget(
   creds: S3Credentials,
   name = "?",
 ): S3Target {
-  if (store.provider === "convex") {
-    throw new Error(`store ${name}: provider convex has no S3 target`);
+  if (store.provider === "convex" || store.provider === "app") {
+    throw new Error(
+      `store ${name}: provider ${store.provider} has no S3 target`,
+    );
   }
   const preset = PRESETS[store.provider];
   const fail = (what: string): never => {

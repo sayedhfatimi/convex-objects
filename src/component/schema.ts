@@ -54,6 +54,8 @@ export default defineSchema({
     expiresAt: v.optional(v.number()),
     deletedAt: v.optional(v.number()),
     failure: v.optional(v.string()),
+    /** `forget` made this tombstone: the file stays where it is. */
+    forgotten: v.optional(v.literal(true)),
     completedBy: v.optional(v.union(v.literal("app"), v.literal("sweep"))),
     /** The `verify` pool's job for this upload, while one is queued or ran. */
     verifyWorkId: v.optional(v.string()),
@@ -156,7 +158,9 @@ export default defineSchema({
     // `verify.finished` finds the row its job verified.
     .index("by_verifyWorkId", ["verifyWorkId"])
     // An open replacement holds its key too: no other upload may take it.
-    .index("by_store_replacing_key", ["store", "replacing.key"]),
+    .index("by_store_replacing_key", ["store", "replacing.key"])
+    // The earliest open replacement, for adoption's in-flight skip on app stores.
+    .index("by_store_replacing_started", ["store", "replacing.startedAt"]),
 
   /**
    * One row per key a row's `strays` still owe a provider delete (kept in
@@ -249,6 +253,12 @@ export default defineSchema({
     cursor: v.optional(v.string()),
     /** Adoption: the last register key its merge with the listing has passed. */
     after: v.optional(v.string()),
+    /**
+     * Adoption on an app store: `"list"` while the listing is read, then
+     * `"missing"` while the register is checked for files that are gone.
+     * Absent means `"list"`.
+     */
+    phase: v.optional(v.union(v.literal("list"), v.literal("missing"))),
     /** A prefix delete has read its whole register range. */
     scanned: v.optional(v.boolean()),
     error: v.optional(v.string()),

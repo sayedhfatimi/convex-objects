@@ -30,6 +30,7 @@ import type * as objects from "../objects.js";
 import type * as orphans from "../orphans.js";
 import type * as queries from "../queries.js";
 import type * as replace from "../replace.js";
+import type * as retired from "../retired.js";
 import type * as server from "../server.js";
 import type * as storage from "../storage.js";
 import type * as strays from "../strays.js";
@@ -68,6 +69,7 @@ const fullApi: ApiFromModules<{
   orphans: typeof orphans;
   queries: typeof queries;
   replace: typeof replace;
+  retired: typeof retired;
   server: typeof server;
   storage: typeof storage;
   strays: typeof strays;

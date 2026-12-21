@@ -156,7 +156,7 @@ export const providerView = internalAction({
 ## `listProvider`
 
 ```ts
-listProvider(ctx: ActionCtx, input: ListProviderInput): Promise<{ items: { key: string; size: number; etag: string; lastModified: number }[]; cursor?: string }>;
+listProvider(ctx: ActionCtx, input: ListProviderInput): Promise<{ items: { key: string; size: number; etag: string; lastModified: number; contentType?: string }[]; cursor?: string }>;
 ```
 
 One page of what the provider holds under a prefix, registered or not. It needs an action.
@@ -170,7 +170,7 @@ One page of what the provider holds under a prefix, registered or not. It needs 
   - `cursor` (`string`), optional. The `cursor` of the previous page. Without it, the first page.
   - `limit` (`number`), default `1000`. The most keys in the page, a whole number from 1 to 1000.
 
-**Returns:** a page: `items`, each a key with its `size` in bytes, `etag` and `lastModified` (epoch milliseconds), and a `cursor` for the next page, absent on the last.
+**Returns:** a page: `items`, each a key with its `size` in bytes, `etag` and `lastModified` (epoch milliseconds), and its `contentType` where the provider's listing says it (an `app` store's files do; S3 listings do not), and a `cursor` for the next page, absent on the last.
 
 **Errors:**
 
@@ -178,7 +178,7 @@ One page of what the provider holds under a prefix, registered or not. It needs 
 - `invalid prefix: not well-formed`: `prefix` holds a lone surrogate (it is not well-formed Unicode), which no key may hold. The code is `KEY_INVALID`.
 - `invalid prefix: "`: `prefix` is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
 - `limit must be a whole number from 1 to`: `limit` is out of range. A plain `Error`.
-- `is not supported by this store`: the store is on Convex storage, which can't list. The code is `CAPABILITY`, with `data.capability` `list`.
+- `is not supported by this store`: the store is on the component's own Convex storage (`provider: "convex"`), which can't list. The code is `CAPABILITY`, with `data.capability` `list`.
 - `credentials callback failed`: as for `read`. The code is `CREDENTIALS`.
 
 **Behaviour:**

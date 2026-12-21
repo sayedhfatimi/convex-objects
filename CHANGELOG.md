@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A store provider `app`: files in the app's own Convex file storage, reached through the five internal functions `appStorageFunctions()` builds and the new `appStorage` option. This is the contract only; the behaviour lands in the commits that follow.
+  - `appStorageFunctions()`, `AppStorageApi`, `AppStorageHandles`, `FileMeta`, `vFileMeta` and `APP_CAPABILITIES` (`list` and `batchDelete` on top of Convex storage's capabilities).
+  - `register` and `forget` on `Objects`, and `forgotten` on `ObjectInfo`.
+  - `provider: "app"` in `ProviderName`; an `app` store needs an empty `keyPrefix`, no `cacheControl`, and the `appStorage` option (`new Objects` throws without it).
+  - Provider listings (`listProvider`, `server.list`) carry each item's `contentType` where the provider says it.
+
 ## 0.3.3 — 2026-12-17
 
 ### Fixed
