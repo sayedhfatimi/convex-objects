@@ -15,8 +15,9 @@ The preset the store uses: its endpoint pattern, addressing, region default and 
 - Required, no default.
 - One of `"s3"`, `"r2"`, `"b2"`, `"minio"`, `"maxio"`, `"spaces"`, `"wasabi"`, `"railway"`, `"gcs"`, `"custom"`, `"convex"` or `"app"`. `"convex"` is the component's own Convex file storage: no bucket, no credentials, and keys the component can't choose. `"app"` is your app's own Convex file storage, reached through the [`appStorage`](objects-client.md#appstorage) option: no bucket, no credentials, no `keyPrefix`, no `cacheControl`, and keys that are the app's storage ids; its capabilities are [`APP_CAPABILITIES`](types.md#app_capabilities).
 - Asking a store for something its provider can't do throws `CAPABILITY` at the call, naming the capability.
+- **One mount per app's storage.** Declare `app` stores in one mount of the component only. A mount's `app` stores share one key space, so a storage id is held by at most one object across them; two mounts keep separate registers, and each could register, and delete, the same file.
 
-**See also:** [`ProviderName`](types.md#providername), [Capabilities](../providers/README.md).
+**See also:** [`ProviderName`](types.md#providername), [Capabilities](../providers/README.md), [Your app's own file storage](../get-started/app-storage.md).
 
 ## `stores.bucket`
 
@@ -92,7 +93,7 @@ keyPrefix?: string;
 The part of the bucket the store owns. Every key the store registers starts with it.
 
 - Default `""`, the whole bucket.
-- It must be empty or end with `/`, and pass the key rules; a `convex` store must leave it empty. The constructor throws otherwise.
+- It must be empty or end with `/`, and pass the key rules; a `convex` or `app` store must leave it empty. The constructor throws otherwise.
 - A key the component chooses is `keyPrefix` followed by the object's id. A key your app chooses must start with it, or the call throws `KEY_INVALID`. So must every prefix passed to `listProvider`, `adopt`, `reconcile`, `deletePrefix` and a copy's `to.keyPrefix`.
 
 **See also:** [Keys](../uploads.md#keys).

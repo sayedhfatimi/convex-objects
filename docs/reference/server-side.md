@@ -34,6 +34,7 @@ Write a small body and register it in one step, returning its id once it is `rea
 - `is verifying its replacement`: `key` is registered for the tenant to an object whose replacement is being verified. The code is `NOT_READY`.
 - `a content type change is in progress`: `key` is registered for the tenant to an object whose type change through [`updateMetadata`](register.md#updatemetadata) is still queued or running. The code is `NOT_READY`.
 - `is already registered in store`: `key` is held in the store by another tenant's object, or still owed a provider delete, or is the key the component chose for one of your objects (a `put` replaces only at a key your app chose: replace that object with [`replace`](uploads.md#replace) instead). The code is `KEY_TAKEN`.
+- `is held by another object`: on an `app` store, another object came to hold the file this call wrote before the call could record it (a caller completed an upload with the new file's storage id). The code is `KEY_TAKEN`; the object is `failed`, and the file is left to the object that holds it.
 - `the put failed:`: the bytes were written, but what the provider then held could not be accepted (another size or type, or over the quota). The object is `failed` and its bytes deleted. The code is `PROVIDER`.
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`. The other checks [`createUpload`](uploads.md#createupload) makes on the type, the key, the quota and the credentials apply too, with the same messages and codes.
 
@@ -177,6 +178,7 @@ One page of what the provider holds under a prefix, registered or not. It needs 
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
 - `invalid prefix: not well-formed`: `prefix` holds a lone surrogate (it is not well-formed Unicode), which no key may hold. The code is `KEY_INVALID`.
 - `invalid prefix: "`: `prefix` is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
+- `which has no key prefixes: list it with an empty prefix`: the store is an `app` store and `prefix` is not `""`. The code is `KEY_INVALID`.
 - `limit must be a whole number from 1 to`: `limit` is out of range. A plain `Error`.
 - `is not supported by this store`: the store is on the component's own Convex storage (`provider: "convex"`), which can't list. The code is `CAPABILITY`, with `data.capability` `list`.
 - `credentials callback failed`: as for `read`. The code is `CREDENTIALS`.
@@ -185,6 +187,7 @@ One page of what the provider holds under a prefix, registered or not. It needs 
 
 - It lists the provider, not the register. Your app's own queries read the register with [`list`](register.md#list) and [`get`](register.md#get); this is for audits, and for what [`adopt`](jobs.md#adopt) and [`reconcile`](jobs.md#reconcile) do as jobs.
 - Its credentials are asked for with the purpose `"list"`.
+- On an `app` store it lists your app's whole file storage, every file whether an object holds it or not, in the order the files were created: each key is a storage id, its `etag` the file's `sha256` and its `lastModified` the file's creation time.
 
 **Example:**
 

@@ -35,7 +35,7 @@ Construct one `Objects` per mount of the component, at module level in a file of
 
 - Every store is checked here, so a bad declaration fails when your functions load, not at the first upload.
 - Each method call sends the component the parsed stores and function handles for `credentials`, `onUploaded` and `onDeleted`, never a credential. The component records this configuration under its hash, and each object keeps the hash it was created under, so background work on an object uses the settings it was created with.
-- Two instances with different options on one mount don't corrupt objects, but each call makes its instance's configuration the newest again, so they churn the component's configuration table, and background work not tied to one object reads whichever was written last. Mount the component twice for two sets of stores.
+- Two instances with different options on one mount don't corrupt objects, but each call makes its instance's configuration the newest again, so they churn the component's configuration table, and background work not tied to one object reads whichever was written last. Mount the component twice for two sets of stores, with `app` stores in one mount only ([`stores.provider`](stores.md#storesprovider)).
 - The component can't authorise callers. Take `owner` and `tenant` from `ctx.auth` or your own tables in the calling function, never from its arguments.
 
 **See also:** [What your app writes](../what-your-app-writes.md#the-client), [Get started](../get-started/README.md).

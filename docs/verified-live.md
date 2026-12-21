@@ -62,7 +62,8 @@ On a self-hosted Convex backend, on every PR ([`example/scripts/backend-probes.t
 - a full `createBatch` (500 links), an adoption batch (250 keys) and `downloadUrls` (500 links), each within half the 1 s limit on a function's own time (CI fails at 500 ms);
 - the register's `by_store_key` index orders keys by their UTF-8 bytes (fullwidth and emoji keys included), as adoption's merge with the provider's listing needs;
 - a `plainPut` upload end to end on MinIO (signed with only `host`, sent with only `Content-Type`, completed, `ready` with the measured size and the stored type), and a copy to an exact key with a new type (`to.key`, `to.contentType`) on MinIO;
-- `convex export --include-file-storage` holds the component's tables and its files.
+- `convex export --include-file-storage` holds the component's tables and its files;
+- an `app` store: `createUpload` from a mutation (the component's mutation calling your app's `uploadUrl` mutation by handle), a `POST` to the URL it returned, `completeUpload` and verification to `ready`; its download link the very string `ctx.storage.getUrl` gives the app, serving the bytes uploaded; and `listProvider` walking five files in pages of two.
 
 Earlier, on a self-hosted Convex backend (the signing spike, `convex` 1.51.1):
 
@@ -78,6 +79,7 @@ On the example app with a local deployment: single and multipart browser uploads
 - **DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage** and `custom` stores: not probed yet; each stays experimental until its probe passes.
 - **Convex storage's upload size limit**: `maxSinglePut` is a 2 GiB placeholder, not a verified limit. The component refuses a larger single upload; an upload Convex itself refuses stores nothing (a new object stays `pending` until the sweep discards it, a replace keeps its previous version, a move's item fails).
 - **MaxIO CORS**: MaxIO answered the example page's CORS preflight with 403, so browser uploads to it are unverified, and MaxIO stays experimental.
+- **`app` stores on Convex's cloud**: checked on a self-hosted backend only (above). Adopting files in place with their URLs unchanged, `register`, an upload, a download and a delete on a cloud deployment are still to run; until then `app` stays experimental.
 
 ## Running the live probes
 
@@ -109,7 +111,7 @@ Then, per store:
 
 1. `bunx convex run probes:checkAll '{"origins":["http://localhost:5173"]}'`: green on each configured bucket, and red with the right fix on the one without CORS.
 2. On the page (`bun run dev:web`): a single and a multipart upload (from 16 MiB), a download, a download with a file name where the provider has `responseOverrides`, and a delete.
-3. `bunx convex run probes:putListCopyDelete '{"store":"r2"}'`, on each S3 store (`s3`, `r2`, `b2`, `local`, `maxio`): a server-side put to an awkward key, a listing, a copy read back byte for byte. It needs app-chosen keys and a listing, so on `convex` it refuses up front.
+3. `bunx convex run probes:putListCopyDelete '{"store":"r2"}'`, on each S3 store (`s3`, `r2`, `b2`, `local`, `maxio`): a server-side put to an awkward key, a listing, a copy read back byte for byte. It needs app-chosen keys and a listing, so on `convex` and `app` it refuses up front.
 4. `bunx convex run probes:crossProviderMove '{"from":"r2","to":"b2"}'` and back, and from `convex` to `r2`: the id unchanged and the bytes equal.
 
 A preset is marked supported only when all of these pass on it; a capability a probe disproves is changed, with a test, before release. The results are recorded on this page.

@@ -131,7 +131,7 @@ export const renameFile = mutation({
 
 - **Same provider, same access key:** the provider copies server-side (`CopyObject`, and `UploadPartCopy` for large objects where the provider has it). No bytes pass through Convex.
 - **Across providers or keys:** the job streams the object through an action, from a `GET` at the source straight into the destination, never holding the body in memory. Up to the **destination** store's [`streamCopyMax`](reference/stores.md#storesstreamcopymax) (1 GiB by default, and never more than that provider's single-`PUT` limit) an object goes in one streamed `PUT`. Above it the job uses a multipart upload at the destination, one ranged part per step, so after a failure it resumes without re-sending the parts already done.
-- **Convex storage** works as a source (ranged reads of its serving URL) and as a destination (a streamed upload), so moving between Convex storage and a bucket is the same job. On a self-hosted backend this needs `CONVEX_CLOUD_ORIGIN` reachable from inside the backend: [Self-hosting](self-hosting.md#copies-into-or-out-of-convex-storage).
+- **Convex storage**, the component's or your app's, works as a source (ranged reads of its serving URL) and as a destination (a streamed upload), so moving between Convex storage and a bucket is the same job. Each copy into it is a new file with a new storage id, between two `app` stores too. On a self-hosted backend this needs `CONVEX_CLOUD_ORIGIN` reachable from inside the backend: [Self-hosting](self-hosting.md#copies-into-or-out-of-convex-storage).
 
 Every copy pins its source with `If-Match` on the ETag it started from, so a source replaced while it is being copied fails that item rather than stitching two versions together.
 

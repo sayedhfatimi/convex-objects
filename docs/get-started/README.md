@@ -61,7 +61,7 @@ export const credentials = internalQuery({
 });
 ```
 
-Set the two variables on your deployment (`bunx convex env set R2_ACCESS_KEY_ID …`). The bucket needs a CORS rule before a browser can upload to it, and a key scoped to it: [Buckets](buckets.md) has both for each provider, and the [bucket check](../bucket-check.md) tells you what is still wrong. To try the component without a bucket, declare a store on Convex's own file storage instead: [Convex file storage](convex-storage.md).
+Set the two variables on your deployment (`bunx convex env set R2_ACCESS_KEY_ID …`). The bucket needs a CORS rule before a browser can upload to it, and a key scoped to it: [Buckets](buckets.md) has both for each provider, and the [bucket check](../bucket-check.md) tells you what is still wrong. To try the component without a bucket, declare a store on Convex's own file storage instead: [Convex file storage](convex-storage.md). For files your app already keeps in its own Convex storage, registered where they are, see [Your app's own file storage](app-storage.md).
 
 Every store is checked when `Objects` is constructed, so a declaration the provider can't serve (an R2 store without [`accountId`](../reference/stores.md#storesaccountid), a [`cacheControl`](../reference/stores.md#storescachecontrol) on a provider that drops it) fails when your functions load, not at the first upload.
 

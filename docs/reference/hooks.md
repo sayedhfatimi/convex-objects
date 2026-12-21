@@ -244,6 +244,6 @@ Build the five internal functions the `app` provider calls to reach your app's o
 - `filePage` pages the `_storage` system table, which Convex allows once per query, so the component calls it from actions only.
 - Export them from one module, for example `export const { uploadUrl, fileUrls, fileMeta, filePage, deleteFiles } = appStorageFunctions();` in `convex/appStorage.ts`, and pass `internal.appStorage`.
 - Keep the module's path: the component records the functions' handles with each object's configuration, and background work calls them later, as it calls [`credentials`](#credentials).
-- Mount the functions once per app's storage: the component treats every `app` store it knows as one set of files.
+- Declare `app` stores in one mount of the component only: a mount's `app` stores share one key space, but two mounts keep separate registers, and each could register, and delete, the same file.
 
 **See also:** [`appStorage`](objects-client.md#appstorage), [`AppStorageApi`](types.md#appstorageapi), [`register`](register.md#register).

@@ -60,7 +60,7 @@ export const providerView = internalAction({
 
 ## List the bucket
 
-[`listProvider`](reference/server-side.md#listprovider) lists the provider under a prefix, a page of up to 1000 keys at a time: what is in the bucket, registered or not. Your app's own queries read the register ([`list`](reference/register.md#list), [`get`](reference/register.md#get)); this is for adoption and audits. It needs a provider that can list (not Convex storage):
+[`listProvider`](reference/server-side.md#listprovider) lists the provider under a prefix, a page of up to 1000 keys at a time: what is in the bucket, registered or not. Your app's own queries read the register ([`list`](reference/register.md#list), [`get`](reference/register.md#get)); this is for adoption and audits. It needs a provider that can list (not the component's own Convex storage):
 
 ```ts
 /** One page of what is in the bucket under `prefix`, registered or not. */
@@ -74,6 +74,8 @@ export const bucketPage = internalAction({
     }),
 });
 ```
+
+On an `app` store it lists your app's whole file storage, with the prefix `""` (any other is `KEY_INVALID`), in the order the files were created, each item with its `contentType` when the file has one ([Your app's own file storage](get-started/app-storage.md)).
 
 To register what you find there, use [`adopt`](reference/jobs.md#adopt), and to compare the bucket with the register, [`reconcile`](reference/jobs.md#reconcile): [Adoption](adoption.md).
 

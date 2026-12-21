@@ -31,11 +31,11 @@ export const objects = new Objects(components.objects, {
 });
 ```
 
-Create **one `Objects` instance per mount of the component** and import it everywhere. Each call records the configuration it was made with (the stores and the function handles, never a credential) under a hash, and each object row keeps the hash it was created under, so background work on that row uses that row's own settings. Two instances with different options on one mount therefore don't corrupt rows (a job, too, keeps the hash it was started under), but each call from one makes its configuration the newest again, so they churn the component's configuration table with a write on every switch. If you really need two sets of stores, mount the component twice (`app.use(objects, { name: "media" })`) and give each mount its own client.
+Create **one `Objects` instance per mount of the component** and import it everywhere. Each call records the configuration it was made with (the stores and the function handles, never a credential) under a hash, and each object row keeps the hash it was created under, so background work on that row uses that row's own settings. Two instances with different options on one mount therefore don't corrupt rows (a job, too, keeps the hash it was started under), but each call from one makes its configuration the newest again, so they churn the component's configuration table with a write on every switch. If you really need two sets of stores, mount the component twice (`app.use(objects, { name: "media" })`) and give each mount its own client. Declare stores on your app's own file storage (`provider: "app"`) in one of them only: two mounts keep two registers of one storage ([Your app's own file storage](get-started/app-storage.md#declare-the-store)).
 
 ## Stores
 
-A store is a named place objects live: a bucket on a provider (optionally under a key prefix), or Convex's own file storage. Stores live in code, not in a table, so your app's storage is reviewable in the repository. Sizes take a number of bytes or a string such as `"2 GB"` (10⁹) or `"16 MiB"` (2²⁰); durations take seconds or a string such as `"15m"`, `"1h"` or `"7d"`. The stores these docs use:
+A store is a named place objects live: a bucket on a provider (optionally under a key prefix), the component's own Convex file storage, or your app's own ([Your app's own file storage](get-started/app-storage.md)). Stores live in code, not in a table, so your app's storage is reviewable in the repository. Sizes take a number of bytes or a string such as `"2 GB"` (10⁹) or `"16 MiB"` (2²⁰); durations take seconds or a string such as `"15m"`, `"1h"` or `"7d"`. The stores these docs use:
 
 ```ts
 /** Private uploads on Cloudflare R2: reached only through signed links. */

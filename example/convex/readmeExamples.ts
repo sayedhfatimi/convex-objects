@@ -59,6 +59,7 @@ type DataModel = DataModelFromSchemaDefinition<
       members: typeof members;
       jobs: typeof jobs;
       credentialCache: typeof credentialCache;
+      userFiles: typeof userFiles;
     },
     true
   >
@@ -140,9 +141,20 @@ export const records: StoreInput = {
   linkTtl: "15m",
 };
 
+/** Photos in your app's own file storage: the files and their storage ids stay your app's. */
+export const photos: StoreInput = {
+  provider: "app",
+  maxSize: "20 MB",
+  accept: ["image/*"],
+};
+
+// Not in the docs: this file runs only in `readmeExamples.test.ts`, where
+// this mount is the only one with an app store. A real deployment declares
+// its app stores in one mount (the example app's are in `objects.ts`).
 export const objects = new Objects(components.docs, {
   credentials: internal.readmeExamples.credentials,
-  stores: { uploads, media, assets, archive, scratch, team, records },
+  appStorage: internal.appStorage,
+  stores: { uploads, media, assets, archive, scratch, team, records, photos },
   onUploaded: internal.readmeExamples.onUploaded,
   onDeleted: internal.readmeExamples.onDeleted,
 });
@@ -597,6 +609,87 @@ export const deleteFile = mutation({
   handler: async (ctx, { id }): Promise<null> => {
     await requireMine(ctx, id);
     await objects.delete(ctx, id as ObjectId);
+    return null;
+  },
+});
+
+// --- Your app's own file storage --------------------------------------------------
+
+/** Your table, from before the component: each file your app stored, and whose it is. */
+export const userFiles = defineTable({
+  owner: v.string(),
+  storageId: v.id("_storage"),
+}).index("by_storageId", ["storageId"]);
+
+/** Takes a photo's bytes and stores them itself, so the storage id it registers is never a caller's. */
+export const uploadPhoto = action({
+  args: { bytes: v.bytes(), contentType: v.string() },
+  handler: async (ctx, { bytes, contentType }): Promise<ObjectId> => {
+    const owner = await ownerOf(ctx);
+    const storageId = await ctx.storage.store(
+      new Blob([bytes], { type: contentType }),
+    );
+    try {
+      return await ctx.runMutation(internal.readmeExamples.savePhoto, {
+        owner,
+        storageId,
+      });
+    } catch (error) {
+      // Refused (too large, not an image, over quota): the file is still
+      // yours, and nothing holds it.
+      await ctx.storage.delete(storageId);
+      throw error;
+    }
+  },
+});
+
+/** Registers a photo your code just stored, in one transaction with your own row for it. */
+export const savePhoto = internalMutation({
+  args: { owner: v.string(), storageId: v.id("_storage") },
+  handler: async (ctx, { owner, storageId }): Promise<ObjectId> => {
+    const id = await objects.register(ctx, {
+      store: "photos",
+      key: storageId,
+      owner,
+    });
+    await ctx.db.insert("userFiles", { owner, storageId });
+    return id;
+  },
+});
+
+/** Registers the files already in your app's storage that a `userFiles` row names. */
+export const adoptPhotos = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<string> =>
+    await objects.adopt(ctx, {
+      store: "photos",
+      prefix: "", // the app's storage has no prefixes
+      owner: internal.readmeExamples.photoOwners,
+    }),
+});
+
+/** Each file's owner, from your `userFiles` row; `null` skips a file no row names. */
+export const photoOwners = internalQuery({
+  args: { store: v.string(), keys: v.array(v.string()) },
+  handler: async (ctx, { keys }): Promise<(string | null)[]> =>
+    await Promise.all(
+      keys.map(async (key) => {
+        const storageId = ctx.db.system.normalizeId("_storage", key);
+        if (storageId === null) return null;
+        const row = await ctx.db
+          .query("userFiles")
+          .withIndex("by_storageId", (q) => q.eq("storageId", storageId))
+          .first();
+        return row?.owner ?? null;
+      }),
+    ),
+});
+
+/** Lets go of a photo registered by mistake, or one your app deleted itself: its file is not touched. */
+export const forgetPhoto = internalMutation({
+  args: { id: v.string() },
+  handler: async (ctx, { id }): Promise<null> => {
+    await objects.forget(ctx, id as ObjectId);
     return null;
   },
 });
