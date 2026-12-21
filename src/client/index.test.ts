@@ -152,7 +152,7 @@ describe("constructor", () => {
 });
 
 describe("register and forget", () => {
-  test("both reach the component, whose handlers are stubs for now", async () => {
+  test("both reach the component: register runs, forget is a stub for now", async () => {
     const { t, objects } = setup({ app: { provider: "app" } });
     await expect(
       t.run((ctx) =>
@@ -165,7 +165,12 @@ describe("register and forget", () => {
           expiresAt: 5,
         }),
       ),
-    ).rejects.toThrow("register is not implemented yet");
+    ).rejects.toMatchObject({
+      data: {
+        code: "NOT_FOUND",
+        message: "no file with id k in the app's storage",
+      },
+    });
     await expect(
       t.run((ctx) => objects.forget(ctx, { store: "app", key: "k" })),
     ).rejects.toThrow("forget is not implemented yet");

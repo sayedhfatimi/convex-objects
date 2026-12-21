@@ -992,7 +992,13 @@ export class Objects {
 
   /**
    * Registers a file already in the app's own storage, under its storage id,
-   * and returns the new object's id. Not implemented yet.
+   * and returns the new object's id. It is `ready` at once, `origin:
+   * "adopted"`, with the file's own size, hash, type and creation time; no
+   * `onUploaded` runs. For `app` stores only (`CAPABILITY`, capability
+   * `register`, otherwise). A file no app store may hold again is
+   * `KEY_TAKEN`, a missing one `NOT_FOUND`; a refusal never deletes it. Take
+   * the id from a file your own code stored, never from a client's argument:
+   * registering claims it for `owner`.
    */
   async register(ctx: RunMutationCtx, input: RegisterInput): Promise<ObjectId> {
     const id = await asMutation(ctx).runMutation(

@@ -293,9 +293,21 @@ Register a file that is already in your app's own Convex storage, under its stor
 
 **Returns:** `Promise<ObjectId>`: the new object's id.
 
+**Errors:**
+
+- `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
+- `is not supported by this store`: `store` is not an `app` store. The code is `CAPABILITY`, with `data.capability` `register`.
+- `expiresAt must be a finite time`: `expiresAt` is `NaN` or infinite. A plain `Error`; the message reads `expiresAt must be a finite time (ms since the epoch), got <value>`.
+- `no file with id `: `key` names no file in the app's storage. The code is `NOT_FOUND`; the message reads `no file with id <key> in the app's storage`.
+- `is already registered in an app store`: an object in this or another app store, or an open replacement or cleanup, holds the file. The code is `KEY_TAKEN`.
+- `bytes is over store "`: the file is over the store's `maxSize`. The code is `TOO_LARGE`.
+- `" does not accept`: the file's type is outside the store's `accept`. The code is `TYPE_REFUSED`.
+- `an upload needs a declared content type`: the file has no valid content type and the store has `accept`. The code is `TYPE_REFUSED`.
+- `'s quota of`: the file would take the owner or the tenant over a [`quota`](stores.md#storesquota). The code is `QUOTA`; the message reads `the owner's quota of <n> objects in store "<store>" is used up`, or `the tenant's quota of <bytes> bytes in store "<store>" would be exceeded`.
+
 **Behaviour:**
 
-- The object is `ready` at once, with `origin: "adopted"`: its `size`, `etag` (the file's `sha256`) and `contentType` are the file's own, and `readyAt` is the file's creation time. No `onUploaded` runs.
+- The object is `ready` at once, with `origin: "adopted"`: its `size`, `etag` (the file's `sha256`) and `contentType` are the file's own, and `readyAt` is the file's creation time. No `onUploaded` runs, and the store's `expireAfter` does not apply: only `expiresAt` expires it.
 - Everything is checked before anything is written, and a refusal never deletes the file: an unknown store (`NOT_FOUND`), a store that is not an `app` store (`CAPABILITY`, capability `register`), a bad `expiresAt`, a storage id that names no file (`NOT_FOUND`), a file another object already holds (`KEY_TAKEN`), a file over the store's `maxSize` (`TOO_LARGE`) or of a type outside its `accept` (`TYPE_REFUSED`), and a quota that would be passed (`QUOTA`).
 - Registering a storage id claims that file for the owner you name: the component can't tell whose file an id is. Take the id from a file your own code just stored, never from a client's arguments.
 
