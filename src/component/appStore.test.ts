@@ -236,10 +236,80 @@ describe("an app store", () => {
       read: "read the probe object back",
       delete: "deleted the probe object",
       clock: "not applicable: Convex file storage",
+      cors: "not applicable: Convex file storage",
     });
+    expect(report.checks.find((c) => c.name === "cors")?.fix).toBeUndefined();
     expect(posted).toHaveLength(1);
     expect(await appFiles(h)).toEqual([]);
     expect(script.calls).toEqual([]);
+  });
+
+  test("check names a probe its delete left by its storage id, with no bucket advice", async () => {
+    const h = setup({ files: app });
+    const posted: string[] = [];
+    serveConvexStorage(h, {
+      posted: async (storageId) => {
+        posted.push(storageId);
+      },
+    });
+    // The app's deleteFiles answers, but the file stays.
+    vi.spyOn(
+      appStorageModule.deleteFiles as unknown as { _handler: () => unknown },
+      "_handler",
+    ).mockImplementation(async () => null);
+    const report = await h.t.action((ctx) =>
+      h.objects.check(ctx, { store: "files", origins: [] }),
+    );
+    const del = report.checks.find((c) => c.name === "delete");
+    const [probe] = posted;
+    expect(del).toMatchObject({ ok: false });
+    expect(del?.fix).toBe(
+      `Delete the file ${probe} from the app's file storage in the Convex dashboard (Files)`,
+    );
+    expect(del?.fix).not.toMatch(/Object Lock|convex-objects-check|bucket/);
+  });
+
+  test("check on the component's Convex storage reads cors as not applicable too", async () => {
+    const h = setup({ media: { provider: "convex" } });
+    serveConvexStorage(h);
+    const report = await h.t.action((ctx) =>
+      h.objects.check(ctx, { store: "media", origins: ["https://a.test"] }),
+    );
+    expect(report.ok, JSON.stringify(report.checks)).toBe(true);
+    const cors = report.checks.find((c) => c.name === "cors");
+    expect(cors).toEqual({
+      name: "cors",
+      ok: true,
+      detail: "not applicable: Convex file storage",
+    });
+  });
+
+  test("check names a probe a failed delete may leave by its storage id", async () => {
+    const h = setup({ files: app });
+    const posted: string[] = [];
+    serveConvexStorage(h, {
+      posted: async (storageId) => {
+        posted.push(storageId);
+      },
+    });
+    vi.spyOn(
+      appStorageModule.deleteFiles as unknown as { _handler: () => unknown },
+      "_handler",
+    ).mockImplementation(async () => {
+      throw new Error("deleteFiles is down");
+    });
+    const report = await h.t.action((ctx) =>
+      h.objects.check(ctx, { store: "files", origins: [] }),
+    );
+    const del = report.checks.find((c) => c.name === "delete");
+    const [probe] = posted;
+    expect(del).toMatchObject({ ok: false });
+    expect(del?.detail).toMatch(
+      new RegExp(`; the probe file ${probe} may remain$`),
+    );
+    expect(del?.fix).toBe(
+      `Delete the file ${probe} from the app's file storage in the Convex dashboard (Files)`,
+    );
   });
 });
 

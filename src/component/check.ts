@@ -27,6 +27,13 @@ export const MAX_SKEW_MS = 5 * 60_000;
 /** The credentials check on an app store: the app's own storage takes none. */
 const APP_NO_CREDENTIALS = "not needed: the app's Convex file storage";
 
+/** The fix when an app store's functions can't be reached. */
+const APP_UNREACHABLE_FIX =
+  "Check that the appStorage option passes the functions appStorageFunctions() mounts, and that the module mounting them is deployed";
+
+/** A check that doesn't apply to Convex file storage, the component's or the app's. */
+const NOT_APPLICABLE = "not applicable: Convex file storage";
+
 /** The CORS headers a browser PUT needs the bucket to allow. */
 export function corsHeadersNeeded(
   store: { cacheControl?: string },
@@ -196,14 +203,28 @@ export async function checkStore(
     actx.onReply = noteReply;
   } catch (e) {
     const { text } = failure(e);
-    record(
-      "credentials",
-      false,
-      text,
-      "Make the app's credentials function return this store's access key id and secret, and fix the store's bucket, endpoint and region",
-    );
-    blocked = "no usable credentials";
-    notRun("bucket", blocked);
+    if (storageIds) {
+      // No credentials to blame: the storage itself (for the app's, its
+      // functions) could not be reached.
+      record(
+        "credentials",
+        true,
+        app ? APP_NO_CREDENTIALS : "not needed: Convex file storage",
+      );
+      record("bucket", false, text, app ? APP_UNREACHABLE_FIX : undefined);
+      blocked = app
+        ? "the app's Convex file storage could not be reached"
+        : "Convex file storage could not be reached";
+    } else {
+      record(
+        "credentials",
+        false,
+        text,
+        "Make the app's credentials function return this store's access key id and secret, and fix the store's bucket, endpoint and region",
+      );
+      blocked = "no usable credentials";
+      notRun("bucket", blocked);
+    }
   }
 
   // Credentials accepted and bucket reachable: a one-key listing.
@@ -237,12 +258,7 @@ export async function checkStore(
         canProbe = false;
         if (app) {
           record("credentials", true, APP_NO_CREDENTIALS);
-          record(
-            "bucket",
-            false,
-            text,
-            "Check that the appStorage option passes the functions appStorageFunctions() mounts, and that the module mounting them is deployed",
-          );
+          record("bucket", false, text, APP_UNREACHABLE_FIX);
           blocked = "the app's Convex file storage could not be listed";
         } else if (code === "RequestTimeTooSkewed") {
           timeRefused = true;
@@ -328,6 +344,15 @@ export async function checkStore(
     const payload = new TextEncoder().encode(`convex-objects check ${id}`);
     // Convex file storage names a file by the id the write returns.
     let handle: string | undefined = storageIds ? undefined : key;
+    /** Where the probe is, and how to delete it by hand. */
+    const probeName = (h: string) =>
+      storageIds ? `the probe file ${h}` : `the probe object "${h}"`;
+    const deleteByHand = (h: string) =>
+      !storageIds
+        ? `Delete "${h}" in the provider's dashboard`
+        : app
+          ? `Delete the file ${h} from the app's file storage in the Convex dashboard (Files)`
+          : `Delete the file ${h} from the component's file storage in the Convex dashboard (Files, with the component selected)`;
     let written = false;
     try {
       try {
@@ -406,7 +431,9 @@ export async function checkStore(
                 ? "deleted the probe object"
                 : "the write failed, and cleaning up after it succeeded",
             left
-              ? `Delete "${key}" in the provider's dashboard, and check the bucket's Object Lock and versioning rules allow deleting`
+              ? storageIds
+                ? deleteByHand(handle)
+                : `${deleteByHand(handle)}, and check the bucket's Object Lock and versioning rules allow deleting`
               : undefined,
           );
         } catch (e) {
@@ -414,10 +441,10 @@ export async function checkStore(
           record(
             "delete",
             false,
-            `${text}; the probe object "${key}" may remain`,
-            code === "AccessDenied"
+            `${text}; ${probeName(handle)} may remain`,
+            code === "AccessDenied" && !storageIds
               ? `Grant this key delete access on bucket "${bucket}" (s3:DeleteObject), and delete "${key}" in the provider's dashboard`
-              : `Delete "${key}" in the provider's dashboard`,
+              : deleteByHand(handle),
           );
         }
       }
@@ -439,7 +466,7 @@ export async function checkStore(
       "clock",
       true,
       storageIds
-        ? "not applicable: Convex file storage"
+        ? NOT_APPLICABLE
         : "not measured: the provider sent no Date header",
     );
   } else {
@@ -465,7 +492,10 @@ export async function checkStore(
     ? "; if uploads to this store set contentDisposition, allow content-disposition too"
     : "";
   const wanted = `PUT and GET from each app origin, with AllowedHeaders ${needed.join(", ")} and ExposeHeaders: ETag${disposition}`;
-  if (!caps.corsReadable) {
+  if (storageIds) {
+    // Convex serves its upload and file URLs itself: no CORS rule to set.
+    record("cors", true, NOT_APPLICABLE);
+  } else if (!caps.corsReadable) {
     record(
       "cors",
       true,

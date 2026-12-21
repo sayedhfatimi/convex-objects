@@ -219,17 +219,17 @@ describe("example uploads", () => {
 });
 
 describe("probes", () => {
-  test("putListCopyDelete refuses a Convex-storage store up front, naming S3 stores", async () => {
+  test("putListCopyDelete refuses a store on either Convex file storage up front, naming which", async () => {
     const { t } = setup();
     await expect(
       t.action(internal.probes.putListCopyDelete, { store: "convex" }),
     ).rejects.toThrow(
-      /putListCopyDelete is for S3 stores only .*"convex" is Convex storage/,
+      /putListCopyDelete is for S3 stores only .*"convex" is the component's Convex file storage$/,
     );
     await expect(
       t.action(internal.probes.putListCopyDelete, { store: "app" }),
     ).rejects.toThrow(
-      /putListCopyDelete is for S3 stores only .*"app" is Convex storage/,
+      /putListCopyDelete is for S3 stores only .*"app" is the app's own Convex file storage$/,
     );
     await expect(
       t.action(internal.probes.putListCopyDelete, { store: "nope" }),
