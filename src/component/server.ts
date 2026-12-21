@@ -17,7 +17,7 @@ import {
   internalMutation,
   internalQuery,
 } from "./_generated/server.js";
-import { assertPrefix, recordConfig, storeOf } from "./config.js";
+import { assertListPrefix, recordConfig, storeOf } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { SERVED } from "./downloads.js";
 import { LIVE, resolveRef } from "./queries.js";
@@ -542,7 +542,7 @@ export const list = action({
   }),
   handler: async (ctx, { config, store: name, prefix, cursor, limit }) => {
     const store = storeOf(config, name);
-    assertPrefix(store, prefix);
+    assertListPrefix(store, prefix);
     const n = limit ?? MAX_LIST;
     if (!Number.isInteger(n) || n < 1 || n > MAX_LIST) {
       throw new Error(`limit must be a whole number from 1 to ${MAX_LIST}`);
