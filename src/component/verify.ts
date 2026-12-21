@@ -32,7 +32,7 @@ import { logCleaned } from "./cleaned.js";
 import { appContext, configForRow } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { enqueueUploaded } from "./hooks.js";
-import { keyHeld, keyHeldInFiles, namedByCaller } from "./queries.js";
+import { keyHeldIn, namedByCaller, rowKeySpace } from "./queries.js";
 import { failReplacement } from "./replace.js";
 import { retireKey } from "./retired.js";
 import {
@@ -131,7 +131,9 @@ const NOT_CLEANED_UP =
  * open replacement's), with its store's config from the config the row was
  * created under (`null` if that config is missing); `null` once it awaits
  * none. An in-place replacement also carries the previous version's etag
- * and type, so a run can tell that nothing new arrived.
+ * and type, so a run can tell that nothing new arrived. `callerNamed`: the
+ * key is a file of the app's a caller named (`namedByCaller`), never
+ * deleted.
  */
 export const load = internalQuery({
   args: { id: v.id("objects") },
@@ -147,6 +149,7 @@ export const load = internalQuery({
       startedAt: v.number(),
       storeConfig: v.union(v.null(), vStoreConfig),
       credentialsHandle: v.optional(v.string()),
+      callerNamed: v.boolean(),
       previous: v.optional(
         v.object({
           etag: v.optional(v.string()),
@@ -176,6 +179,11 @@ export const load = internalQuery({
       ...(found === null
         ? {}
         : { credentialsHandle: found.config.credentialsHandle }),
+      callerNamed: namedByCaller(
+        found?.store ?? null,
+        row,
+        upload.replacement ? "replacement" : "own",
+      ),
       ...(row.status === "replacing"
         ? {
             previous: {
@@ -273,18 +281,20 @@ export const run = internalAction({
       return null;
     }
     const adapter = adapterFor(storeConfig);
-    // On an app store the key is a storage id a caller named (only
-    // `completeUpload` and the sweep queue a run there): it may be any file
-    // of the app's, so a failed upload leaves it where it is (`fail` says
-    // so), and nothing is logged as cleaned.
-    const keep = filesOf(storeConfig) === "app";
+    // A storage id a caller named on an app store may be any file of the
+    // app's, so a failed upload leaves it where it is (`fail` says so), and
+    // it is not logged as cleaned. Every other key's bytes are the
+    // upload's, a component write's included, and are deleted.
+    const keep = job.callerNamed;
     // The key, for the mutation that settles the row to log (`cleaned.ts`),
     // whether or not this run found bytes to delete: a retry after a crash
     // between the delete and that mutation finds none. Logging a key whose
     // bytes stayed does no harm. The component's own storage can't be
     // listed: not its keys.
     const cleaned = (key: string) =>
-      filesOf(storeConfig) !== "s3" ? {} : { cleaned: { store: name, key } };
+      keep || filesOf(storeConfig) === "component"
+        ? {}
+        : { cleaned: { store: name, key } };
     let secrets: string[] = [];
     try {
       const actx = await adapterContext(
@@ -372,6 +382,8 @@ export const run = internalAction({
         });
         if (reason === null) return null;
       }
+      // A kept file is not gone: the row's cleanup is told so (and keeps it).
+      const left = meta !== null && keep;
       if (meta !== null && !keep) await adapter.delete(actx, key);
       const log = cleaned(key);
       if (sweep) {
@@ -380,6 +392,7 @@ export const run = internalAction({
         await ctx.runMutation(internal.verify.reject, {
           id,
           reason: reason ?? "no object was uploaded",
+          ...(left ? { uploadOpen: true } : {}),
           ...log,
         });
       }
@@ -618,9 +631,12 @@ export async function acceptUpload(
   // Whether another row holds the key (on the app's storage, in any app
   // store): its bytes are then that row's.
   const heldElsewhere = async () =>
-    found === null
-      ? await keyHeld(ctx, row.store, key, id)
-      : await keyHeldInFiles(ctx, found.store, key, id);
+    await keyHeldIn(
+      ctx,
+      await rowKeySpace(ctx, row, found?.store ?? null),
+      key,
+      id,
+    );
   if (upload === null || upload.key !== key) {
     const gone = row.status === "deleting" || row.status === "deleted";
     return gone && !(await heldElsewhere())

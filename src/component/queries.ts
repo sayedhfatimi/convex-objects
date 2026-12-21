@@ -110,6 +110,19 @@ export async function appKeySpace(
   return [...new Set([store.name, ...(await appStores(ctx)).keys()])];
 }
 
+/**
+ * The key space a row's key lives in: `appKeySpace` of its store, per the
+ * config it was created under (`store`, from `configForRow`); with that
+ * config missing, the row's store alone.
+ */
+export async function rowKeySpace(
+  ctx: Pick<QueryCtx, "db">,
+  row: Pick<Doc<"objects">, "store">,
+  store: Pick<NamedStore, "name" | "config"> | null,
+): Promise<string[]> {
+  return store === null ? [row.store] : await appKeySpace(ctx, store);
+}
+
 /** `keyHeld` in any of `stores` (a key space, `appKeySpace`). */
 export async function keyHeldIn(
   ctx: Pick<QueryCtx, "db">,
@@ -165,11 +178,12 @@ export function namedByCaller(
 }
 
 /**
- * Refuses, with `KEY_TAKEN`, to record `key` on `row` as the key of a file
- * the component just wrote while another row holds it (for an app key, in
- * any app store). Convex never reuses a storage id, so only a claim racing
- * the write can hold it: the file is that claim's, left to it and never
- * deleted (the refusal fails the transfer before anything is recorded).
+ * Refuses, with `KEY_TAKEN`, to record `key` on an app store's `row` as the
+ * key of a file the component just wrote while another row of any app store
+ * holds it. Convex never reuses a storage id, so only a claim racing the
+ * write can hold it: the file is that claim's, left to it and never deleted
+ * (the refusal fails the write before anything is recorded). Any other
+ * store records the key as it always has.
  */
 export async function assertWrittenKeyFree(
   ctx: Pick<QueryCtx, "db">,
@@ -177,11 +191,8 @@ export async function assertWrittenKeyFree(
   key: string,
 ): Promise<void> {
   const found = await configForRow(ctx, row);
-  const held =
-    found === null
-      ? await keyHeld(ctx, row.store, key, row._id)
-      : await keyHeldInFiles(ctx, found.store, key, row._id);
-  if (held) {
+  if (found === null || filesOf(found.store.config) !== "app") return;
+  if (await keyHeldInFiles(ctx, found.store, key, row._id)) {
     throw new ObjectsError(
       "KEY_TAKEN",
       `key "${key}" is held by another object`,
