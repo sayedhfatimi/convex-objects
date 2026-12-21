@@ -66,6 +66,7 @@ const vListed = v.object({
   size: v.number(),
   etag: v.string(),
   lastModified: v.number(),
+  contentType: v.optional(v.string()),
 });
 
 async function enqueue(ctx: MutationCtx, jobId: Id<"jobs">): Promise<void> {

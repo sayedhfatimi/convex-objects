@@ -16,6 +16,13 @@ const credentials = makeFunctionReference<"query">(
   "credentials:get",
 ) as unknown as ObjectsOptions["credentials"];
 
+const appStorage = Object.fromEntries(
+  ["uploadUrl", "fileUrls", "fileMeta", "filePage", "deleteFiles"].map((f) => [
+    f,
+    makeFunctionReference<"query">(`appStorage:${f}`),
+  ]),
+) as unknown as NonNullable<ObjectsOptions["appStorage"]>;
+
 const runtimeConfig = (o: Objects) =>
   (o as unknown as { config: () => Promise<RuntimeConfig> }).config();
 
@@ -41,7 +48,7 @@ function setup(stores: ObjectsOptions["stores"]) {
   return {
     t,
     component,
-    objects: new Objects(component, { credentials, stores }),
+    objects: new Objects(component, { credentials, stores, appStorage }),
   };
 }
 
@@ -91,6 +98,32 @@ describe("constructor", () => {
     expect(make({ a: { ...minio, cacheControl: "public" } })).not.toThrow();
   });
 
+  test("an app store has no key prefix and no stored headers", () => {
+    expect(make({ a: { provider: "app", keyPrefix: "u/" } })).toThrow(
+      "store a: keyPrefix must be empty for provider app (Convex chooses its own keys)",
+    );
+    expect(make({ a: { provider: "app", cacheControl: "public" } })).toThrow(
+      /storedHeaders/,
+    );
+  });
+
+  test("an app store needs the appStorage option", () => {
+    const noOption = () =>
+      new Objects(register(convexTest(appSchema, appModules), "objects"), {
+        credentials,
+        stores: { a: { provider: "app" } },
+      });
+    expect(noOption).toThrow(
+      "store a: provider app needs the appStorage option (the functions appStorageFunctions() mounts)",
+    );
+    expect(make({ a: { provider: "app" } })).not.toThrow();
+    expect(make({ a: minio })).not.toThrow();
+  });
+
+  test("an app store takes no S3 target, so no bucket or endpoint is asked for", () => {
+    expect(make({ a: { provider: "app" } })).not.toThrow();
+  });
+
   test("rejects other preset rules: endpoint, accountId, capability overrides", () => {
     expect(make({ a: { provider: "minio", bucket: "b" } })).toThrow(
       "store a: endpoint is required for provider minio",
@@ -108,6 +141,27 @@ describe("constructor", () => {
 
   test("a store's bucket may come from the credentials (per-tenant buckets)", () => {
     expect(make({ a: { provider: "r2", accountId: "acc" } })).not.toThrow();
+  });
+});
+
+describe("register and forget", () => {
+  test("both reach the component, whose handlers are stubs for now", async () => {
+    const { t, objects } = setup({ app: { provider: "app" } });
+    await expect(
+      t.run((ctx) =>
+        objects.register(ctx, {
+          store: "app",
+          key: "k",
+          owner: "o",
+          tenant: "t",
+          metadata: { a: 1 },
+          expiresAt: 5,
+        }),
+      ),
+    ).rejects.toThrow("register is not implemented yet");
+    await expect(
+      t.run((ctx) => objects.forget(ctx, { store: "app", key: "k" })),
+    ).rejects.toThrow("forget is not implemented yet");
   });
 });
 
@@ -143,6 +197,29 @@ describe("config", () => {
     });
     expect(config.credentialsHandle).toMatch(/credentials:get/);
     expect(config.hash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test("handles ride on app stores only, so an app without one keeps its config", async () => {
+    const withApp = setup({ files: minio, app: { provider: "app" } });
+    const config = await withApp.t.run(() => runtimeConfig(withApp.objects));
+    expect(config.stores.app?.appStorage).toEqual({
+      uploadUrl: expect.stringMatching(/appStorage:uploadUrl/),
+      fileUrls: expect.stringMatching(/appStorage:fileUrls/),
+      fileMeta: expect.stringMatching(/appStorage:fileMeta/),
+      filePage: expect.stringMatching(/appStorage:filePage/),
+      deleteFiles: expect.stringMatching(/appStorage:deleteFiles/),
+    });
+    expect(config.stores.files).not.toHaveProperty("appStorage");
+    // The same declaration without the option (nothing needs it) hashes alike.
+    const t = convexTest(appSchema, appModules);
+    const plain = new Objects(register(t, "objects"), {
+      credentials,
+      stores: { files: minio },
+    });
+    const bare = setup({ files: minio });
+    expect((await t.run(() => runtimeConfig(plain))).hash).toBe(
+      (await bare.t.run(() => runtimeConfig(bare.objects))).hash,
+    );
   });
 
   test("the hash depends on the content, not the key order", async () => {

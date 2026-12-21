@@ -13,6 +13,7 @@ export const vProviderName = v.union(
   v.literal("gcs"),
   v.literal("custom"),
   v.literal("convex"),
+  v.literal("app"),
 );
 
 export const vObjectStatus = v.union(
@@ -105,6 +106,23 @@ export const vCapabilities = v.object({
   conditionalPut: v.optional(v.boolean()),
 });
 
+/** The handles of the app's five storage functions, as an `app` store's config carries them. */
+const vAppStorageHandles = v.object({
+  uploadUrl: v.string(),
+  fileUrls: v.string(),
+  fileMeta: v.string(),
+  filePage: v.string(),
+  deleteFiles: v.string(),
+});
+
+/** `FileMeta`: a file in the app's Convex storage, as `fileMeta` and `filePage` report it. */
+export const vFileMeta = v.object({
+  size: v.number(),
+  sha256: v.string(),
+  contentType: v.optional(v.string()),
+  creationTime: v.number(),
+});
+
 export const vStoreConfig = v.object({
   provider: vProviderName,
   bucket: v.optional(v.string()),
@@ -134,6 +152,7 @@ export const vStoreConfig = v.object({
   partSize: v.number(),
   streamCopyMax: v.number(),
   capabilities: v.optional(vCapabilities),
+  appStorage: v.optional(vAppStorageHandles),
 });
 
 export const vRuntimeConfig = v.object({
@@ -178,6 +197,7 @@ export const vObjectInfo = v.object({
   expiresAt: v.optional(v.number()),
   deletedAt: v.optional(v.number()),
   failure: v.optional(v.string()),
+  forgotten: v.optional(v.literal(true)),
 });
 
 /** The parts of a multipart upload, as the uploader reports them on completion. */

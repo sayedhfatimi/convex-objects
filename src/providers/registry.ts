@@ -6,7 +6,7 @@ import type { ObjectAdapter } from "./types.js";
 
 export { capabilitiesOf } from "./presets.js";
 
-export type AdapterKind = "s3" | "convex";
+export type AdapterKind = "s3" | "convex" | "app";
 
 /** Built-in adapters, made per store (an S3 store's capabilities shape its adapter). */
 const builtIn: Partial<
@@ -43,7 +43,7 @@ export function resetAdapters(): void {
   byEndpoint.clear();
 }
 
-/** Convex file storage has its own adapter; every other provider speaks S3. */
+/** Convex file storage has its own adapter, and so does the app's; every other provider speaks S3. */
 export function adapterFor(store: StoreConfig): ObjectAdapter {
   const kind: AdapterKind = adapterKindOf(store);
   const adapter =

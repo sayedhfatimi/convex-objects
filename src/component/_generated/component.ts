@@ -39,6 +39,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -87,7 +94,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -125,7 +133,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     deletes: {
-      remove: FunctionReference<
+      forget: FunctionReference<
         "mutation",
         "internal",
         {
@@ -140,6 +148,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -188,7 +203,97 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
+                publicBaseUrl?: string;
+                quota?: {
+                  perOwner?: { bytes?: number; count?: number };
+                  perTenant?: { bytes?: number; count?: number };
+                };
+                region?: string;
+                streamCopyMax: number;
+                tombstoneRetention: number;
+                uploadTtl: number;
+              }
+            >;
+          };
+          ref: string | { key: string; store: string; tenant?: string };
+        },
+        null,
+        Name
+      >;
+      remove: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            credentialsHandle: string;
+            hash: string;
+            onDeletedHandle?: string;
+            onUploadedHandle?: string;
+            stores: Record<
+              string,
+              {
+                accept?: Array<string>;
+                accountId?: string;
+                addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
+                bucket?: string;
+                cacheControl?: string;
+                capabilities?: {
+                  appKeys?: boolean;
+                  batchDelete?: boolean;
+                  conditionalPut?: boolean;
+                  corsReadable?: boolean;
+                  expiringLinks?: boolean;
+                  list?: boolean;
+                  maxLinkTtl?: number;
+                  maxSinglePut?: number;
+                  multipart?:
+                    | false
+                    | {
+                        equalParts: boolean;
+                        maxPart: number;
+                        maxParts: number;
+                        minPart: number;
+                      };
+                  publicUrls?: boolean;
+                  responseOverrides?: boolean;
+                  serverSideCopy?: boolean;
+                  signedContentLength?: boolean;
+                  signedContentType?: boolean;
+                  storedHeaders?: boolean;
+                  uploadPartCopy?: boolean;
+                };
+                endpoint?: string;
+                expireAfter?: number;
+                immutable: boolean;
+                jurisdiction?: "eu" | "fedramp";
+                keyPrefix: string;
+                linkTtl: number;
+                maxSize?: number;
+                multipartThreshold: number;
+                partSize: number;
+                pendingTtl: number;
+                provider:
+                  | "s3"
+                  | "r2"
+                  | "b2"
+                  | "minio"
+                  | "maxio"
+                  | "spaces"
+                  | "wasabi"
+                  | "railway"
+                  | "gcs"
+                  | "custom"
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -223,6 +328,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -271,7 +383,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -305,6 +418,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -353,7 +473,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -390,6 +511,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -438,7 +566,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -477,6 +606,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   accept?: Array<string>;
                   accountId?: string;
                   addressing?: "path" | "virtual";
+                  appStorage?: {
+                    deleteFiles: string;
+                    fileMeta: string;
+                    filePage: string;
+                    fileUrls: string;
+                    uploadUrl: string;
+                  };
                   bucket?: string;
                   cacheControl?: string;
                   capabilities?: {
@@ -525,7 +661,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "railway"
                     | "gcs"
                     | "custom"
-                    | "convex";
+                    | "convex"
+                    | "app";
                   publicBaseUrl?: string;
                   quota?: {
                     perOwner?: { bytes?: number; count?: number };
@@ -564,6 +701,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   accept?: Array<string>;
                   accountId?: string;
                   addressing?: "path" | "virtual";
+                  appStorage?: {
+                    deleteFiles: string;
+                    fileMeta: string;
+                    filePage: string;
+                    fileUrls: string;
+                    uploadUrl: string;
+                  };
                   bucket?: string;
                   cacheControl?: string;
                   capabilities?: {
@@ -612,7 +756,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "railway"
                     | "gcs"
                     | "custom"
-                    | "convex";
+                    | "convex"
+                    | "app";
                   publicBaseUrl?: string;
                   quota?: {
                     perOwner?: { bytes?: number; count?: number };
@@ -719,6 +864,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   accept?: Array<string>;
                   accountId?: string;
                   addressing?: "path" | "virtual";
+                  appStorage?: {
+                    deleteFiles: string;
+                    fileMeta: string;
+                    filePage: string;
+                    fileUrls: string;
+                    uploadUrl: string;
+                  };
                   bucket?: string;
                   cacheControl?: string;
                   capabilities?: {
@@ -767,7 +919,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "railway"
                     | "gcs"
                     | "custom"
-                    | "convex";
+                    | "convex"
+                    | "app";
                   publicBaseUrl?: string;
                   quota?: {
                     perOwner?: { bytes?: number; count?: number };
@@ -805,6 +958,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   accept?: Array<string>;
                   accountId?: string;
                   addressing?: "path" | "virtual";
+                  appStorage?: {
+                    deleteFiles: string;
+                    fileMeta: string;
+                    filePage: string;
+                    fileUrls: string;
+                    uploadUrl: string;
+                  };
                   bucket?: string;
                   cacheControl?: string;
                   capabilities?: {
@@ -853,7 +1013,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "railway"
                     | "gcs"
                     | "custom"
-                    | "convex";
+                    | "convex"
+                    | "app";
                   publicBaseUrl?: string;
                   quota?: {
                     perOwner?: { bytes?: number; count?: number };
@@ -889,6 +1050,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   accept?: Array<string>;
                   accountId?: string;
                   addressing?: "path" | "virtual";
+                  appStorage?: {
+                    deleteFiles: string;
+                    fileMeta: string;
+                    filePage: string;
+                    fileUrls: string;
+                    uploadUrl: string;
+                  };
                   bucket?: string;
                   cacheControl?: string;
                   capabilities?: {
@@ -937,7 +1105,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "railway"
                     | "gcs"
                     | "custom"
-                    | "convex";
+                    | "convex"
+                    | "app";
                   publicBaseUrl?: string;
                   quota?: {
                     perOwner?: { bytes?: number; count?: number };
@@ -976,6 +1145,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   accept?: Array<string>;
                   accountId?: string;
                   addressing?: "path" | "virtual";
+                  appStorage?: {
+                    deleteFiles: string;
+                    fileMeta: string;
+                    filePage: string;
+                    fileUrls: string;
+                    uploadUrl: string;
+                  };
                   bucket?: string;
                   cacheControl?: string;
                   capabilities?: {
@@ -1024,7 +1200,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "railway"
                     | "gcs"
                     | "custom"
-                    | "convex";
+                    | "convex"
+                    | "app";
                   publicBaseUrl?: string;
                   quota?: {
                     perOwner?: { bytes?: number; count?: number };
@@ -1046,7 +1223,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       };
     };
     objects: {
-      updateMetadata: FunctionReference<
+      register: FunctionReference<
         "mutation",
         "internal",
         {
@@ -1061,6 +1238,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -1109,7 +1293,102 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
+                publicBaseUrl?: string;
+                quota?: {
+                  perOwner?: { bytes?: number; count?: number };
+                  perTenant?: { bytes?: number; count?: number };
+                };
+                region?: string;
+                streamCopyMax: number;
+                tombstoneRetention: number;
+                uploadTtl: number;
+              }
+            >;
+          };
+          expiresAt?: number;
+          key: string;
+          metadata?: Record<string, any>;
+          owner: string;
+          store: string;
+          tenant?: string;
+        },
+        string,
+        Name
+      >;
+      updateMetadata: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            credentialsHandle: string;
+            hash: string;
+            onDeletedHandle?: string;
+            onUploadedHandle?: string;
+            stores: Record<
+              string,
+              {
+                accept?: Array<string>;
+                accountId?: string;
+                addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
+                bucket?: string;
+                cacheControl?: string;
+                capabilities?: {
+                  appKeys?: boolean;
+                  batchDelete?: boolean;
+                  conditionalPut?: boolean;
+                  corsReadable?: boolean;
+                  expiringLinks?: boolean;
+                  list?: boolean;
+                  maxLinkTtl?: number;
+                  maxSinglePut?: number;
+                  multipart?:
+                    | false
+                    | {
+                        equalParts: boolean;
+                        maxPart: number;
+                        maxParts: number;
+                        minPart: number;
+                      };
+                  publicUrls?: boolean;
+                  responseOverrides?: boolean;
+                  serverSideCopy?: boolean;
+                  signedContentLength?: boolean;
+                  signedContentType?: boolean;
+                  storedHeaders?: boolean;
+                  uploadPartCopy?: boolean;
+                };
+                endpoint?: string;
+                expireAfter?: number;
+                immutable: boolean;
+                jurisdiction?: "eu" | "fedramp";
+                keyPrefix: string;
+                linkTtl: number;
+                maxSize?: number;
+                multipartThreshold: number;
+                partSize: number;
+                pendingTtl: number;
+                provider:
+                  | "s3"
+                  | "r2"
+                  | "b2"
+                  | "minio"
+                  | "maxio"
+                  | "spaces"
+                  | "wasabi"
+                  | "railway"
+                  | "gcs"
+                  | "custom"
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -1144,6 +1423,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           etag?: string;
           expiresAt?: number;
           failure?: string;
+          forgotten?: true;
           id: string;
           key?: string;
           metadata?: Record<string, any>;
@@ -1190,6 +1470,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             etag?: string;
             expiresAt?: number;
             failure?: string;
+            forgotten?: true;
             id: string;
             key?: string;
             metadata?: Record<string, any>;
@@ -1227,6 +1508,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -1275,7 +1563,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -1311,6 +1600,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             etag?: string;
             expiresAt?: number;
             failure?: string;
+            forgotten?: true;
             id: string;
             key?: string;
             metadata?: Record<string, any>;
@@ -1349,6 +1639,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -1397,7 +1694,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -1445,6 +1743,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -1493,7 +1798,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -1545,6 +1851,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -1593,7 +1906,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -1647,6 +1961,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -1695,7 +2016,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -1733,6 +2055,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -1781,7 +2110,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -1802,6 +2132,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           cursor?: string;
           items: Array<{
+            contentType?: string;
             etag: string;
             key: string;
             lastModified: number;
@@ -1826,6 +2157,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -1874,7 +2212,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -1912,6 +2251,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -1960,7 +2306,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -1996,6 +2343,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -2044,7 +2398,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -2079,6 +2434,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -2127,7 +2489,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -2185,6 +2548,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -2233,7 +2603,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -2293,6 +2664,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -2341,7 +2719,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };
@@ -2398,6 +2777,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 accept?: Array<string>;
                 accountId?: string;
                 addressing?: "path" | "virtual";
+                appStorage?: {
+                  deleteFiles: string;
+                  fileMeta: string;
+                  filePage: string;
+                  fileUrls: string;
+                  uploadUrl: string;
+                };
                 bucket?: string;
                 cacheControl?: string;
                 capabilities?: {
@@ -2446,7 +2832,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | "railway"
                   | "gcs"
                   | "custom"
-                  | "convex";
+                  | "convex"
+                  | "app";
                 publicBaseUrl?: string;
                 quota?: {
                   perOwner?: { bytes?: number; count?: number };

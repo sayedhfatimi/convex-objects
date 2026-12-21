@@ -29,6 +29,7 @@ const referenceSources = Object.values(
         "./guides/*.ts",
         "./testing.test.ts",
         "../../src/client/index.ts",
+        "../../src/client/appStorage.ts",
         "../../src/shared/types.ts",
         "../../src/shared/validators.ts",
         "../../src/test.ts",

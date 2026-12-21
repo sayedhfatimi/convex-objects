@@ -1,5 +1,9 @@
 import type { StorageReader, StorageWriter } from "convex/server";
-import type { Capabilities, S3Credentials } from "../shared/types.js";
+import type {
+  AppStorageHandles,
+  Capabilities,
+  S3Credentials,
+} from "../shared/types.js";
 import type { S3Target } from "./s3/target.js";
 
 export type { Capabilities, S3Credentials, S3Target };
@@ -29,6 +33,23 @@ export type AdapterContext = {
    * `etag` of a stored file is its `sha256`.
    */
   storageMeta?: (id: string) => Promise<StorageMeta | null>;
+  /**
+   * App storage only: the handles of the app's five functions and the
+   * context's runners that call them. A query context can't run a mutation,
+   * so `runMutation` is optional; what needs it throws a plain `Error`
+   * without it.
+   */
+  app?: {
+    handles: AppStorageHandles;
+    runQuery: (
+      handle: string,
+      args: Record<string, unknown>,
+    ) => Promise<unknown>;
+    runMutation?: (
+      handle: string,
+      args: Record<string, unknown>,
+    ) => Promise<unknown>;
+  };
 };
 
 /** A Convex file's `_storage` system-table row, as the adapter needs it. */
@@ -77,8 +98,24 @@ export type PutConditions = {
   plain?: boolean;
 };
 
+/** One file of a provider listing. */
+export type ListedObject = {
+  key: string;
+  size: number;
+  etag: string;
+  lastModified: number;
+  /** Known only where the provider's listing says it (the app's file storage). */
+  contentType?: string;
+};
+
 export interface ObjectAdapter {
   capabilities: Capabilities;
+  /**
+   * The order `list` returns keys in. Absent means `"key"` (S3, the fake):
+   * ascending by key, so a listing merges with the register's key order. App
+   * storage lists in `"creation"` order, its keys being random ids.
+   */
+  listOrder?: "key" | "creation";
   presignPut(
     ctx: AdapterContext,
     key: string,
@@ -103,6 +140,11 @@ export interface ObjectAdapter {
     o: SignOptions,
   ): Promise<string>;
   head(ctx: AdapterContext, key: string): Promise<ObjectMeta | null>;
+  /** App storage only: `head` for up to 500 keys in one read, in the keys' order. */
+  headMany?(
+    ctx: AdapterContext,
+    keys: string[],
+  ): Promise<(ObjectMeta | null)[]>;
   /**
    * The object's bytes (a range of them). With `ifMatch` (an S3 etag) the
    * provider refuses with 412 once the object is another version, so a
@@ -129,7 +171,7 @@ export interface ObjectAdapter {
     prefix: string,
     o: { cursor?: string; limit: number },
   ): Promise<{
-    items: { key: string; size: number; etag: string; lastModified: number }[];
+    items: ListedObject[];
     cursor?: string;
   }>;
   delete(ctx: AdapterContext, key: string): Promise<void>;

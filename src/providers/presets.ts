@@ -65,7 +65,10 @@ const baseline: Capabilities = {
  */
 const signedHeadersOnly = { signedContentLength: true, conditionalPut: false };
 
-export const PRESETS: Record<Exclude<ProviderName, "convex">, Preset> = {
+export const PRESETS: Record<
+  Exclude<ProviderName, "convex" | "app">,
+  Preset
+> = {
   s3: {
     endpoint: (s) => `https://s3.${s.region}.amazonaws.com`,
     addressing: "virtual",
@@ -201,6 +204,16 @@ export const CONVEX_CAPABILITIES: Capabilities = {
   conditionalPut: false,
 };
 
+/**
+ * The app's own Convex file storage: as `convex`, and the app can list its
+ * files (`filePage`) and delete several at once (`deleteFiles`).
+ */
+export const APP_CAPABILITIES: Capabilities = {
+  ...CONVEX_CAPABILITIES,
+  list: true,
+  batchDelete: true,
+};
+
 /** The preset's capabilities with the store's override applied; only `custom` may override. */
 export function capabilitiesOf(store: StoreConfig): Capabilities {
   if (store.capabilities && store.provider !== "custom") {
@@ -209,10 +222,15 @@ export function capabilitiesOf(store: StoreConfig): Capabilities {
     );
   }
   if (store.provider === "convex") return CONVEX_CAPABILITIES;
+  if (store.provider === "app") return APP_CAPABILITIES;
   return { ...PRESETS[store.provider].capabilities, ...store.capabilities };
 }
 
-/** Which adapter serves a store: Convex file storage has its own, everything else speaks S3. */
-export function adapterKindOf(store: StoreConfig): "s3" | "convex" {
-  return store.provider === "convex" ? "convex" : "s3";
+/**
+ * Which adapter serves a store: the component's own Convex file storage and
+ * the app's each have their own, everything else speaks S3.
+ */
+export function adapterKindOf(store: StoreConfig): "s3" | "convex" | "app" {
+  if (store.provider === "convex") return "convex";
+  return store.provider === "app" ? "app" : "s3";
 }

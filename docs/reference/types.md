@@ -50,6 +50,8 @@ export type ObjectInfo = {
   expiresAt?: number;
   deletedAt?: number;
   failure?: string;
+  /** Set on a tombstone `forget` made: the file was left where it is. */
+  forgotten?: true;
 };
 ```
 
@@ -63,6 +65,7 @@ An object as the register holds it, never with a link. [`get`](register.md#get),
 - `metadata` is your own data, from the upload or [`updateMetadata`](register.md#updatemetadata).
 - `createdAt`, `readyAt`, `expiresAt` and `deletedAt` are epoch milliseconds: when it was registered, when its current version was verified (for an adopted object, the listing's last-modified time), when it expires, and when it became a tombstone.
 - `failure` says why a `failed` object failed, or why a content-type change didn't apply.
+- `forgotten` is `true` on a tombstone [`forget`](register.md#forget) made: the register let go of the object and its file was left where it is. It is absent on every other object.
 
 **See also:** [`ObjectStatus`](#objectstatus), [`ObjectOrigin`](#objectorigin), [`vObjectInfo`](#vobjectinfo).
 
@@ -122,10 +125,15 @@ export type ObjectsOptions = {
   stores: Record<string, StoreInput>;
   onUploaded?: FunctionReference<"mutation", "internal", UploadedEvent, null>;
   onDeleted?: FunctionReference<"mutation", "internal", DeletedEvent, null>;
+  /**
+   * The functions `appStorageFunctions()` mounts, for stores with provider
+   * `app`; required when one is declared, and left out otherwise.
+   */
+  appStorage?: AppStorageApi;
 };
 ```
 
-The second argument of `new Objects`. Each key has its own entry: [`credentials`](hooks.md#credentials), [`stores`](objects-client.md#stores), [`onUploaded`](hooks.md#onuploaded) and [`onDeleted`](hooks.md#ondeleted).
+The second argument of `new Objects`. Each key has its own entry: [`credentials`](hooks.md#credentials), [`stores`](objects-client.md#stores), [`onUploaded`](hooks.md#onuploaded), [`onDeleted`](hooks.md#ondeleted) and [`appStorage`](objects-client.md#appstorage).
 
 **See also:** [`Objects`](objects-client.md#objects), [Constructor options](objects-client.md#constructor-options).
 
@@ -146,6 +154,7 @@ export type StoreInput = Omit<
   | "multipartThreshold"
   | "partSize"
   | "streamCopyMax"
+  | "appStorage"
 > & {
   keyPrefix?: string;
   maxSize?: Size;
@@ -167,7 +176,7 @@ export type StoreInput = Omit<
 };
 ```
 
-A store as your app declares it: [`StoreConfig`](#storeconfig) with sizes and durations in human units, and defaults for the fields left out. Each field has an entry on [Stores](stores.md). `LimitsInput`, the type of each `quota` limit, is `{ bytes?: Size; count?: number }`; the package does not export it.
+A store as your app declares it: [`StoreConfig`](#storeconfig) with sizes and durations in human units, and defaults for the fields left out, and without `appStorage`, which the client fills in. Each field has an entry on [Stores](stores.md). `LimitsInput`, the type of each `quota` limit, is `{ bytes?: Size; count?: number }`; the package does not export it.
 
 **See also:** [`stores`](objects-client.md#stores), [Stores](stores.md).
 
@@ -199,12 +208,77 @@ export type StoreConfig = {
   partSize: number;
   streamCopyMax: number;
   capabilities?: Partial<Capabilities>;
+  /** An `app` store's functions in the app; the client fills it in, a declaration can't. */
+  appStorage?: AppStorageHandles;
 };
 ```
 
-A store's settings after parsing: sizes in bytes, durations in seconds, defaults filled in. `Objects` parses each [`StoreInput`](#storeinput) into one; you declare stores as `StoreInput`, not as this.
+A store's settings after parsing: sizes in bytes, durations in seconds, defaults filled in. `Objects` parses each [`StoreInput`](#storeinput) into one; you declare stores as `StoreInput`, not as this. `appStorage` is on an `app` store only, and is added by `Objects` on every call: the handles of the functions [`appStorageFunctions`](hooks.md#appstoragefunctions) mounts ([`AppStorageHandles`](#appstoragehandles)).
 
 **See also:** [Stores](stores.md).
+
+### `AppStorageApi`
+
+```ts
+export type AppStorageApi = {
+  uploadUrl: FunctionReference<
+    "mutation",
+    "internal",
+    Record<string, never>,
+    string
+  >;
+  fileUrls: FunctionReference<
+    "query",
+    "internal",
+    { ids: string[] },
+    (string | null)[]
+  >;
+  fileMeta: FunctionReference<
+    "query",
+    "internal",
+    { ids: string[] },
+    (FileMeta | null)[]
+  >;
+  filePage: FunctionReference<
+    "query",
+    "internal",
+    { cursor: string | null; numItems: number },
+    { files: (FileMeta & { id: string })[]; cursor: string | null }
+  >;
+  deleteFiles: FunctionReference<
+    "mutation",
+    "internal",
+    { ids: string[] },
+    null
+  >;
+};
+```
+
+The type of the [`appStorage`](objects-client.md#appstorage) option: the five internal functions of your app that [`appStorageFunctions`](hooks.md#appstoragefunctions) builds. `internal.<module>`, for the module that exports them, fits it with no cast.
+
+**See also:** [`appStorageFunctions`](hooks.md#appstoragefunctions), [`AppStorageHandles`](#appstoragehandles).
+
+### `AppStorageHandles`
+
+```ts
+export type AppStorageHandles = {
+  uploadUrl: string;
+  fileUrls: string;
+  fileMeta: string;
+  filePage: string;
+  deleteFiles: string;
+};
+```
+
+The function handles of an [`AppStorageApi`](#appstorageapi), as `createFunctionHandle` makes them. They are on the config of an `app` store (`StoreConfig.appStorage`), so the component's background work reaches your file storage as it reaches your `credentials` query. `Objects` makes them on every call; you never declare them.
+
+**See also:** [`StoreConfig`](#storeconfig), [`AppStorageApi`](#appstorageapi).
+
+### `APP_CAPABILITIES`
+
+The [`Capabilities`](#capabilities) of an `app` store: those of the component's own Convex storage (`provider: "convex"`: no app-chosen keys, no multipart, no server-side copy, links that do not expire), and `list` and `batchDelete` too, since your app can list its files and delete several at once. It is exported from the package root as a constant of type `Capabilities`; it can't be overridden, as only a `custom` store may override its capabilities.
+
+**See also:** [`Capabilities`](#capabilities), [`stores.provider`](stores.md#storesprovider).
 
 ### `Limits`
 
@@ -250,10 +324,11 @@ export type ProviderName =
   | "railway"
   | "gcs"
   | "custom"
-  | "convex";
+  | "convex"
+  | "app";
 ```
 
-The presets a store's `provider` may name. `convex` is this deployment's own file storage; every other name is an S3-compatible provider.
+The presets a store's `provider` may name. `convex` is the component's own Convex file storage, `app` is your app's own Convex file storage (see [`appStorage`](objects-client.md#appstorage)); every other name is an S3-compatible provider.
 
 **See also:** [`stores.provider`](stores.md#storesprovider), [Capabilities](../providers/README.md).
 
@@ -585,6 +660,26 @@ The argument of [`put`](server-side.md#put). Each field is documented there, wit
 
 **See also:** [`put`](server-side.md#put).
 
+### `RegisterInput`
+
+```ts
+export type RegisterInput = {
+  store: string;
+  /** The file's storage id. */
+  key: string;
+  /** From the app's own authorisation, never from client arguments. */
+  owner: string;
+  tenant?: string;
+  metadata?: Record<string, unknown>;
+  /** When the object is deleted (ms since the epoch). */
+  expiresAt?: number;
+};
+```
+
+The argument of [`register`](register.md#register). Each field is documented there.
+
+**See also:** [`register`](register.md#register).
+
 ### `ListArgs`
 
 ```ts
@@ -798,6 +893,22 @@ Where an upload's bytes go, as [`createUpload`](uploads.md#createupload), [`uplo
 - `kind: "convex"`: one `POST` of the body to `url`, which answers with the file's `storageId` for `completeUpload`. It carries no expiry.
 
 **See also:** [`vUploadTarget`](#vuploadtarget), [`UploadResult`](#uploadresult).
+
+### `FileMeta`
+
+```ts
+export type FileMeta = {
+  size: number;
+  sha256: string;
+  contentType?: string;
+  /** `_creationTime`, milliseconds. */
+  creationTime: number;
+};
+```
+
+A file in your app's own Convex storage, as its `_storage` row says: its size in bytes, its `sha256` (which is the `etag` of an `app` object), its stored type when it has one, and when it was created (epoch milliseconds). The `fileMeta` and `filePage` functions of [`appStorageFunctions`](hooks.md#appstoragefunctions) return it.
+
+**See also:** [`vFileMeta`](#vfilemeta), [`AppStorageApi`](#appstorageapi).
 
 ### `ProviderMeta`
 
@@ -1136,6 +1247,21 @@ The `args` of your [`onDeleted`](hooks.md#ondeleted) mutation: `internalMutation
 
 **See also:** [`DeletedEvent`](#deletedevent).
 
+### `vFileMeta`
+
+```ts
+export const vFileMeta = v.object({
+  size: v.number(),
+  sha256: v.string(),
+  contentType: v.optional(v.string()),
+  creationTime: v.number(),
+});
+```
+
+Validates a [`FileMeta`](#filemeta), for a function of yours that returns one.
+
+**See also:** [`FileMeta`](#filemeta).
+
 ### `vObjectInfo`
 
 ```ts
@@ -1157,6 +1283,7 @@ export const vObjectInfo = v.object({
   expiresAt: v.optional(v.number()),
   deletedAt: v.optional(v.number()),
   failure: v.optional(v.string()),
+  forgotten: v.optional(v.literal(true)),
 });
 ```
 

@@ -25,6 +25,26 @@ import { refuseWhileRetyping } from "./uploadChecks.js";
 import { adapterContext, RETRY, verifyPool } from "./verify.js";
 
 /**
+ * Registers a file already in the app's own storage under its storage id,
+ * as an adopted `ready` object (`app` stores only). Not implemented yet.
+ */
+export const register = mutation({
+  args: {
+    config: vRuntimeConfig,
+    store: v.string(),
+    key: v.string(),
+    owner: v.string(),
+    tenant: v.optional(v.string()),
+    metadata: v.optional(v.record(v.string(), v.any())),
+    expiresAt: v.optional(v.number()),
+  },
+  returns: v.string(),
+  handler: async () => {
+    throw new Error("register is not implemented yet");
+  },
+});
+
+/**
  * Updates a `ready` object's app metadata (replaced whole), its expiry
  * (`expiresAt`, `null` to clear it; `housekeeping.due` runs then) and its
  * content type. Metadata and expiry live in the register only. A new content type must be one

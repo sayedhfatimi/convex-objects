@@ -27,6 +27,8 @@ export const OBJECTS_MEMBERS = [
   "uploadTarget",
   "replace",
   "updateMetadata",
+  "register",
+  "forget",
   "delete",
   "deleteMany",
   "get",
@@ -60,6 +62,7 @@ export const OPTIONS = [
   "stores",
   "onUploaded",
   "onDeleted",
+  "appStorage",
 ] as const;
 
 /** Every key of `StoreInput`, documented as `stores.<field>`. */
@@ -102,6 +105,8 @@ export const CONTEXTS = {
   uploadTarget: "mutation or action",
   replace: "mutation or action",
   updateMetadata: "mutation or action",
+  register: "mutation or action",
+  forget: "mutation or action",
   delete: "mutation or action",
   deleteMany: "mutation or action",
   get: "query, mutation or action",
