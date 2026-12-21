@@ -2,7 +2,7 @@
 
 This page lists what has been checked against real providers and a real Convex backend, what has not yet, and how the live probes that settle it are run.
 
-Every preset is **experimental** until everything it claims has been checked on the real provider, browser uploads included; [Capabilities](providers/README.md) marks each one, and only a preset whose every check passed is marked supported. Amazon S3, R2, B2 and Convex storage are supported: the live probes below passed on each ([Results](#results-2026-12-09)); Convex storage's upload size limit is the one claim not checked. R2's bucket check misread its bucket-scoped token at first; since the fix, its live re-run passed (green, with a note to check CORS in the Cloudflare dashboard). MinIO is supported: its suites below run in CI on every PR, and browser uploads to it were checked on the example app. MaxIO is experimental: its server-side operations pass the same CI suites, but browser uploads to it fail its CORS preflight (403, see below).
+Every preset is **experimental** until everything it claims has been checked on the real provider, browser uploads included; [Capabilities](providers/README.md) marks each one, and only a preset whose every check passed is marked supported. Amazon S3, R2, B2 and Convex storage are supported: the live probes below passed on each ([Results](#results-2026-12-09)); Convex storage's upload size limit is the one claim not checked. R2's bucket check misread its bucket-scoped token at first; since the fix, its live re-run passed (green, with a note to check CORS in the Cloudflare dashboard). MinIO is supported: its suites below run in CI on every PR, and browser uploads to it were checked on the example app. MaxIO is experimental: its server-side operations pass the same CI suites, but browser uploads to it fail its CORS preflight (403, see below). Your app's own file storage (`app`) is supported: its run on Convex's cloud passed ([Results](#results-2026-12-21-the-apps-own-file-storage)).
 
 ## Results (2026-12-09)
 
@@ -40,6 +40,26 @@ The component end to end, from a self-hosted Convex backend reaching the three b
 | `copy` to the source's own key                                                         | `KEY_TAKEN` at the call                                          | the same          | the same          |
 
 A first run copied after re-sending the source's bytes through its plain link: every copy failed its item, which is what the source's pinned ETag (`If-Match`) predicts; the failure reason was not recorded.
+
+## Results (2026-12-21): the app's own file storage
+
+Run for 0.4.0 on a cloud Convex dev deployment, with the example app deployed to it declaring only its `convex` and `app` stores (no bucket, no provider keys). The app's file storage was empty before the run. The run's files were `POST`ed from outside the deployment to the app's own upload URL (`appStorage:uploadUrl`, the mutation `appStorageFunctions()` builds), four with a content type of the run's own and one plain-text file the owner query had to leave alone, and each file's `ctx.storage.getUrl` string was saved. Every step ran with `convex run` against the example's internal functions in [`example/convex/backendProbes.ts`](../example/convex/backendProbes.ts) (`appAdopt`, `appDownloadUrls`, `appRegister`, `appComplete`, `appForget` and the others), and the check with `probes:checkAll`.
+
+| Check                                                                                          | Result                                                                                                                                                                                   |
+| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reconcile` before adoption (prefix `""`)                                                      | `done`: the 5 files counted as unregistered (`progress.objects`), nothing skipped, nothing missing                                                                                       |
+| `adopt` with an owner query answering only for the run's files (`null` for the plain-text one) | `done`: 4 objects, 10,148 bytes, 1 skipped; each `ready`, `origin: "adopted"`, with the file's own size and content type                                                                 |
+| `reconcile` again                                                                              | 1 file unregistered (the plain-text one), nothing missing                                                                                                                                |
+| `downloadUrls` for the 4 adopted objects in one query, and `downloadUrl` for two of them       | each the very string `ctx.storage.getUrl` gave the app; fetched, 200, the bytes equal to those `POST`ed                                                                                  |
+| `register` of a fifth file the app stored after adoption                                       | `ready`, `origin: "adopted"`, the file's own size and type; its link the app's `getUrl` string, bytes equal; a second `register` of it refused (`is already registered in an app store`) |
+| `createUpload` from a mutation, a `POST` from outside to the URL it returned, `completeUpload` | `ready`, `origin: "upload"`, 6,037 bytes; its link the app's `getUrl` string, bytes equal                                                                                                |
+| `forget` of an adopted object                                                                  | a tombstone with `forgotten: true`; the file still in the app's storage (`fileMeta` answers, its URL 200); the next `reconcile` counted it as unregistered again                         |
+| `delete` of an adopted object                                                                  | a tombstone; the file gone from the app's storage (`fileMeta` `null`, its URL 404)                                                                                                       |
+| The app deleting an adopted object's file itself, then `reconcile`                             | the object reported `missing` by the second pass; `forget` then made it a tombstone                                                                                                      |
+| The bucket check on `app`                                                                      | green: credentials not needed, the storage reachable, the probe written, read back and deleted, the clock and CORS not applicable                                                        |
+| CI's own probes on the cloud (`backendProbes:appStorage`, `backendProbes:appListing`)          | an upload from a mutation `ready`, its link the app's `getUrl` string, bytes equal; `listProvider` listed every file in creation order, in pages of two                                  |
+
+Afterwards the remaining objects were deleted, and the two files no object held any more (the forgotten one and the plain-text one) were removed with the app's own `deleteFiles`. The app's storage was empty again, every URL the run saved answered 404, and the component's own storage and every object registered before the run were unchanged.
 
 ## Checked so far
 
@@ -79,7 +99,6 @@ On the example app with a local deployment: single and multipart browser uploads
 - **DigitalOcean Spaces, Wasabi, Railway Buckets, Google Cloud Storage** and `custom` stores: not probed yet; each stays experimental until its probe passes.
 - **Convex storage's upload size limit**: `maxSinglePut` is a 2 GiB placeholder, not a verified limit. The component refuses a larger single upload; an upload Convex itself refuses stores nothing (a new object stays `pending` until the sweep discards it, a replace keeps its previous version, a move's item fails).
 - **MaxIO CORS**: MaxIO answered the example page's CORS preflight with 403, so browser uploads to it are unverified, and MaxIO stays experimental.
-- **`app` stores on Convex's cloud**: checked on a self-hosted backend only (above). Adopting files in place with their URLs unchanged, `register`, an upload, a download and a delete on a cloud deployment are still to run; until then `app` stays experimental.
 
 ## Running the live probes
 
