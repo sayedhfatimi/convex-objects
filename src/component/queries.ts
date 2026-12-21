@@ -6,11 +6,12 @@ import { v } from "convex/values";
 import { filesOf } from "../providers/presets.js";
 import { capabilityError } from "../providers/s3/errors.js";
 import { prefixRange } from "../shared/keys.js";
-import type {
-  ObjectId,
-  ObjectInfo,
-  ObjectRef,
-  ObjectStatus,
+import {
+  type ObjectId,
+  type ObjectInfo,
+  type ObjectRef,
+  type ObjectStatus,
+  ObjectsError,
 } from "../shared/types.js";
 import {
   vObjectInfo,
@@ -20,7 +21,13 @@ import {
 } from "../shared/validators.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { type QueryCtx, query } from "./_generated/server.js";
-import { appStores, assertPrefix, type NamedStore, storeOf } from "./config.js";
+import {
+  appStores,
+  assertPrefix,
+  configForRow,
+  type NamedStore,
+  storeOf,
+} from "./config.js";
 import { usageOf } from "./usage.js";
 
 export const ping = query({
@@ -91,9 +98,34 @@ export async function keyHeld(
 }
 
 /**
- * `keyHeld` over the key space `key` lives in: every app store shares the
- * app's storage ids (`appStores`), so for an app store a key any app store
- * holds is held; for any other store, its own.
+ * The stores whose keys share `store`'s key space: for an app store, every
+ * app store any recorded config declares (`appStores`), since they all
+ * hold the app's storage ids; for any other store, the store alone.
+ */
+export async function appKeySpace(
+  ctx: Pick<QueryCtx, "db">,
+  store: Pick<NamedStore, "name" | "config">,
+): Promise<string[]> {
+  if (filesOf(store.config) !== "app") return [store.name];
+  return [...new Set([store.name, ...(await appStores(ctx)).keys()])];
+}
+
+/** `keyHeld` in any of `stores` (a key space, `appKeySpace`). */
+export async function keyHeldIn(
+  ctx: Pick<QueryCtx, "db">,
+  stores: string[],
+  key: string,
+  except?: Id<"objects">,
+): Promise<boolean> {
+  for (const name of stores) {
+    if (await keyHeld(ctx, name, key, except)) return true;
+  }
+  return false;
+}
+
+/**
+ * `keyHeld` over the key space `key` lives in (`appKeySpace`): for an app
+ * store a key any app store holds is held; for any other store, its own.
  */
 export async function keyHeldInFiles(
   ctx: Pick<QueryCtx, "db">,
@@ -101,14 +133,60 @@ export async function keyHeldInFiles(
   key: string,
   except?: Id<"objects">,
 ): Promise<boolean> {
-  if (filesOf(store.config) !== "app") {
-    return await keyHeld(ctx, store.name, key, except);
+  return await keyHeldIn(ctx, await appKeySpace(ctx, store), key, except);
+}
+
+/**
+ * Whether the file at a row's own key (`own`) or at its open replacement's
+ * key (`replacement`) is one a caller named and nobody verified: on an app
+ * store, a storage id an upload or a replacement got from `completeUpload`
+ * (an upload's row keeps `origin: "upload"` and has never been ready; a
+ * replacement is marked `callerNamed`). It may be any file of the app's,
+ * so the component never deletes it. `store` is the row's, from the config
+ * it was created under (`null` when that is missing: then nothing is
+ * deleted anyway).
+ */
+export function namedByCaller(
+  store: Pick<NamedStore, "config"> | null,
+  row: Pick<Doc<"objects">, "key" | "origin" | "readyAt" | "replacing">,
+  which: "own" | "replacement",
+): boolean {
+  if (store === null || filesOf(store.config) !== "app") return false;
+  if (which === "replacement") {
+    return (
+      row.replacing?.key !== undefined && row.replacing.callerNamed === true
+    );
   }
-  const names = new Set([store.name, ...(await appStores(ctx)).keys()]);
-  for (const name of names) {
-    if (await keyHeld(ctx, name, key, except)) return true;
+  return (
+    row.key !== undefined &&
+    row.origin === "upload" &&
+    row.readyAt === undefined
+  );
+}
+
+/**
+ * Refuses, with `KEY_TAKEN`, to record `key` on `row` as the key of a file
+ * the component just wrote while another row holds it (for an app key, in
+ * any app store). Convex never reuses a storage id, so only a claim racing
+ * the write can hold it: the file is that claim's, left to it and never
+ * deleted (the refusal fails the transfer before anything is recorded).
+ */
+export async function assertWrittenKeyFree(
+  ctx: Pick<QueryCtx, "db">,
+  row: Doc<"objects">,
+  key: string,
+): Promise<void> {
+  const found = await configForRow(ctx, row);
+  const held =
+    found === null
+      ? await keyHeld(ctx, row.store, key, row._id)
+      : await keyHeldInFiles(ctx, found.store, key, row._id);
+  if (held) {
+    throw new ObjectsError(
+      "KEY_TAKEN",
+      `key "${key}" is held by another object`,
+    );
   }
-  return false;
 }
 
 /**

@@ -22,14 +22,13 @@ import {
 } from "../_generated/server.js";
 import { cleanedSince } from "../cleaned.js";
 import {
-  appStores,
   assertListPrefix,
   type NamedStore,
   recordConfig,
   storeOf,
 } from "../config.js";
 import { scrubError, secretsOf } from "../credentials.js";
-import { keyHeld, LIVE, rowsAtKey } from "../queries.js";
+import { appKeySpace, keyHeldIn, LIVE, rowsAtKey } from "../queries.js";
 import { isRetired } from "../retired.js";
 import { adjust } from "../usage.js";
 import { adapterContext, RETRY } from "../verify.js";
@@ -393,10 +392,8 @@ async function keySpaceOf(
   ctx: Pick<QueryCtx, "db">,
   store: NamedStore,
 ): Promise<KeySpace> {
-  if (filesOf(store.config) !== "app") {
-    return { stores: [store.name], openSince: undefined };
-  }
-  const stores = [...new Set([store.name, ...(await appStores(ctx)).keys()])];
+  const stores = await appKeySpace(ctx, store);
+  if (filesOf(store.config) !== "app") return { stores, openSince: undefined };
   return { stores, openSince: await openUploadsSince(ctx, stores) };
 }
 
@@ -435,9 +432,7 @@ async function keyState(
     return "held";
   }
   if (await cleanedSince(ctx, space.stores, key, listedAt)) return "held";
-  for (const name of space.stores) {
-    if (await keyHeld(ctx, name, key)) return "held";
-  }
+  if (await keyHeldIn(ctx, space.stores, key)) return "held";
   return "free";
 }
 

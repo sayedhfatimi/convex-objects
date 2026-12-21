@@ -663,6 +663,10 @@ export const complete = mutation({
             ...row.replacing,
             completedBy: "app",
             ...(key === undefined ? {} : { key }),
+            // Any file of the app's: never the component's to delete.
+            ...(filesOf(store.config) === "app"
+              ? { callerNamed: true as const }
+              : {}),
           },
         });
         jobs.push(

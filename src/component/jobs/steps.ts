@@ -13,6 +13,7 @@ import {
 } from "../_generated/server.js";
 import { configForRow, storeOf } from "../config.js";
 import { scrubError } from "../credentials.js";
+import { assertWrittenKeyFree } from "../queries.js";
 import { addStray, scheduleStrays, syncStrayKeys } from "../strays.js";
 import { acceptUpload, rejectUpload } from "../verify.js";
 import {
@@ -282,7 +283,8 @@ export const partDone = internalMutation({
 
 /**
  * A Convex destination chose the storage id the bytes went to: recorded on
- * the destination row as its key, so a failure cleans it up.
+ * the destination row as its key, so a failure cleans it up. One another
+ * row holds is refused (`assertWrittenKeyFree`), failing the item.
  */
 export const recordKey = internalMutation({
   args: { item: v.id("jobItems"), key: v.string() },
@@ -294,6 +296,7 @@ export const recordKey = internalMutation({
     const dest =
       item.destId === undefined ? null : await ctx.db.get(item.destId);
     if (dest?.status !== "pending" || dest.key !== undefined) return false;
+    await assertWrittenKeyFree(ctx, dest, key);
     await ctx.db.patch(dest._id, { key });
     await ctx.db.patch(id, { destKey: key });
     return true;

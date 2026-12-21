@@ -27,7 +27,12 @@ import { logCleaned } from "./cleaned.js";
 import { configForRow, type NamedStore, recordConfig } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { enqueueDeleted } from "./hooks.js";
-import { keyHeld, resolveRef } from "./queries.js";
+import {
+  appKeySpace,
+  keyHeldIn,
+  namedByCaller,
+  resolveRef,
+} from "./queries.js";
 import {
   addStray,
   keyStrays,
@@ -267,15 +272,21 @@ export type Work = {
  * points at (its key, an open replacement's key, open multiparts); a failed
  * row's key and open multipart; and every row's due `strays` (one with an
  * `uploadId` is an abandoned multipart, which only needs aborting). Bytes at
- * a key another live row holds, or an open replacement writes to, are kept
- * (an app key reused after a failure); an open multipart there is still
- * aborted.
+ * a key another live row holds (for an app key, in any app store), or an
+ * open replacement writes to, are kept (an app key reused after a
+ * failure); an open multipart there is still aborted. A file a caller named
+ * on an app store and nobody verified (`namedByCaller`), the row's own or
+ * its open replacement's, is never owed a delete: it may be any file of
+ * the app's.
  */
 export async function workOf(
   ctx: Pick<QueryCtx, "db">,
   row: Doc<"objects">,
 ): Promise<Work[]> {
   const now = Date.now();
+  const store = (await configForRow(ctx, row))?.store ?? null;
+  const space = store === null ? [row.store] : await appKeySpace(ctx, store);
+  const ownKey = namedByCaller(store, row, "own") ? undefined : row.key;
   const work: {
     key?: string;
     uploadId?: string;
@@ -283,15 +294,17 @@ export async function workOf(
     startedAt?: number;
   }[] = [];
   if (row.status === "deleting") {
-    work.push({ key: row.key, uploadId: row.uploadId });
+    work.push({ key: ownKey, uploadId: row.uploadId });
     if (row.replacing !== undefined) {
       work.push({
-        key: row.replacing.key,
+        key: namedByCaller(store, row, "replacement")
+          ? undefined
+          : row.replacing.key,
         uploadId: row.replacing.uploadId,
       });
     }
   } else if (row.status === "failed" && row.purgeAt === undefined) {
-    work.push({ key: row.key, uploadId: row.uploadId });
+    work.push({ key: ownKey, uploadId: row.uploadId });
   }
   for (const s of row.strays ?? []) {
     if (!strayDue(s, now)) continue;
@@ -308,9 +321,10 @@ export async function workOf(
   }
   const owed: Work[] = [];
   for (const { key, uploadId, keep: abortOnly, startedAt } of work) {
-    // A Convex upload never completed has no key, and nothing to delete.
+    // A Convex upload never completed has no key, and nothing to delete;
+    // nor has a file a caller named (left out above).
     if (key === undefined) continue;
-    const held = await keyHeld(ctx, row.store, key, row._id);
+    const held = await keyHeldIn(ctx, space, key, row._id);
     const keep = abortOnly === true || held;
     if (keep && uploadId === undefined) continue;
     const own = key === row.key || key === row.replacing?.key;
@@ -476,6 +490,9 @@ export async function finishClean(
   const row = await ctx.db.get(id);
   if (row === null) return;
   const now = Date.now();
+  const found = await configForRow(ctx, row);
+  const space =
+    found === null ? [row.store] : await appKeySpace(ctx, found.store);
   const strays: Stray[] = [];
   let freed = 0;
   for (const s of row.strays ?? []) {
@@ -487,14 +504,13 @@ export async function finishClean(
       !done &&
       s.uploadId === undefined &&
       strayDue(s, now) &&
-      (await keyHeld(ctx, row.store, s.key, id));
+      (await keyHeldIn(ctx, space, s.key, id));
     if (done || taken) freed += s.bytes ?? 0;
     else strays.push(s);
   }
   const patch: Partial<Doc<"objects">> = {
     strays: strays.length > 0 ? strays : undefined,
   };
-  const found = await configForRow(ctx, row);
   // Every key the work deleted is logged in this same mutation, the one
   // that drops its hold: an adoption's listing from before then may still
   // show its bytes (`cleaned.ts`).

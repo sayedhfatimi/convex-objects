@@ -14,6 +14,7 @@ import {
 import { configForRow, recordConfig, storeOf } from "../config.js";
 import { scrubError } from "../credentials.js";
 import { sweepConvexWrites } from "../orphans.js";
+import { assertWrittenKeyFree } from "../queries.js";
 import { failReplacement } from "../replace.js";
 import { addStray, scheduleStrays, syncStrayKeys } from "../strays.js";
 import { refuseWhileRetyping } from "../uploadChecks.js";
@@ -450,6 +451,8 @@ export const writing = internalMutation({
 /**
  * A Convex restore's new file: recorded on the replacement (and the item),
  * so a failure deletes it; why it can't be, for the action to delete it.
+ * One another row holds is refused (`assertWrittenKeyFree`), failing the
+ * restore and leaving the file to that row.
  */
 export const restoreKey = internalMutation({
   args: { item: v.id("jobItems"), key: v.string() },
@@ -466,6 +469,7 @@ export const restoreKey = internalMutation({
     if (r === undefined || r.key !== undefined) {
       return "the object changed while it was restored";
     }
+    await assertWrittenKeyFree(ctx, row, key);
     await ctx.db.patch(row._id, { replacing: { ...r, key } });
     await ctx.db.patch(id, { destKey: key });
     return null;
@@ -721,7 +725,10 @@ export const sized = internalMutation({
   },
 });
 
-/** A Convex destination chose the new object's storage id: it becomes the object's key. */
+/**
+ * A Convex destination chose the new object's storage id: it becomes the
+ * object's key; one another row holds is refused (`assertWrittenKeyFree`).
+ */
 export const createdKey = internalMutation({
   args: { item: v.id("jobItems"), key: v.string() },
   returns: v.boolean(),
@@ -731,6 +738,7 @@ export const createdKey = internalMutation({
     const { destId } = live.item;
     const dest = destId === undefined ? null : await ctx.db.get(destId);
     if (dest?.status !== "pending" || dest.key !== undefined) return false;
+    await assertWrittenKeyFree(ctx, dest, key);
     await ctx.db.patch(dest._id, { key });
     await ctx.db.patch(id, { key, destKey: key });
     return true;
