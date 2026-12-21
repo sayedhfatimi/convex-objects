@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../test/app/script.js";
+import { appFiles, storeInApp } from "../../test/appFiles.js";
 import { minio, NOW, type Row, setup } from "../../test/harness.js";
 import { resetAdapters } from "../providers/registry.js";
 
@@ -24,16 +25,6 @@ const forget = (h: Harness, ref: Parameters<Harness["objects"]["forget"]>[1]) =>
   h.t.run((ctx) => h.objects.forget(ctx, ref));
 
 const usage = (h: Harness) => h.rows("usage");
-
-/** A file stored in the app's own storage. */
-const storeInApp = (h: Harness, body: string, type = "text/plain") =>
-  h.t.run((ctx) => ctx.storage.store(new Blob([body], { type })));
-
-const appFiles = (h: Harness) =>
-  h.t.run(
-    async (ctx) =>
-      (await ctx.db.system.query("_storage").collect()) as unknown as Row[],
-  );
 
 /** Registers a stored file of the app store `files` as an object. */
 const registered = async (h: Harness, body = "hello") => {

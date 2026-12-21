@@ -2,6 +2,18 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as appStorageModule from "../../test/app/appStorage.js";
 import { resetScript, script } from "../../test/app/script.js";
+import {
+  app,
+  appFileIds,
+  complete,
+  createIn,
+  deletesAsked,
+  left,
+  readyIn,
+  replace,
+  serveConvexStorage,
+  storeInApp,
+} from "../../test/appFiles.js";
 import { HOUR, minio, NOW, type Row, setup } from "../../test/harness.js";
 import { resetAdapters } from "../providers/registry.js";
 import type { ObjectId } from "../shared/types.js";
@@ -24,126 +36,10 @@ afterEach(() => {
   resetAdapters();
 });
 
-const app = { provider: "app" as const };
-
 type Harness = ReturnType<typeof setup>;
-
-type AppCtx = {
-  db: { system: { query(table: "_storage"): { collect(): Promise<Row[]> } } };
-  storage: { store(blob: Blob): Promise<string> };
-};
-
-/** Runs `fn` in the app, even from inside a component's action (a `fetch` stub). */
-const inApp = <T>(h: Harness, fn: (ctx: AppCtx) => Promise<T>) =>
-  (
-    h.t as unknown as {
-      runInComponent(path: string, fn: (ctx: AppCtx) => Promise<T>): Promise<T>;
-    }
-  ).runInComponent("", fn);
-
-/** The ids of the app's own files, sorted. */
-const appFiles = async (h: Harness) =>
-  (
-    await inApp(
-      h,
-      async (ctx) => await ctx.db.system.query("_storage").collect(),
-    )
-  )
-    .map((f) => f._id)
-    .sort();
-
-/** A file stored in the app's own storage, as the browser's POST to its upload URL would. */
-const storeInApp = (h: Harness, body: string, type = "text/plain") =>
-  h.t.run((ctx) => ctx.storage.store(new Blob([body], { type })));
-
-/** A `pending` upload in `store`, made from a mutation. */
-const createIn = (
-  h: Harness,
-  store: string,
-  size: number,
-  o: { contentType?: string; expiresAt?: number } = {},
-) =>
-  h.t.run((ctx) =>
-    h.objects.createUpload(ctx, {
-      store,
-      owner: "user_1",
-      contentType: o.contentType ?? "text/plain",
-      size,
-      ...(o.expiresAt === undefined ? {} : { expiresAt: o.expiresAt }),
-    }),
-  );
-
-const complete = (h: Harness, id: ObjectId, storageId: string) =>
-  h.t.run((ctx) => h.objects.completeUpload(ctx, { id, storageId }));
-
-/** A `ready` object in `store` whose file is the app's, uploaded and verified. */
-async function readyIn(
-  h: Harness,
-  store: string,
-  body: string,
-  o: { expiresAt?: number } = {},
-) {
-  const { id } = await createIn(h, store, body.length, o);
-  const storageId = await storeInApp(h, body);
-  await complete(h, id, storageId);
-  await h.settle();
-  expect(await h.row(id)).toMatchObject({ status: "ready", key: storageId });
-  return { id, storageId };
-}
-
-/** Opens a replacement of `id` (a Convex-style upload: its file is reported by id). */
-const replace = (h: Harness, id: ObjectId, size: number) =>
-  h.t.run((ctx) =>
-    h.objects.replace(ctx, id, { contentType: "text/plain", size }),
-  );
 
 const idOf = (f: string | { storageId: string }) =>
   typeof f === "string" ? f : f.storageId;
-
-const left = (id: string) => `; the file ${id} was left in the app's storage`;
-
-/**
- * Serves the app's upload URLs as Convex does: a POST stores its body in
- * the app's storage and answers its storage id. `stored` may change what
- * is stored (a backend that keeps other bytes); `posted` runs after.
- */
-function serveAppUploads(
-  h: Harness,
-  o: {
-    stored?: (bytes: Blob) => Blob;
-    posted?: (storageId: string) => Promise<void>;
-    get?: (url: string) => Response | undefined;
-  } = {},
-) {
-  vi.stubGlobal(
-    "fetch",
-    async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === "POST") {
-        const type = new Headers(init.headers).get("content-type") ?? "";
-        const sent = await new Response(init.body as BodyInit).blob();
-        const bytes = o.stored?.(sent) ?? sent;
-        const storageId = await inApp(h, (ctx) =>
-          ctx.storage.store(new Blob([bytes], { type })),
-        );
-        await o.posted?.(storageId);
-        return Response.json({ storageId });
-      }
-      return o.get?.(String(input)) ?? new Response(null, { status: 404 });
-    },
-  );
-}
-
-/** Counts the files the app's `deleteFiles` is asked to remove. */
-const deletesAsked = () => {
-  const handler = vi.spyOn(
-    appStorageModule.deleteFiles as unknown as { _handler: () => unknown },
-    "_handler",
-  );
-  return () =>
-    handler.mock.calls.flatMap(
-      (c) => (c as unknown as [unknown, { ids: string[] }])[1].ids,
-    );
-};
 
 describe("an app store keeps a file a caller named and nobody verified", () => {
   test("an upload too large fails, leaves its file and says so", async () => {
@@ -163,10 +59,10 @@ describe("an app store keeps a file a caller named and nobody verified", () => {
     // the purge.
     const purgeAt = (await h.row(id))?.purgeAt as number;
     expect(purgeAt).toEqual(expect.any(Number));
-    expect(await appFiles(h)).toEqual([file]);
+    expect(await appFileIds(h)).toEqual([file]);
     await h.until(purgeAt + 1);
     expect(await h.row(id)).toBeNull();
-    expect(await appFiles(h)).toEqual([file]);
+    expect(await appFileIds(h)).toEqual([file]);
   });
 
   test("an upload of the wrong type fails, leaves its file and says so", async () => {
@@ -180,7 +76,7 @@ describe("an app store keeps a file a caller named and nobody verified", () => {
       failure: `stored as text/plain, declared as image/png${left(file)}`,
     });
     await h.advance(2 * 24 * HOUR);
-    expect(await appFiles(h)).toEqual([file]);
+    expect(await appFileIds(h)).toEqual([file]);
   });
 
   test("a failed replacement leaves its new file, and the old version keeps serving", async () => {
@@ -199,7 +95,7 @@ describe("an app store keeps a file a caller named and nobody verified", () => {
     expect(row?.replacing).toBeUndefined();
     expect(row?.strays).toBeUndefined();
     await h.advance(2 * 24 * HOUR);
-    expect(await appFiles(h)).toEqual([next, old].sort());
+    expect(await appFileIds(h)).toEqual([next, old].sort());
     expect(await h.t.run((ctx) => h.objects.downloadUrl(ctx, id))).toBe(
       await h.t.run((ctx) => ctx.storage.getUrl(old)),
     );
@@ -236,7 +132,7 @@ describe("an app store keeps a file a caller named and nobody verified", () => {
       ),
     });
     await h.advance(2 * 24 * HOUR);
-    expect(await appFiles(h)).toEqual([old, next, file].sort());
+    expect(await appFileIds(h)).toEqual([old, next, file].sort());
   });
 
   test("a delete of an upload completed but not verified leaves its file", async () => {
@@ -247,7 +143,7 @@ describe("an app store keeps a file a caller named and nobody verified", () => {
     await h.t.run((ctx) => h.objects.delete(ctx, id));
     await h.settle();
     expect(await h.row(id)).toMatchObject({ status: "deleted" });
-    expect(await appFiles(h)).toEqual([file]);
+    expect(await appFileIds(h)).toEqual([file]);
     expect(script.deleted).toEqual([]);
   });
 
@@ -260,7 +156,7 @@ describe("an app store keeps a file a caller named and nobody verified", () => {
     await h.t.run((ctx) => h.objects.delete(ctx, id));
     await h.settle();
     expect(await h.row(id)).toMatchObject({ status: "deleted" });
-    expect(await appFiles(h)).toEqual([next]);
+    expect(await appFileIds(h)).toEqual([next]);
     expect(script.deleted).toMatchObject([{ id, key: old }]);
   });
 
@@ -283,7 +179,7 @@ describe("an app store keeps a file a caller named and nobody verified", () => {
     ).mockRejectedValue(new Error("the app's storage is unreachable"));
     await h.advance(60_000);
     expect(await h.row(id)).toMatchObject({ status: "deleted" });
-    expect(await appFiles(h)).toEqual([next]);
+    expect(await appFileIds(h)).toEqual([next]);
     expect(script.deleted).toMatchObject([{ id, key: old }]);
   });
 
@@ -294,7 +190,7 @@ describe("an app store keeps a file a caller named and nobody verified", () => {
     const { id } = await createIn(h, "files", 5);
     await h.advance(2 * HOUR);
     expect(await h.row(id)).toBeNull();
-    expect(await appFiles(h)).toEqual([seeded]);
+    expect(await appFileIds(h)).toEqual([seeded]);
     expect(asked()).toEqual([]);
   });
 });
@@ -317,19 +213,19 @@ describe("an app store deletes what it registered or wrote, and nothing else", (
         expiresAt: NOW + HOUR,
       }),
     );
-    expect(await appFiles(h)).toEqual(
+    expect(await appFileIds(h)).toEqual(
       [seeded, a, b, c, d, x].map(idOf).concat(expiring).sort(),
     );
 
     await h.t.run((ctx) => h.objects.delete(ctx, a.id));
     await h.settle();
-    expect(await appFiles(h)).toEqual(
+    expect(await appFileIds(h)).toEqual(
       [seeded, b, c, d, x].map(idOf).concat(expiring).sort(),
     );
 
     await h.t.action((ctx) => h.objects.deleteMany(ctx, [b.id, c.id]));
     await h.settle();
-    expect(await appFiles(h)).toEqual(
+    expect(await appFileIds(h)).toEqual(
       [seeded, d, x].map(idOf).concat(expiring).sort(),
     );
 
@@ -338,18 +234,20 @@ describe("an app store deletes what it registered or wrote, and nothing else", (
     await complete(h, x.id, x2);
     await h.settle();
     expect(await h.row(x.id)).toMatchObject({ status: "ready", key: x2 });
-    expect(await appFiles(h)).toEqual(
+    expect(await appFileIds(h)).toEqual(
       [seeded, d].map(idOf).concat(expiring, x2).sort(),
     );
 
     await h.advance(HOUR + 60_000);
-    expect(await appFiles(h)).toEqual([seeded, d].map(idOf).concat(x2).sort());
+    expect(await appFileIds(h)).toEqual(
+      [seeded, d].map(idOf).concat(x2).sort(),
+    );
 
     await h.t.run((ctx) =>
       h.objects.deletePrefix(ctx, { store: "files", prefix: "" }),
     );
     await h.advance(60_000);
-    expect(await appFiles(h)).toEqual([seeded]);
+    expect(await appFileIds(h)).toEqual([seeded]);
     const live = (await h.rows("objects")).filter(
       (r) => r.status !== "deleted",
     );
@@ -359,7 +257,7 @@ describe("an app store deletes what it registered or wrote, and nothing else", (
   test("a put whose row moved on deletes the file it wrote", async () => {
     const h = setup({ files: app });
     const seeded = await storeInApp(h, "nobody's");
-    serveAppUploads(h, {
+    serveConvexStorage(h, {
       posted: async () => {
         const [row] = await h.rows("objects");
         await h.inComponent((ctx) =>
@@ -377,14 +275,14 @@ describe("an app store deletes what it registered or wrote, and nothing else", (
         }),
       ),
     ).rejects.toMatchObject({ data: { code: "NOT_FOUND" } });
-    expect(await appFiles(h)).toEqual([seeded]);
+    expect(await appFileIds(h)).toEqual([seeded]);
   });
 
   test("a put that fails verification deletes its own file", async () => {
     const h = setup({ files: app });
     const seeded = await storeInApp(h, "nobody's");
     // The backend kept fewer bytes than were sent.
-    serveAppUploads(h, { stored: (sent) => sent.slice(0, 3) });
+    serveConvexStorage(h, { stored: (sent) => sent.slice(0, 3) });
     await expect(
       h.t.action((ctx) =>
         h.objects.put(ctx, {
@@ -401,9 +299,9 @@ describe("an app store deletes what it registered or wrote, and nothing else", (
       origin: "put",
       failure: "3 bytes stored, 5 written",
     });
-    expect(await appFiles(h)).toContain(row?.key);
+    expect(await appFileIds(h)).toContain(row?.key);
     await h.settle();
-    expect(await appFiles(h)).toEqual([seeded]);
+    expect(await appFileIds(h)).toEqual([seeded]);
   });
 
   test("a streamed copy into an app store whose destination row moved on deletes the file it wrote", async () => {
@@ -411,7 +309,7 @@ describe("an app store deletes what it registered or wrote, and nothing else", (
     const seeded = await storeInApp(h, "nobody's");
     const { id } = await h.ready({ contentType: "text/plain" }, "hello");
     const written: string[] = [];
-    serveAppUploads(h, {
+    serveConvexStorage(h, {
       posted: async (storageId) => {
         written.push(storageId);
         const dest = (await h.rows("objects")).find((r) => r.store === "media");
@@ -425,7 +323,7 @@ describe("an app store deletes what it registered or wrote, and nothing else", (
     );
     await h.settle();
     expect(written.length).toBeGreaterThan(0);
-    expect(await appFiles(h)).toEqual([seeded]);
+    expect(await appFileIds(h)).toEqual([seeded]);
   });
 });
 
@@ -439,7 +337,7 @@ describe("an app key another app store's row holds is never deleted", () => {
     await h.t.run((ctx) => h.objects.delete(ctx, x.id));
     await h.settle();
     expect(await h.row(x.id)).toMatchObject({ status: "deleted" });
-    expect(await appFiles(h)).toContain(x.storageId);
+    expect(await appFileIds(h)).toContain(x.storageId);
   });
 
   test("a stray whose file another app store's row holds is dropped, its file kept", async () => {
@@ -454,14 +352,14 @@ describe("an app key another app store's row holds is never deleted", () => {
     const row = await h.row(x.id);
     expect(row).toMatchObject({ status: "deleted" });
     expect(row?.strays).toBeUndefined();
-    expect(await appFiles(h)).toEqual([y.storageId]);
+    expect(await appFileIds(h)).toEqual([y.storageId]);
   });
 
   test("a copy never records a file it wrote that another app store's row claims, and leaves it", async () => {
     const h = setup({ files: minio, media: app, other: app });
     const { id } = await h.ready({ contentType: "text/plain" }, "hello");
     const y = await readyIn(h, "other", "world");
-    serveAppUploads(h, {
+    serveConvexStorage(h, {
       // A claim racing the copy: the new file is another row's before the copy records it.
       posted: async (storageId) => {
         await h.inComponent((ctx) => ctx.db.patch(y.id, { key: storageId }));
@@ -475,14 +373,14 @@ describe("an app key another app store's row holds is never deleted", () => {
     expect(dest).toMatchObject({ status: "failed" });
     expect(dest?.key).toBeUndefined();
     const claimed = (await h.row(y.id))?.key as string;
-    expect(await appFiles(h)).toContain(claimed);
+    expect(await appFileIds(h)).toContain(claimed);
   });
 
   test("a restore never takes a file it wrote that another app store's row claims, and leaves it", async () => {
     const h = setup({ files: app, other: app });
     const x = await readyIn(h, "files", "hello");
     const y = await readyIn(h, "other", "world");
-    serveAppUploads(h, {
+    serveConvexStorage(h, {
       posted: async (storageId) => {
         await h.inComponent((ctx) => ctx.db.patch(y.id, { key: storageId }));
       },
@@ -506,14 +404,14 @@ describe("an app key another app store's row holds is never deleted", () => {
     });
     const claimed = (await h.row(y.id))?.key as string;
     await h.settle();
-    expect(await appFiles(h)).toContain(claimed);
-    expect(await appFiles(h)).toContain(x.storageId);
+    expect(await appFileIds(h)).toContain(claimed);
+    expect(await appFileIds(h)).toContain(x.storageId);
   });
 
   test("a create from a URL never records a file it wrote that another app store's row claims, and leaves it", async () => {
     const h = setup({ files: app, other: app });
     const y = await readyIn(h, "other", "world");
-    serveAppUploads(h, {
+    serveConvexStorage(h, {
       posted: async (storageId) => {
         await h.inComponent((ctx) => ctx.db.patch(y.id, { key: storageId }));
       },
@@ -539,7 +437,7 @@ describe("an app key another app store's row holds is never deleted", () => {
     expect(dest?.key).toBeUndefined();
     const claimed = (await h.row(y.id))?.key as string;
     await h.settle();
-    expect(await appFiles(h)).toContain(claimed);
+    expect(await appFileIds(h)).toContain(claimed);
   });
 });
 

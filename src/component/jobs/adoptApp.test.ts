@@ -1,6 +1,14 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../../test/app/script.js";
+import {
+  app,
+  appFiles,
+  deleteInApp,
+  inApp,
+  readyIn,
+  storeInApp,
+} from "../../../test/appFiles.js";
 import { NOW, owners, type Row, setup } from "../../../test/harness.js";
 import { appAdapter } from "../../providers/app.js";
 import { resetAdapters } from "../../providers/registry.js";
@@ -17,55 +25,7 @@ afterEach(() => {
   resetAdapters();
 });
 
-const app = { provider: "app" as const };
-
 type Harness = ReturnType<typeof setup>;
-
-/**
- * Runs `fn` in the app (the root component), even from inside a component
- * function: `t.run` runs in the caller's component.
- */
-const inApp = <T>(h: Harness, fn: (ctx: never) => Promise<T>) =>
-  (
-    h.t as unknown as {
-      runInComponent(path: string, fn: (ctx: never) => Promise<T>): Promise<T>;
-    }
-  ).runInComponent("", fn);
-
-/** The app's own `_storage` rows. */
-const appFiles = (h: Harness) =>
-  h.t.run(
-    async (ctx) =>
-      (await ctx.db.system.query("_storage").collect()) as unknown as Row[],
-  );
-
-/** A file stored in the app's own storage, as the browser's POST to its upload URL would. */
-const storeInApp = (h: Harness, body: string, type?: string) =>
-  h.t.run((ctx) =>
-    ctx.storage.store(
-      new Blob([body], type === undefined ? {} : { type: type }),
-    ),
-  );
-
-/** The app deletes one of its files itself. */
-const deleteInApp = (h: Harness, id: string) =>
-  h.t.run((ctx) => ctx.storage.delete(id));
-
-/** A `ready` object in `store`, its file stored in the app's storage and completed by its id. */
-async function readyIn(h: Harness, store: string, body: string) {
-  const { id } = await h.t.run((ctx) =>
-    h.objects.createUpload(ctx, {
-      store,
-      owner: "user_1",
-      contentType: "text/plain",
-      size: body.length,
-    }),
-  );
-  const storageId = await storeInApp(h, body, "text/plain");
-  await h.t.run((ctx) => h.objects.completeUpload(ctx, { id, storageId }));
-  await h.settle();
-  return { id, storageId };
-}
 
 /** Runs a component function directly, as its pool or scheduler would. */
 function fun(h: Harness, udfPath: string, args: Record<string, unknown>) {
@@ -117,7 +77,7 @@ describe("adopting an app store", () => {
     const h = setup({ files: app });
     const a = await storeInApp(h, "aa", "image/png");
     const b = await storeInApp(h, "bbb", "text/plain");
-    const c = await storeInApp(h, "c");
+    const c = await storeInApp(h, "c", null);
     const d = await storeInApp(h, "dddd", "text/plain");
     const answers = new Map<string, unknown>([
       [a, "user_a"],
@@ -176,7 +136,7 @@ describe("adopting an app store", () => {
   test("a file registered in another app store is not adopted, nor counted by reconcile", async () => {
     const h = setup({ files: app, other: app });
     const { id: held } = await readyIn(h, "other", "hello");
-    const free = await storeInApp(h, "free");
+    const free = await storeInApp(h, "free", null);
     const report = await h.t.run((ctx) =>
       h.objects.reconcile(ctx, { store: "files", prefix: "" }),
     );
@@ -226,7 +186,7 @@ describe("adopting an app store", () => {
 
   test("files newer than an open keyless upload are skipped, and adopted on a later run once it completes", async () => {
     const h = setup({ files: app });
-    const before = await storeInApp(h, "old");
+    const before = await storeInApp(h, "old", null);
     vi.advanceTimersByTime(1000);
     const { id } = await h.t.run((ctx) =>
       h.objects.createUpload(ctx, {
@@ -239,7 +199,7 @@ describe("adopting an app store", () => {
     vi.advanceTimersByTime(1000);
     // The upload's own file, posted but not yet reported, and another one.
     const own = await storeInApp(h, "hello", "text/plain");
-    const later = await storeInApp(h, "later");
+    const later = await storeInApp(h, "later", null);
     const first = await adoptAll(h);
     expect((await adopted(h)).map((r) => r.key)).toEqual([before]);
     expect(await jobOf(h, first)).toMatchObject({
@@ -269,7 +229,7 @@ describe("adopting an app store", () => {
     );
     vi.advanceTimersByTime(1000);
     const next = await storeInApp(h, "second", "text/plain");
-    const later = await storeInApp(h, "later");
+    const later = await storeInApp(h, "later", null);
     const first = await adoptAll(h);
     expect(await adopted(h)).toEqual([]);
     expect(await jobOf(h, first)).toMatchObject({
@@ -326,7 +286,7 @@ describe("reconciling an app store", () => {
     const gone = await readyIn(h, "files", "gone");
     await readyIn(h, "files", "kept");
     await readyIn(h, "other", "elsewhere");
-    await storeInApp(h, "loose");
+    await storeInApp(h, "loose", null);
     await deleteInApp(h, gone.storageId);
     vi.advanceTimersByTime(1000);
     const jobId = await h.t.run((ctx) =>
@@ -334,7 +294,7 @@ describe("reconciling an app store", () => {
     );
     // Registered after the job began, its file deleted at once: not reported.
     vi.advanceTimersByTime(1000);
-    const late = await storeInApp(h, "late");
+    const late = await storeInApp(h, "late", null);
     await h.t.run((ctx) =>
       h.objects.register(ctx, { store: "files", key: late, owner: "user_1" }),
     );
@@ -397,7 +357,7 @@ describe("reconciling an app store", () => {
     // its files), inserted straight into the register.
     const kept: string[] = [];
     for (let i = 0; i < 5; i++) {
-      const key = await storeInApp(h, `kept ${i}`);
+      const key = await storeInApp(h, `kept ${i}`, null);
       kept.push(key);
       await h.t.run((ctx) =>
         h.objects.register(ctx, { store: "files", key, owner: "user_1" }),
@@ -470,7 +430,7 @@ describe("reconciling an app store", () => {
 describe("an adoption step run twice", () => {
   test("registers and reports nothing twice, in either phase", async () => {
     const h = setup({ files: app });
-    const key = await storeInApp(h, "aaa");
+    const key = await storeInApp(h, "aaa", null);
     const [file] = await appFiles(h);
     const gone = await readyIn(h, "files", "gone");
     await deleteInApp(h, gone.storageId);
