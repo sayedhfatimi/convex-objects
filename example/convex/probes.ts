@@ -84,7 +84,7 @@ export const putListCopyDelete = internalAction({
     if (provider === undefined) throw new Error(`no store "${store}"`);
     if (provider === "convex" || provider === "app") {
       throw new Error(
-        `putListCopyDelete is for S3 stores only (it writes an app-chosen key and lists the bucket): "${store}" is Convex storage`,
+        `putListCopyDelete is for S3 stores only (it writes an app-chosen key and lists the bucket): "${store}" is ${provider === "app" ? "the app's own" : "the component's"} Convex file storage`,
       );
     }
     const prefix = `probes/${Date.now()}/`;

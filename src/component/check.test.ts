@@ -6,9 +6,15 @@ import {
   TEST_CREDENTIALS,
 } from "../../test/app/script.js";
 import { minio, NOW, setup } from "../../test/harness.js";
+import { APP_CAPABILITIES } from "../providers/presets.js";
 import { resetAdapters } from "../providers/registry.js";
-import type { CorsRule } from "../providers/types.js";
-import { type CheckReport, ObjectsError } from "../shared/types.js";
+import type { CorsRule, ObjectAdapter } from "../providers/types.js";
+import {
+  type CheckReport,
+  ObjectsError,
+  type StoreConfig,
+} from "../shared/types.js";
+import { checkStore } from "./check.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -451,6 +457,40 @@ describe("bucket check", () => {
       s.fake.fail("getCors", 1, providerError("InternalError", 500));
       expect(named(await check(s), "cors").ok).toBe(false);
     });
+  });
+
+  test("an app store whose functions can't be reached names the appStorage option, not credentials", async () => {
+    const report = await checkStore(
+      {
+        name: "files",
+        config: { provider: "app", keyPrefix: "" } as StoreConfig,
+        adapter: {} as ObjectAdapter,
+        caps: APP_CAPABILITIES,
+      },
+      "files",
+      [ORIGIN],
+      async () => {
+        throw new Error("the app's functions are unreachable");
+      },
+    );
+    expect(named(report, "credentials")).toEqual({
+      name: "credentials",
+      ok: true,
+      detail: "not needed: the app's Convex file storage",
+    });
+    expect(named(report, "bucket")).toEqual({
+      name: "bucket",
+      ok: false,
+      detail: "the app's functions are unreachable",
+      fix: "Check that the appStorage option passes the functions appStorageFunctions() mounts, and that the module mounting them is deployed",
+    });
+    expect(named(report, "write").detail).toBe(
+      "not run: the app's Convex file storage could not be reached",
+    );
+    expect(named(report, "cors").detail).toBe(
+      "not applicable: Convex file storage",
+    );
+    expect(JSON.stringify(report)).not.toMatch(/credentials function|bucket "/);
   });
 
   test("an unknown store is NOT_FOUND", async () => {
