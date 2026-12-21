@@ -1,4 +1,5 @@
 import type { StoreConfig } from "../shared/types.js";
+import { appAdapter } from "./app.js";
 import { convexAdapter } from "./convex.js";
 import { adapterKindOf, capabilitiesOf } from "./presets.js";
 import { createS3Adapter } from "./s3/index.js";
@@ -14,6 +15,7 @@ const builtIn: Partial<
 > = {
   s3: (store) => createS3Adapter(capabilitiesOf(store)),
   convex: () => convexAdapter,
+  app: () => appAdapter,
 };
 
 const registered = new Map<AdapterKind, ObjectAdapter>();

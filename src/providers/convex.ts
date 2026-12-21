@@ -44,6 +44,79 @@ async function servingUrl(ctx: AdapterContext, id: string): Promise<string> {
   return url;
 }
 
+/**
+ * Reads a Convex serving URL (a range of it). Shared with the app adapter:
+ * both serve from Convex file storage.
+ */
+export async function readFromUrl(
+  ctx: AdapterContext,
+  url: string,
+  range?: [number, number],
+): Promise<Response> {
+  const res = await fetchOf(ctx)(url, {
+    method: "GET",
+    ...(range ? { headers: { range: `bytes=${range[0]}-${range[1]}` } } : {}),
+  });
+  if (!res.ok) {
+    throw new ObjectsError(
+      "PROVIDER",
+      `Convex storage (HTTP ${res.status}) on read`,
+      undefined,
+      { status: res.status },
+    );
+  }
+  // A serving endpoint that ignored `Range` answers the whole file (200):
+  // never hand that back as the range.
+  if (range && res.status !== 206) {
+    await res.body?.cancel();
+    throw new ObjectsError(
+      "PROVIDER",
+      `Convex storage answered HTTP ${res.status} to a range read, not 206`,
+      undefined,
+      { status: res.status },
+    );
+  }
+  return res;
+}
+
+/** POSTs a body to a Convex upload URL and returns the new storage id as the etag. Shared with the app adapter. */
+export async function postToUploadUrl(
+  ctx: AdapterContext,
+  uploadUrl: string,
+  body: PutBody,
+  o: WriteHeaders & { contentLength: number },
+): Promise<{ etag: string }> {
+  const res = await fetchOf(ctx)(uploadUrl, {
+    method: "POST",
+    headers: {
+      "content-length": String(o.contentLength),
+      ...(o.contentType === undefined ? {} : { "content-type": o.contentType }),
+    },
+    body,
+    ...(typeof body === "object" && "getReader" in body
+      ? { duplex: "half" }
+      : {}),
+  } as RequestInit);
+  if (!res.ok) {
+    throw new ObjectsError(
+      "PROVIDER",
+      `Convex storage (HTTP ${res.status}) on upload`,
+      undefined,
+      { status: res.status },
+    );
+  }
+  const { storageId } = (await res.json()) as { storageId?: string };
+  if (!storageId) {
+    throw new ObjectsError(
+      "PROVIDER",
+      `Convex storage (HTTP ${res.status}) replied without a storageId`,
+      undefined,
+      { status: res.status },
+    );
+  }
+  return { etag: storageId };
+}
+
 /** An adapter method this store can't offer: throws `CAPABILITY` naming the capability. */
 const unsupported =
   (capability: string, what: string) => async (): Promise<never> => {
@@ -86,32 +159,7 @@ export const convexAdapter: ObjectAdapter = {
 
   // `ifMatch` needs no check: a Convex file never changes under its id.
   async get(ctx, key, o) {
-    const res = await fetchOf(ctx)(await servingUrl(ctx, key), {
-      method: "GET",
-      ...(o?.range
-        ? { headers: { range: `bytes=${o.range[0]}-${o.range[1]}` } }
-        : {}),
-    });
-    if (!res.ok) {
-      throw new ObjectsError(
-        "PROVIDER",
-        `Convex storage (HTTP ${res.status}) on read`,
-        undefined,
-        { status: res.status },
-      );
-    }
-    // A serving endpoint that ignored `Range` answers the whole file (200):
-    // never hand that back as the range.
-    if (o?.range && res.status !== 206) {
-      await res.body?.cancel();
-      throw new ObjectsError(
-        "PROVIDER",
-        `Convex storage answered HTTP ${res.status} to a range read, not 206`,
-        undefined,
-        { status: res.status },
-      );
-    }
-    return res;
+    return readFromUrl(ctx, await servingUrl(ctx, key), o?.range);
   },
 
   async put(
@@ -121,38 +169,12 @@ export const convexAdapter: ObjectAdapter = {
     o: WriteHeaders & { contentLength: number },
   ) {
     checkStoredHeaders(CONVEX_CAPABILITIES, o);
-    const uploadUrl = await writerOf(ctx).generateUploadUrl();
-    const res = await fetchOf(ctx)(uploadUrl, {
-      method: "POST",
-      headers: {
-        "content-length": String(o.contentLength),
-        ...(o.contentType === undefined
-          ? {}
-          : { "content-type": o.contentType }),
-      },
+    return postToUploadUrl(
+      ctx,
+      await writerOf(ctx).generateUploadUrl(),
       body,
-      ...(typeof body === "object" && "getReader" in body
-        ? { duplex: "half" }
-        : {}),
-    } as RequestInit);
-    if (!res.ok) {
-      throw new ObjectsError(
-        "PROVIDER",
-        `Convex storage (HTTP ${res.status}) on upload`,
-        undefined,
-        { status: res.status },
-      );
-    }
-    const { storageId } = (await res.json()) as { storageId?: string };
-    if (!storageId) {
-      throw new ObjectsError(
-        "PROVIDER",
-        `Convex storage (HTTP ${res.status}) replied without a storageId`,
-        undefined,
-        { status: res.status },
-      );
-    }
-    return { etag: storageId };
+      o,
+    );
   },
 
   list: unsupported("list", "listing objects"),
