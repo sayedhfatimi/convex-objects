@@ -58,16 +58,6 @@ export const appFiles = (h: Harness) =>
 export const appFileIds = async (h: Harness) =>
   (await appFiles(h)).map((f) => f._id).sort();
 
-/** The ids of the component's own files, sorted. */
-export const componentFileIds = async (h: Harness) =>
-  (
-    await h.inComponent<Row[]>((ctx) =>
-      ctx.db.system.query("_storage").collect(),
-    )
-  )
-    .map((f) => f._id)
-    .sort();
-
 /**
  * A file stored in the app's own storage, as the browser's POST to its
  * upload URL would; `type: null` stores it without a type.
@@ -154,14 +144,18 @@ const APP_UPLOADS = "https://app.test/upload";
  * (in the app's storage for the app's upload URLs, which this marks, else
  * in the component's) and answers its storage id; a GET of a serving URL
  * answers the file. `stored` may change what is stored (a backend that
- * keeps other bytes); `posted` runs after; `get` answers any other GET.
+ * keeps other bytes); `posted` runs after; `respond` answers any other
+ * request it knows (`undefined` for one it doesn't).
  */
 export function serveConvexStorage(
   h: Harness,
   o: {
     stored?: (bytes: Blob) => Blob;
     posted?: (storageId: string) => Promise<void>;
-    get?: (url: string) => Response | undefined;
+    respond?: (
+      url: string,
+      init?: RequestInit,
+    ) => Response | undefined | Promise<Response | undefined>;
   } = {},
 ) {
   vi.spyOn(
@@ -182,18 +176,21 @@ export function serveConvexStorage(
         await o.posted?.(storageId);
         return Response.json({ storageId });
       }
-      const answer = o.get?.(url);
+      const answer = await o.respond?.(url, init);
       if (answer !== undefined) return answer;
       for (const from of [inApp, inComponent]) {
         const bytes = await from(h, async (ctx) => {
           for (const f of await ctx.db.system.query("_storage").collect()) {
             if ((await ctx.storage.getUrl(f._id)) !== url) continue;
             // A function returns bytes, not a Blob.
-            return await (await ctx.storage.get(f._id))?.arrayBuffer();
+            return (
+              (await (await ctx.storage.get(f._id))?.arrayBuffer()) ?? null
+            );
           }
-          return undefined;
+          // A function's `undefined` comes back as `null`.
+          return null;
         });
-        if (bytes !== undefined) return new Response(bytes);
+        if (bytes !== null) return new Response(bytes);
       }
       return new Response(null, { status: 404 });
     },

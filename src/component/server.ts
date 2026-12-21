@@ -20,7 +20,7 @@ import {
 import { assertListPrefix, recordConfig, storeOf } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { SERVED } from "./downloads.js";
-import { LIVE, resolveRef } from "./queries.js";
+import { assertWrittenKeyFree, LIVE, resolveRef } from "./queries.js";
 import { openReplacement } from "./replace.js";
 import { insertPending } from "./uploads.js";
 import { reserve } from "./usage.js";
@@ -170,7 +170,9 @@ export const openPut = internalMutation({
 /**
  * A Convex store chose the storage id a put wrote: it becomes the pending
  * row's key, or the open replacement's (`attempt`). `false` if the row no
- * longer awaits that write, for the caller to delete the file.
+ * longer awaits that write, for the caller to delete the file. One another
+ * row holds is refused (`assertWrittenKeyFree`), failing the put and
+ * leaving the file to that row.
  */
 export const putKey = internalMutation({
   args: {
@@ -184,11 +186,13 @@ export const putKey = internalMutation({
     if (row === null) return false;
     if (attempt === undefined) {
       if (row.status !== "pending" || row.key !== undefined) return false;
+      await assertWrittenKeyFree(ctx, row, key);
       await ctx.db.patch(id, { key });
       return true;
     }
     const r = row.replacing;
     if (r?.attempt !== attempt || r.key !== undefined) return false;
+    await assertWrittenKeyFree(ctx, row, key);
     await ctx.db.patch(id, { replacing: { ...r, key } });
     return true;
   },

@@ -28,10 +28,10 @@ import { configForRow, type NamedStore, recordConfig } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { enqueueDeleted } from "./hooks.js";
 import {
-  appKeySpace,
   keyHeldIn,
   namedByCaller,
   resolveRef,
+  rowKeySpace,
 } from "./queries.js";
 import {
   addStray,
@@ -285,7 +285,7 @@ export async function workOf(
 ): Promise<Work[]> {
   const now = Date.now();
   const store = (await configForRow(ctx, row))?.store ?? null;
-  const space = store === null ? [row.store] : await appKeySpace(ctx, store);
+  const space = await rowKeySpace(ctx, row, store);
   const ownKey = namedByCaller(store, row, "own") ? undefined : row.key;
   const work: {
     key?: string;
@@ -491,8 +491,7 @@ export async function finishClean(
   if (row === null) return;
   const now = Date.now();
   const found = await configForRow(ctx, row);
-  const space =
-    found === null ? [row.store] : await appKeySpace(ctx, found.store);
+  const space = await rowKeySpace(ctx, row, found?.store ?? null);
   const strays: Stray[] = [];
   let freed = 0;
   for (const s of row.strays ?? []) {

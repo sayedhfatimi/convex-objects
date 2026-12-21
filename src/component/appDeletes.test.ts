@@ -13,10 +13,12 @@ import {
   replace,
   serveConvexStorage,
   storeInApp,
+  storeInComponent,
 } from "../../test/appFiles.js";
 import { HOUR, minio, NOW, type Row, setup } from "../../test/harness.js";
 import { resetAdapters } from "../providers/registry.js";
 import type { ObjectId } from "../shared/types.js";
+import * as serverModule from "./server.js";
 
 /**
  * Deletion rules on an app store (contract G): the component never deletes
@@ -304,6 +306,62 @@ describe("an app store deletes what it registered or wrote, and nothing else", (
     expect(await appFileIds(h)).toEqual([seeded]);
   });
 
+  test("a put swept with invalid bytes deletes the file it wrote", async () => {
+    const h = setup({ files: { ...app, maxSize: 5, pendingTtl: "1h" } });
+    const seeded = await storeInApp(h, "nobody's");
+    // The backend keeps other bytes than were sent, and the put's action
+    // dies once the file is recorded, before it settles: the sweep finds it.
+    serveConvexStorage(h, { stored: () => new Blob(["toolong!"]) });
+    vi.spyOn(
+      serverModule.settlePut as unknown as { _handler: () => unknown },
+      "_handler",
+    ).mockRejectedValue(new Error("the action died"));
+    await expect(
+      h.t.action((ctx) =>
+        h.objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          contentType: "text/plain",
+          body: "hello",
+        }),
+      ),
+    ).rejects.toThrow();
+    const [row] = (await h.rows("objects")) as Row[];
+    expect(row).toMatchObject({ status: "pending", origin: "put" });
+    const written = row?.key as string;
+    expect(await appFileIds(h)).toEqual([seeded, written].sort());
+    await h.advance(2 * HOUR);
+    expect(await h.row(row?._id as string)).toBeNull();
+    expect(await appFileIds(h)).toEqual([seeded]);
+  });
+
+  test("a put never records a file it wrote that another app store's row claims, and leaves it", async () => {
+    const h = setup({ files: app, other: app });
+    const y = await readyIn(h, "other", "world");
+    serveConvexStorage(h, {
+      // A claim racing the put: the new file is another row's before the put records it.
+      posted: async (storageId) => {
+        await h.inComponent((ctx) => ctx.db.patch(y.id, { key: storageId }));
+      },
+    });
+    await expect(
+      h.t.action((ctx) =>
+        h.objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          contentType: "text/plain",
+          body: "hello",
+        }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "KEY_TAKEN" } });
+    const put = (await h.rows("objects")).find((r) => r.store === "files");
+    expect(put).toMatchObject({ status: "failed" });
+    expect(put?.key).toBeUndefined();
+    const claimed = (await h.row(y.id))?.key as string;
+    await h.settle();
+    expect(await appFileIds(h)).toContain(claimed);
+  });
+
   test("a streamed copy into an app store whose destination row moved on deletes the file it wrote", async () => {
     const h = setup({ files: minio, media: app });
     const seeded = await storeInApp(h, "nobody's");
@@ -384,7 +442,7 @@ describe("an app key another app store's row holds is never deleted", () => {
       posted: async (storageId) => {
         await h.inComponent((ctx) => ctx.db.patch(y.id, { key: storageId }));
       },
-      get: (url) =>
+      respond: (url) =>
         url === "https://source.example/a.txt"
           ? new Response("again", {
               headers: { "content-length": "5", "content-type": "text/plain" },
@@ -415,7 +473,7 @@ describe("an app key another app store's row holds is never deleted", () => {
       posted: async (storageId) => {
         await h.inComponent((ctx) => ctx.db.patch(y.id, { key: storageId }));
       },
-      get: (url) =>
+      respond: (url) =>
         url === "https://source.example/a.txt"
           ? new Response("fresh", {
               headers: { "content-length": "5", "content-type": "text/plain" },
@@ -438,6 +496,34 @@ describe("an app key another app store's row holds is never deleted", () => {
     const claimed = (await h.row(y.id))?.key as string;
     await h.settle();
     expect(await appFileIds(h)).toContain(claimed);
+  });
+});
+
+describe("a Convex store records the files it writes as before", () => {
+  test("a copy records the file it wrote even when another row claims it", async () => {
+    const h = setup({ files: minio, media: { provider: "convex" } });
+    const { id } = await h.ready({ contentType: "text/plain" }, "hello");
+    const y = await readyIn(h, "media", "world", { put: storeInComponent });
+    let written = "";
+    serveConvexStorage(h, {
+      posted: async (storageId) => {
+        written = storageId;
+        await h.inComponent((ctx) => ctx.db.patch(y.id, { key: storageId }));
+      },
+    });
+    await h.t.run((ctx) =>
+      h.objects.copy(ctx, { from: id, to: { store: "media" } }),
+    );
+    await h.settle();
+    const dest = (await h.rows("objects")).find(
+      (r) => r.store === "media" && r._id !== y.id,
+    );
+    // Recorded, then refused by verification (the key is the other row's).
+    expect(dest).toMatchObject({
+      status: "failed",
+      key: written,
+      failure: `key "${written}" is held by another object`,
+    });
   });
 });
 
