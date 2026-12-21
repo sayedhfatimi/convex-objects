@@ -1,10 +1,18 @@
 import { vOnCompleteArgs } from "@convex-dev/workpool";
 import { v } from "convex/values";
+import { filesOf } from "../providers/presets.js";
 import { adapterFor } from "../providers/registry.js";
 import { capabilityError } from "../providers/s3/errors.js";
 import { ObjectsError, type ObjectsErrorData } from "../shared/types.js";
 import { checkExpiresAt } from "../shared/units.js";
-import { checkType, checkTypeLength, essence } from "../shared/uploadRules.js";
+import {
+  checkNoType,
+  checkSize,
+  checkType,
+  checkTypeLength,
+  essence,
+  validContentType,
+} from "../shared/uploadRules.js";
 import {
   vObjectRef,
   vRuntimeConfig,
@@ -17,16 +25,25 @@ import {
   internalQuery,
   mutation,
 } from "./_generated/server.js";
-import { configForRow, recordConfig } from "./config.js";
+import { appContext, configForRow, recordConfig, storeOf } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { enqueueClean } from "./deletes.js";
-import { resolveRef } from "./queries.js";
+import { keyHeldInFiles, resolveRef } from "./queries.js";
 import { refuseWhileRetyping } from "./uploadChecks.js";
+import { reserve } from "./usage.js";
 import { adapterContext, RETRY, verifyPool } from "./verify.js";
 
 /**
- * Registers a file already in the app's own storage under its storage id,
- * as an adopted `ready` object (`app` stores only). Not implemented yet.
+ * Registers a file already in the app's own storage, under its storage id,
+ * as an adopted `ready` object (`app` stores only), its size, hash, type
+ * and creation time the file's own. Everything is checked before anything is
+ * written, in this order: the store (`NOT_FOUND`), that it is an `app` store
+ * (`CAPABILITY register`), `expiresAt`, that the file exists (`NOT_FOUND`),
+ * that no app store holds its id (`KEY_TAKEN`), its size (`TOO_LARGE`), its
+ * type as verification judges a stored one (`TYPE_REFUSED`: `accept` applies
+ * to a valid type, a file with none or a malformed one counts as typeless),
+ * then the quota (`QUOTA`). A refusal never deletes the file. No
+ * `onUploaded` runs and `expireAfter` doesn't apply: only `expiresAt` expires it.
  */
 export const register = mutation({
   args: {
@@ -39,8 +56,58 @@ export const register = mutation({
     expiresAt: v.optional(v.number()),
   },
   returns: v.string(),
-  handler: async () => {
-    throw new Error("register is not implemented yet");
+  handler: async (
+    ctx,
+    { config, store: name, key, owner, tenant, metadata, expiresAt },
+  ) => {
+    await recordConfig(ctx, config);
+    const store = storeOf(config, name);
+    if (filesOf(store.config) !== "app") {
+      throw capabilityError("register", "registering an existing file");
+    }
+    checkExpiresAt(expiresAt);
+    const meta = await store.adapter.head(appContext(ctx, store), key);
+    if (meta === null) {
+      throw new ObjectsError(
+        "NOT_FOUND",
+        `no file with id ${key} in the app's storage`,
+      );
+    }
+    if (await keyHeldInFiles(ctx, store, key)) {
+      throw new ObjectsError(
+        "KEY_TAKEN",
+        `the app's file ${key} is already registered in an app store`,
+      );
+    }
+    checkSize(store, meta.size);
+    const stored =
+      meta.contentType !== undefined && validContentType(meta.contentType)
+        ? meta.contentType
+        : undefined;
+    if (stored === undefined) checkNoType(store);
+    else checkType(store, stored);
+    await reserve(ctx, store, tenant, owner, meta.size, 1);
+    const id = await ctx.db.insert("objects", {
+      store: name,
+      key,
+      owner,
+      status: "ready",
+      origin: "adopted",
+      componentKey: true,
+      size: meta.size,
+      etag: meta.etag,
+      configHash: config.hash,
+      createdAt: Date.now(),
+      readyAt: meta.lastModified,
+      ...(tenant === undefined ? {} : { tenant }),
+      ...(stored === undefined ? {} : { contentType: stored }),
+      ...(metadata === undefined ? {} : { metadata }),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    });
+    if (expiresAt !== undefined) {
+      await ctx.scheduler.runAt(expiresAt, internal.housekeeping.due, { id });
+    }
+    return id;
   },
 });
 
