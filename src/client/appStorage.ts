@@ -34,9 +34,8 @@ async function metaOf(ctx: SystemCtx, id: string): Promise<FileMeta | null> {
   return {
     size: file.size,
     sha256: file.sha256,
-    ...(file.contentType === undefined
-      ? {}
-      : { contentType: file.contentType }),
+    // A real backend gives a file stored without a type `null`.
+    ...(file.contentType == null ? {} : { contentType: file.contentType }),
     creationTime: file._creationTime,
   };
 }
@@ -103,7 +102,7 @@ export function appStorageFunctions() {
             id: file._id as string,
             size: file.size,
             sha256: file.sha256,
-            ...(file.contentType === undefined
+            ...(file.contentType == null
               ? {}
               : { contentType: file.contentType }),
             creationTime: file._creationTime,
