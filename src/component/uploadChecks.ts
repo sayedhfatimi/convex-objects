@@ -1,3 +1,4 @@
+import { filesOf } from "../providers/presets.js";
 import { capabilityError } from "../providers/s3/errors.js";
 import { resolveTarget } from "../providers/s3/target.js";
 import type { AdapterContext, ObjectAdapter } from "../providers/types.js";
@@ -9,7 +10,7 @@ import {
 import { internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { ActionCtx, MutationCtx } from "./_generated/server.js";
-import type { NamedStore } from "./config.js";
+import { appContext, type NamedStore } from "./config.js";
 import { requireForStore, scrubError, secretsOf } from "./credentials.js";
 import { startStorageSweep } from "./orphans.js";
 
@@ -86,10 +87,11 @@ export type Signer = (
 
 /**
  * Signs uploads to one store: PUTs to each row's key (S3), or upload URLs
- * (Convex storage). Credentials are fetched and the target resolved once, so
- * a batch shares one signing client and its derived key. A PUT link lives
- * for the store's `uploadTtl`, not `linkTtl`: a used link stays valid until
- * it expires, so its window is kept short.
+ * (Convex storage: the component's own, or the app's through its
+ * `uploadUrl` function). Credentials are fetched and the target resolved
+ * once, so a batch shares one signing client and its derived key. A PUT
+ * link lives for the store's `uploadTtl`, not `linkTtl`: a used link stays
+ * valid until it expires, so its window is kept short.
  */
 export async function signer(
   ctx: MutationCtx,
@@ -99,6 +101,11 @@ export async function signer(
 ): Promise<Signer> {
   const { uploadUrl } = store.adapter;
   if (uploadUrl) {
+    // The app's storage is the app's: the component never sweeps it.
+    if (filesOf(store.config) === "app") {
+      const actx = appContext(ctx, store);
+      return async () => ({ kind: "convex", url: await uploadUrl(actx) });
+    }
     // A file sent to an upload URL and never reported is found by the sweep.
     await startStorageSweep(ctx);
     return async () => ({

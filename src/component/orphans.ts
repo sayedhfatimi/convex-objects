@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { adapterKindOf } from "../providers/presets.js";
+import { filesOf } from "../providers/presets.js";
 import type { StoreConfig } from "../shared/types.js";
 import { internal } from "./_generated/api.js";
 import { internalMutation, type MutationCtx } from "./_generated/server.js";
@@ -47,12 +47,16 @@ export async function startStorageSweep(ctx: MutationCtx): Promise<void> {
   await ctx.scheduler.runAt(now, internal.orphans.sweep, {});
 }
 
-/** `startStorageSweep` if `store` is a Convex store: bytes may be written to it. */
+/**
+ * `startStorageSweep` if `store` is on the component's own Convex storage:
+ * bytes may be written to it. Never for an app store: the app's storage is
+ * the app's, and the sweep reads only the component's.
+ */
 export async function sweepConvexWrites(
   ctx: MutationCtx,
   store: StoreConfig,
 ): Promise<void> {
-  if (adapterKindOf(store) === "convex") await startStorageSweep(ctx);
+  if (filesOf(store) === "component") await startStorageSweep(ctx);
 }
 
 /**

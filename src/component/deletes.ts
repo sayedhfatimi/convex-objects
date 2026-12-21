@@ -1,6 +1,6 @@
 import { vOnCompleteArgs, type WorkId, Workpool } from "@convex-dev/workpool";
 import { v } from "convex/values";
-import { adapterKindOf } from "../providers/presets.js";
+import { filesOf } from "../providers/presets.js";
 import { adapterFor } from "../providers/registry.js";
 import {
   MAX_BATCH,
@@ -305,10 +305,10 @@ export const load = internalQuery({
 
 /**
  * Does a row's owed provider work: aborts open multiparts and deletes keys
- * (a Convex file only if it still exists: Convex refuses to delete a missing
- * one), then reports it done (`cleaned`). Provider errors throw, scrubbed,
- * so the pool retries them. With the row's config missing nothing can be
- * done, and the row is left as it is.
+ * (a file in the component's own storage only if it still exists: Convex
+ * refuses to delete a missing one), then reports it done (`cleaned`).
+ * Provider errors throw, scrubbed, so the pool retries them. With the row's
+ * config missing nothing can be done, and the row is left as it is.
  */
 export const clean = internalAction({
   args: { id: v.id("objects") },
@@ -319,7 +319,9 @@ export const clean = internalAction({
     const { storeConfig, credentialsHandle } = job;
     if (storeConfig === null || credentialsHandle === undefined) return null;
     const adapter = adapterFor(storeConfig);
-    const convex = adapterKindOf(storeConfig) === "convex";
+    // `ctx.storage.delete` refuses a missing file; the app's `deleteFiles`
+    // skips one.
+    const component = filesOf(storeConfig) === "component";
     let secrets: string[] = [];
     try {
       if (job.work.length > 0) {
@@ -347,7 +349,7 @@ export const clean = internalAction({
           ) {
             continue;
           }
-          if (convex && (await adapter.head(actx, key)) === null) continue;
+          if (component && (await adapter.head(actx, key)) === null) continue;
           await adapter.delete(actx, key);
         }
       }
@@ -439,7 +441,7 @@ export async function finishClean(
   // Every key the work deleted is logged in this same mutation, the one
   // that drops its hold: an adoption's listing from before then may still
   // show its bytes (`cleaned.ts`).
-  if (found === null || adapterKindOf(found.store.config) !== "convex") {
+  if (found === null || filesOf(found.store.config) !== "component") {
     for (const key of new Set(work.map((w) => w.key))) {
       await logCleaned(ctx, row.store, key);
     }

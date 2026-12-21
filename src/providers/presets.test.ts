@@ -7,6 +7,7 @@ import {
   adapterKindOf,
   capabilitiesOf,
   FULL_CAPABILITIES,
+  filesOf,
   PRESETS,
 } from "./presets.js";
 import { adapterFor, registerAdapter } from "./registry.js";
@@ -193,6 +194,12 @@ describe("capabilitiesOf", () => {
     expect(adapterKindOf(store({ provider: "convex" }))).toBe("convex");
     expect(adapterKindOf(store({ provider: "r2" }))).toBe("s3");
     expect(adapterKindOf(store({ provider: "app" }))).toBe("app");
+  });
+  test("filesOf names whose files a store's keys are", () => {
+    expect(filesOf(store({ provider: "convex" }))).toBe("component");
+    expect(filesOf(store({ provider: "app" }))).toBe("app");
+    expect(filesOf(store({ provider: "r2" }))).toBe("s3");
+    expect(filesOf(store({ provider: "custom" }))).toBe("s3");
   });
   test("FULL_CAPABILITIES enables everything", () => {
     expect(FULL_CAPABILITIES.list && FULL_CAPABILITIES.batchDelete).toBe(true);

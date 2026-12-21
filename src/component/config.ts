@@ -1,6 +1,7 @@
-import { adapterKindOf } from "../providers/presets.js";
+import type { FunctionHandle } from "convex/server";
+import { filesOf } from "../providers/presets.js";
 import { adapterFor } from "../providers/registry.js";
-import type { ObjectAdapter } from "../providers/types.js";
+import type { AdapterContext, ObjectAdapter } from "../providers/types.js";
 import { assertWellFormedPrefix, keyUnderPrefix } from "../shared/keys.js";
 import { storeNamed } from "../shared/linkStore.js";
 import {
@@ -10,7 +11,7 @@ import {
   type StoreConfig,
 } from "../shared/types.js";
 import type { Doc } from "./_generated/dataModel.js";
-import type { MutationCtx, QueryCtx } from "./_generated/server.js";
+import type { ActionCtx, MutationCtx, QueryCtx } from "./_generated/server.js";
 
 /**
  * Records the config the app passed, keyed by its hash (the client's SHA-256
@@ -45,21 +46,77 @@ export async function recordConfig(
 }
 
 /**
- * Every Convex store any recorded config declares, by name, with its
+ * Every store over `files` any recorded config declares, by name, with its
  * settings in each config that declares it. The config table holds one row
  * per distinct config, so this reads a handful of rows.
  */
-export async function convexStores(
+async function storesOver(
   ctx: Pick<QueryCtx, "db">,
+  files: "component" | "app",
 ): Promise<Map<string, StoreConfig[]>> {
   const stores = new Map<string, StoreConfig[]>();
   for (const { config } of await ctx.db.query("config").collect()) {
     for (const [name, store] of Object.entries(config.stores)) {
-      if (adapterKindOf(store) !== "convex") continue;
+      if (filesOf(store) !== files) continue;
       stores.set(name, [...(stores.get(name) ?? []), store]);
     }
   }
   return stores;
+}
+
+/** Every store on the component's own Convex file storage any recorded config declares (`storesOver`). */
+export async function convexStores(
+  ctx: Pick<QueryCtx, "db">,
+): Promise<Map<string, StoreConfig[]>> {
+  return await storesOver(ctx, "component");
+}
+
+/**
+ * Every store on the app's own Convex file storage any recorded config of
+ * this mount declares (`storesOver`). They share one key space: the app's
+ * storage ids.
+ */
+export async function appStores(
+  ctx: Pick<QueryCtx, "db">,
+): Promise<Map<string, StoreConfig[]>> {
+  return await storesOver(ctx, "app");
+}
+
+// Convex types `runQuery` and `runMutation` differently in an action; the calls are the same.
+type AppRunners =
+  | Pick<QueryCtx, "runQuery">
+  | Pick<MutationCtx, "runQuery" | "runMutation">
+  | Pick<ActionCtx, "runQuery" | "runMutation">;
+
+/**
+ * The app adapter's context for an app store: the handles of the app's
+ * storage functions its config recorded, called through `ctx`. A query
+ * can't run mutations, so from one only the reads work.
+ */
+export function appContext(
+  ctx: AppRunners,
+  store: Pick<NamedStore, "name" | "config">,
+): AdapterContext & { app: NonNullable<AdapterContext["app"]> } {
+  const handles = store.config.appStorage;
+  if (handles === undefined) {
+    throw new Error(
+      `store "${store.name}": provider app needs the appStorage functions, and its config has none`,
+    );
+  }
+  const runners = ctx as Pick<MutationCtx, "runQuery" | "runMutation">;
+  return {
+    app: {
+      handles,
+      runQuery: (handle, args) =>
+        runners.runQuery(handle as FunctionHandle<"query">, args),
+      ...("runMutation" in ctx
+        ? {
+            runMutation: (handle: string, args: Record<string, unknown>) =>
+              runners.runMutation(handle as FunctionHandle<"mutation">, args),
+          }
+        : {}),
+    },
+  };
 }
 
 /** A store resolved from the config, with the adapter that serves it and that adapter's capabilities. */

@@ -234,3 +234,14 @@ export function adapterKindOf(store: StoreConfig): "s3" | "convex" | "app" {
   if (store.provider === "convex") return "convex";
   return store.provider === "app" ? "app" : "s3";
 }
+
+/**
+ * Whose files a store's keys name: an S3 bucket's objects, the component's
+ * own Convex file storage, or the app's. The keys of both Convex kinds are
+ * storage ids; only `component` stores are in the component's own storage
+ * (the orphan sweep, `ctx.storage`).
+ */
+export function filesOf(store: StoreConfig): "s3" | "component" | "app" {
+  const kind = adapterKindOf(store);
+  return kind === "convex" ? "component" : kind;
+}

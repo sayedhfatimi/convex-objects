@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { adapterKindOf } from "../providers/presets.js";
+import { filesOf } from "../providers/presets.js";
 import type { AdapterContext, CorsRule } from "../providers/types.js";
 import type {
   CheckName,
@@ -23,6 +23,9 @@ import { adapterContext, isUnmeasured } from "./verify.js";
 
 /** Clock skew above this fails the check; S3 itself refuses requests 15 minutes off. */
 export const MAX_SKEW_MS = 5 * 60_000;
+
+/** The credentials check on an app store: the app's own storage takes none. */
+const APP_NO_CREDENTIALS = "not needed: the app's Convex file storage";
 
 /** The CORS headers a browser PUT needs the bucket to allow. */
 export function corsHeadersNeeded(
@@ -138,11 +141,16 @@ export async function checkStore(
   // A browser's Origin never ends in "/": `https://app.example.com/` is
   // that origin.
   const origins = given.map((o) => o.replace(/\/+$/, ""));
-  const convex = adapterKindOf(store.config) === "convex";
+  const files = filesOf(store.config);
+  // Convex file storage, the component's or the app's: no credentials, no
+  // bucket, and a file is named by the storage id its write returns.
+  const storageIds = files !== "s3";
+  const app = files === "app";
   // An R2 API token scoped to one bucket with object read and write (what
   // the docs prescribe) gets AccessDenied for a bucket that doesn't exist,
   // and for the bucket's CORS rules.
   const r2 = store.config.provider === "r2";
+  // Never shown for the app's storage, which has no bucket.
   const bucket = store.config.bucket ?? name;
 
   const results = new Map<CheckName, CheckResult>();
@@ -205,7 +213,7 @@ export async function checkStore(
       record(
         "credentials",
         true,
-        convex
+        storageIds
           ? "not needed: Convex file storage"
           : "resolved; the write below proves them",
       );
@@ -217,12 +225,26 @@ export async function checkStore(
     } else {
       try {
         await adapter.list(actx, store.config.keyPrefix, { limit: 1 });
-        record("credentials", true, "accepted by the provider");
-        record("bucket", true, `bucket "${bucket}" is reachable`);
+        if (app) {
+          record("credentials", true, APP_NO_CREDENTIALS);
+          record("bucket", true, "the app's Convex file storage is reachable");
+        } else {
+          record("credentials", true, "accepted by the provider");
+          record("bucket", true, `bucket "${bucket}" is reachable`);
+        }
       } catch (e) {
         const { text, code } = failure(e);
         canProbe = false;
-        if (code === "RequestTimeTooSkewed") {
+        if (app) {
+          record("credentials", true, APP_NO_CREDENTIALS);
+          record(
+            "bucket",
+            false,
+            text,
+            "Check that the appStorage option passes the functions appStorageFunctions() mounts, and that the module mounting them is deployed",
+          );
+          blocked = "the app's Convex file storage could not be listed";
+        } else if (code === "RequestTimeTooSkewed") {
           timeRefused = true;
           record(
             "credentials",
@@ -305,7 +327,7 @@ export async function checkStore(
     const key = `${store.config.keyPrefix}.convex-objects-check/${id}`;
     const payload = new TextEncoder().encode(`convex-objects check ${id}`);
     // Convex file storage names a file by the id the write returns.
-    let handle: string | undefined = convex ? undefined : key;
+    let handle: string | undefined = storageIds ? undefined : key;
     let written = false;
     try {
       try {
@@ -313,7 +335,7 @@ export async function checkStore(
           contentType: "text/plain",
           contentLength: payload.length,
         });
-        if (convex) handle = put.etag;
+        if (storageIds) handle = put.etag;
         written = true;
         record("write", true, "wrote the probe object");
       } catch (e) {
@@ -416,7 +438,7 @@ export async function checkStore(
     record(
       "clock",
       true,
-      convex
+      storageIds
         ? "not applicable: Convex file storage"
         : "not measured: the provider sent no Date header",
     );
