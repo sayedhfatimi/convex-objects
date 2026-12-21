@@ -5,6 +5,7 @@ import { adapterFor } from "../providers/registry.js";
 import {
   MAX_BATCH,
   type ObjectId,
+  ObjectsError,
   type ObjectsErrorData,
 } from "../shared/types.js";
 import {
@@ -35,7 +36,7 @@ import {
   strayDue,
   syncStrayKeys,
 } from "./strays.js";
-import { abortUpload } from "./uploadChecks.js";
+import { abortUpload, refuseWhileRetyping } from "./uploadChecks.js";
 import { adjust, heldBytes, unreserved } from "./usage.js";
 import { adapterContext, joinEvidence, RETRY, verifyPool } from "./verify.js";
 
@@ -171,14 +172,70 @@ export const remove = mutation({
 });
 
 /**
- * Lets the register go of an object without touching its bytes: a tombstone
- * whose file stays where it is. Not implemented yet.
+ * Lets the register go of an object without touching its bytes: it becomes
+ * a tombstone (`deleted`, `forgotten: true`) kept for the store's
+ * `tombstoneRetention`, and its file stays where it is. A `ready` row's
+ * quota is released as a finished delete releases it (its strays' too, and
+ * they stay owed); nothing is queued at the provider, nothing is logged as
+ * cleaned and no `onDeleted` runs. An unregistered ref is `NOT_FOUND`; a
+ * tombstone is left alone. A `pending`, `replacing` or `deleting` row, one with an open
+ * replacement or a content type change in progress, and a failed row whose
+ * cleanup is still owed are refused with `NOT_READY`; a failed row whose
+ * cleanup ran (it released its quota when it failed) becomes the tombstone.
  */
 export const forget = mutation({
   args: { config: vRuntimeConfig, ref: vObjectRef },
   returns: v.null(),
-  handler: async () => {
-    throw new Error("forget is not implemented yet");
+  handler: async (ctx, { config, ref }) => {
+    await recordConfig(ctx, config);
+    const row = await resolveRef(ctx, ref);
+    if (row === null) {
+      throw new ObjectsError("NOT_FOUND", "no object registered there");
+    }
+    if (row.status === "deleted") return null;
+    refuseWhileRetyping(row);
+    if (row.status === "failed" && row.purgeAt === undefined) {
+      throw new ObjectsError(
+        "NOT_READY",
+        `object ${row._id} is failed: its cleanup is still owed`,
+      );
+    }
+    if (
+      row.status !== "failed" &&
+      (row.status !== "ready" || row.replacing !== undefined)
+    ) {
+      throw new ObjectsError(
+        "NOT_READY",
+        `object ${row._id} is ${row.replacing === undefined ? row.status : "being replaced"}: only a ready object can be forgotten`,
+      );
+    }
+    const found = await configForRow(ctx, row);
+    const now = Date.now();
+    const purgeAt = now + (found?.store.config.tombstoneRetention ?? 0) * 1000;
+    const strays = row.strays ?? [];
+    const release = row.status === "ready";
+    await ctx.db.patch(row._id, {
+      status: "deleted",
+      deletedAt: now,
+      purgeAt,
+      forgotten: true,
+      failure: undefined,
+      pendingExpiresAt: undefined,
+      ...(release
+        ? { strays: strays.length > 0 ? unreserved(strays) : undefined }
+        : {}),
+    });
+    await syncStrayKeys(ctx, row._id);
+    await ctx.scheduler.runAt(purgeAt, internal.housekeeping.due, {
+      id: row._id,
+    });
+    if (release && found !== null) {
+      await adjust(ctx, found.store, row.tenant, row.owner, {
+        bytes: -heldBytes({ ...row, strays }),
+        count: -1,
+      });
+    }
+    return null;
   },
 });
 

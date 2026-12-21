@@ -328,11 +328,18 @@ Let the register go of an object without touching its file. It works from a muta
 
 **Returns:** `Promise<void>`.
 
+**Errors:**
+
+- `no object registered there`: `ref` names no registered object. The code is `NOT_FOUND`.
+- `a content type change is in progress`: a type change of the object is still queued or running. The code is `NOT_READY`; the message reads `object <id>: a content type change is in progress; retry once it has finished`.
+- `its cleanup is still owed`: the object is `failed` and its cleanup has not run yet. The code is `NOT_READY`; the message reads `object <id> is failed: its cleanup is still owed`.
+- `only a ready object can be forgotten`: the object is `pending` or `deleting`, or has an open replacement. The code is `NOT_READY`; the message reads `object <id> is <status>: only a ready object can be forgotten`, with `being replaced` for the status of an object with an open replacement.
+
 **Behaviour:**
 
-- A `ready` object becomes a tombstone (`deleted`) at once, with `forgotten: true` ([`ObjectInfo`](types.md#objectinfo)), kept for the store's [`tombstoneRetention`](stores.md#storestombstoneretention). Its quota share is released. Nothing is deleted at the provider, and no [`onDeleted`](hooks.md#ondeleted) runs: the bytes are still there, and an adoption may register them again.
-- An unregistered ref, and an object already `deleted`, are left alone.
-- An object that is `pending`, `replacing` or `deleting`, has an open replacement or a type change in progress, or is `failed` with its cleanup still owed, is refused with `NOT_READY`.
+- A `ready` object becomes a tombstone (`deleted`) at once, with `forgotten: true` ([`ObjectInfo`](types.md#objectinfo)), kept for the store's [`tombstoneRetention`](stores.md#storestombstoneretention). Its quota share is released, strays included. Nothing is deleted at the provider, and no [`onDeleted`](hooks.md#ondeleted) runs: the bytes are still there, and an adoption may register them again.
+- An object already `deleted` is left alone, and a retried `forget` is harmless.
+- A `failed` object whose cleanup has run becomes a tombstone too: it released its quota when it failed, so nothing more is released. Strays the object holds stay owed and are still cleaned.
 - Its key is free again once it is a tombstone, except on an `immutable` store, which keeps it taken.
 
 **See also:** [`delete`](#delete), [`register`](#register).
