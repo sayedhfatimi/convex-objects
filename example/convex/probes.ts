@@ -82,7 +82,7 @@ export const putListCopyDelete = internalAction({
     // App-chosen keys and the provider listing: S3 stores have both.
     const provider = providerOf(store);
     if (provider === undefined) throw new Error(`no store "${store}"`);
-    if (provider === "convex") {
+    if (provider === "convex" || provider === "app") {
       throw new Error(
         `putListCopyDelete is for S3 stores only (it writes an app-chosen key and lists the bucket): "${store}" is Convex storage`,
       );

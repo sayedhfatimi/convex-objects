@@ -21,7 +21,8 @@ const s3Common = {
 } as const;
 
 /**
- * `convex` is this deployment's file storage, always declared. `local` (the
+ * `convex` is the component's own file storage and `app` this app's own file
+ * storage (`appStorage.ts`), both always declared. `local` (the
  * MinIO container `scripts/probes-up.sh` starts, whose env lines it prints),
  * `maxio`, `s3`, `r2` and `b2` are declared only when their env vars are
  * set. Credentials are never here: the
@@ -39,6 +40,7 @@ const stores: Record<string, StoreInput> = {
       }
     : {}),
   convex: { provider: "convex", maxSize: "100 MB" },
+  app: { provider: "app", maxSize: "100 MB" },
   ...(env.MAXIO_ENDPOINT && env.MAXIO_BUCKET
     ? {
         maxio: {
@@ -95,6 +97,7 @@ export const fileNameStoreNames: string[] = storeNames.filter((name) =>
 
 export const objects = new Objects(components.objects, {
   credentials: internal.objects.credentials,
+  appStorage: internal.appStorage,
   stores,
 });
 

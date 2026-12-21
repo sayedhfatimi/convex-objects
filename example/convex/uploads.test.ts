@@ -191,6 +191,7 @@ describe("example uploads", () => {
     expect(await t.query(api.uploads.stores, {})).toEqual([
       "local",
       "convex",
+      "app",
       "maxio",
     ]);
   });
@@ -202,7 +203,7 @@ describe("example uploads", () => {
   });
 
   test("the providers it trusts with a file name are exactly those with responseOverrides", () => {
-    for (const provider of [...Object.keys(PRESETS), "convex"]) {
+    for (const provider of [...Object.keys(PRESETS), "convex", "app"]) {
       const caps = capabilitiesOf({
         provider,
         bucket: "b",
@@ -224,6 +225,11 @@ describe("probes", () => {
       t.action(internal.probes.putListCopyDelete, { store: "convex" }),
     ).rejects.toThrow(
       /putListCopyDelete is for S3 stores only .*"convex" is Convex storage/,
+    );
+    await expect(
+      t.action(internal.probes.putListCopyDelete, { store: "app" }),
+    ).rejects.toThrow(
+      /putListCopyDelete is for S3 stores only .*"app" is Convex storage/,
     );
     await expect(
       t.action(internal.probes.putListCopyDelete, { store: "nope" }),
