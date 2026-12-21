@@ -30,7 +30,7 @@ Guides: [profile pictures, large video uploads, and a worker writing many files]
 - **Server-side work.** `put` a small object, `read` a range, `head`, list the bucket, from your actions.
 - **Copy and move across providers**, as jobs that stream large objects in resumable parts; a copy or a move of one object can go to an exact key with its own content type. A move keeps each object's id, so changing provider is a data job, not a code change.
 - **Adoption.** Register what is already in a bucket, and find objects the bucket has lost.
-- **Your app's own file storage.** An `app` store registers the files your app already keeps with `ctx.storage` where they are, storage ids and URLs unchanged, and deletes one only when told to (experimental until its cloud run).
+- **Your app's own file storage.** An `app` store registers the files your app already keeps with `ctx.storage` where they are, storage ids and URLs unchanged, and deletes one only when told to or when the component wrote it itself (experimental until its cloud run).
 - **A bucket check** that says what to fix in the provider's dashboard: credentials, the bucket, write, read, delete, the clock, CORS.
 - **Tenants, quotas and expiry**, with tombstones and a sweep that completes uploads a worker never reported.
 - **Hooks**: `onUploaded` and `onDeleted` run your mutations.
