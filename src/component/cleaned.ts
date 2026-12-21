@@ -49,20 +49,27 @@ export async function logCleaned(
 }
 
 /**
- * Whether `key`'s bytes were deleted since a listing taken at `listedAt`
- * (less the allowed clock skew): that listing may show bytes that are gone.
+ * Whether `key`'s bytes were deleted in any of `stores` since a listing
+ * taken at `listedAt` (less the allowed clock skew): that listing may show
+ * bytes that are gone. `stores` is the key space `key` lives in: one store,
+ * or for an app key every app store (they share the app's storage ids).
  */
 export async function cleanedSince(
   ctx: Pick<QueryCtx, "db">,
-  store: string,
+  stores: readonly string[],
   key: string,
   listedAt: number,
 ): Promise<boolean> {
-  const entry = await ctx.db
-    .query("cleanedKeys")
-    .withIndex("by_store_key", (q) => q.eq("store", store).eq("key", key))
-    .unique();
-  return entry !== null && entry.cleanedAt >= listedAt - LISTING_SKEW_MS;
+  for (const store of stores) {
+    const entry = await ctx.db
+      .query("cleanedKeys")
+      .withIndex("by_store_key", (q) => q.eq("store", store).eq("key", key))
+      .unique();
+    if (entry !== null && entry.cleanedAt >= listedAt - LISTING_SKEW_MS) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

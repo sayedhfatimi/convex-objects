@@ -165,3 +165,18 @@ export function assertPrefix(store: NamedStore, prefix: string): void {
     );
   }
 }
+
+/**
+ * `assertPrefix` for a listing of the store. A store whose adapter lists in
+ * creation order (the app's storage, keyed by random ids) has no key
+ * prefixes: it takes only the empty prefix, else `KEY_INVALID`.
+ */
+export function assertListPrefix(store: NamedStore, prefix: string): void {
+  assertPrefix(store, prefix);
+  if (store.adapter.listOrder === "creation" && prefix !== "") {
+    throw new ObjectsError(
+      "KEY_INVALID",
+      `invalid prefix: store "${store.name}" is on the app's storage, which has no key prefixes: list it with an empty prefix`,
+    );
+  }
+}

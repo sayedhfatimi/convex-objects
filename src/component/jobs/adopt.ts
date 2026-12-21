@@ -1,14 +1,18 @@
 import { vOnCompleteArgs } from "@convex-dev/workpool";
 import type { FunctionHandle } from "convex/server";
 import { v } from "convex/values";
+import { filesOf } from "../../providers/presets.js";
 import { adapterFor } from "../../providers/registry.js";
 import { capabilityError } from "../../providers/s3/errors.js";
+import type { AdapterContext, ObjectAdapter } from "../../providers/types.js";
 import { assertSafeKey, compareUtf8, prefixRange } from "../../shared/keys.js";
 import { ObjectsError, type ObjectsErrorData } from "../../shared/types.js";
+import { validContentType } from "../../shared/uploadRules.js";
 import { vRuntimeConfig, vStoreConfig } from "../../shared/validators.js";
 import { internal } from "../_generated/api.js";
 import type { Doc, Id } from "../_generated/dataModel.js";
 import {
+  type ActionCtx,
   internalAction,
   internalMutation,
   internalQuery,
@@ -17,19 +21,19 @@ import {
   type QueryCtx,
 } from "../_generated/server.js";
 import { cleanedSince } from "../cleaned.js";
-import { type NamedStore, recordConfig, storeOf } from "../config.js";
+import {
+  appStores,
+  assertListPrefix,
+  type NamedStore,
+  recordConfig,
+  storeOf,
+} from "../config.js";
 import { scrubError, secretsOf } from "../credentials.js";
 import { keyHeld, LIVE, rowsAtKey } from "../queries.js";
 import { isRetired } from "../retired.js";
 import { adjust } from "../usage.js";
 import { adapterContext, RETRY } from "../verify.js";
-import {
-  assertPrefix,
-  createJob,
-  failJob,
-  jobConfig,
-  transferPool,
-} from "./jobs.js";
+import { createJob, failJob, jobConfig, transferPool } from "./jobs.js";
 
 /**
  * Adoption and reconciliation (spec "Adoption and reconciliation"): a job
@@ -45,12 +49,21 @@ import {
  * skipped and counted. Each step is an action on the `transfer` pool; every
  * write is a mutation that checks the job is still where the step found it,
  * so a retried step never registers or reports a key twice.
+ *
+ * A store whose adapter lists in creation order (the app's storage: random
+ * storage ids, no prefixes) has no key range to merge a page with: its job
+ * lists every page first (`phase: "list"`), then reads the register in key
+ * order and asks the provider which of its files are gone (`phase:
+ * "missing"`). There a file is also skipped while an upload that may claim
+ * it by id is open (`openUploadsSince`).
  */
 
 /** Keys one provider listing returns per step. */
 export const LIST_PAGE = 1000;
 /** Keys per owner-query call and per registering mutation; register rows per merge read. */
 export const BATCH = 250;
+/** Register batches one step of the missing pass checks before it queues the next step. */
+export const MISSING_BATCHES = 8;
 
 export type AdoptParams = {
   store: string;
@@ -60,6 +73,8 @@ export type AdoptParams = {
   /** A fixed owner, or the app's query `({ store, keys }) => (string | { owner, tenant? } | null)[]`. */
   owner?: string | { handle: string };
 };
+
+const vPhase = v.union(v.literal("list"), v.literal("missing"));
 
 const vListed = v.object({
   key: v.string(),
@@ -88,7 +103,8 @@ async function enqueue(ctx: MutationCtx, jobId: Id<"jobs">): Promise<void> {
  * is needed to adopt: a fixed string, or `{ handle }`, the app's query
  * called once per batch of at most 250 keys. Refused on a store that can't
  * list (`CAPABILITY list`), and for a prefix outside the store's
- * `keyPrefix`.
+ * `keyPrefix` or, on the app's storage, any prefix but the empty one
+ * (`KEY_INVALID`).
  */
 export const adopt = mutation({
   args: {
@@ -112,7 +128,7 @@ export const adopt = mutation({
         mode === "adopt" ? "adopting objects" : "reconciling the register",
       );
     }
-    assertPrefix(store, prefix);
+    assertListPrefix(store, prefix);
     if (mode === "adopt" && owner === undefined) {
       throw new ObjectsError(
         "NOT_FOUND",
@@ -151,7 +167,11 @@ async function runningJob(
   return job as Doc<"jobs"> & { params: AdoptParams };
 }
 
-/** What a step needs: the job's store, where its listing and merge stand, and the store's config. */
+/**
+ * What a step needs: the job's store, where its listing and merge stand
+ * (and, on a store listed in creation order, its phase), when it began, and
+ * the store's config.
+ */
 export const load = internalQuery({
   args: { jobId: v.id("jobs") },
   returns: v.union(
@@ -163,6 +183,8 @@ export const load = internalQuery({
       mode: v.union(v.literal("adopt"), v.literal("report")),
       cursor: v.optional(v.string()),
       after: v.optional(v.string()),
+      phase: vPhase,
+      createdAt: v.number(),
       storeConfig: vStoreConfig,
       credentialsHandle: v.string(),
     }),
@@ -182,6 +204,8 @@ export const load = internalQuery({
       store,
       prefix,
       mode,
+      phase: job.phase ?? "list",
+      createdAt: job.createdAt,
       storeConfig,
       credentialsHandle: config.credentialsHandle,
       ...(tenant === undefined ? {} : { tenant }),
@@ -254,20 +278,33 @@ export const registerPage = internalQuery({
 /**
  * Writes register rows whose object the listing lacks as `missing` items,
  * and moves the merge on to `to`, if the job's merge still stands at
- * `from` (else another run of the step got there first: `false`).
+ * `from` in `phase` (absent: `"list"`; else another run of the step got
+ * there first: `false`). In the missing pass a row is written only if it
+ * is still `ready` (or `replacing`) at that key: the register was read
+ * before the provider, so a row a verified replace moved since is not
+ * missing. `next`: the step stops here, and the next step is queued.
  */
 export const recordMissing = internalMutation({
   args: {
     jobId: v.id("jobs"),
+    phase: v.optional(vPhase),
     from: v.optional(v.string()),
     to: v.string(),
     rows: v.array(v.object({ id: v.id("objects"), key: v.string() })),
+    next: v.optional(v.boolean()),
   },
   returns: v.boolean(),
-  handler: async (ctx, { jobId, from, to, rows }) => {
+  handler: async (ctx, { jobId, phase = "list", from, to, rows, next }) => {
     const job = await runningJob(ctx, jobId);
-    if (job === null || job.after !== from) return false;
+    if (job === null || (job.phase ?? "list") !== phase || job.after !== from) {
+      return false;
+    }
     for (const { id, key } of rows) {
+      if (phase === "missing") {
+        const row = await ctx.db.get(id);
+        if (row?.key !== key) continue;
+        if (row.status !== "ready" && row.status !== "replacing") continue;
+      }
       await ctx.db.insert("jobItems", {
         jobId,
         objectId: id,
@@ -279,13 +316,95 @@ export const recordMissing = internalMutation({
       });
     }
     await ctx.db.patch(jobId, { after: to });
+    if (next) await enqueue(ctx, jobId);
     return true;
   },
 });
 
 /**
- * Whether `key` is registered (a live row holds it, in any tenant: keys are
- * shared across tenants), held, or free to adopt. Held: a delete still owes
+ * The missing pass has read the whole register: the job is done, if it
+ * still stands at `from` in the missing phase (else another run of the
+ * step finished it).
+ */
+export const missingDone = internalMutation({
+  args: { jobId: v.id("jobs"), from: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, { jobId, from }) => {
+    const job = await runningJob(ctx, jobId);
+    if (job === null || job.phase !== "missing" || job.after !== from) {
+      return null;
+    }
+    await ctx.db.patch(jobId, {
+      status: "done",
+      finishedAt: Date.now(),
+      after: undefined,
+    });
+    return null;
+  },
+});
+
+/**
+ * When the earliest open upload into the app's storage that has no key yet
+ * began: the earliest `createdAt` of a keyless `pending` row, or
+ * `replacing.startedAt` of a keyless open replacement, in any of `stores`
+ * (the app stores); `undefined` when none is open. Its file, stored since
+ * and not yet reported, may be claimed by its id at any time: adoption
+ * skips every file created at or after it.
+ */
+export async function openUploadsSince(
+  ctx: Pick<QueryCtx, "db">,
+  stores: readonly string[],
+): Promise<number | undefined> {
+  let since: number | undefined;
+  const earliest = (at: number) => {
+    if (since === undefined || at < since) since = at;
+  };
+  for (const store of stores) {
+    const pending = await ctx.db
+      .query("objects")
+      .withIndex("by_store_status", (q) =>
+        q.eq("store", store).eq("status", "pending"),
+      )
+      .filter((q) => q.eq(q.field("key"), undefined))
+      .first();
+    if (pending !== null) earliest(pending.createdAt);
+    const replacing = await ctx.db
+      .query("objects")
+      .withIndex("by_store_replacing_started", (q) =>
+        q.eq("store", store).gte("replacing.startedAt", 0),
+      )
+      .filter((q) => q.eq(q.field("replacing.key"), undefined))
+      .first();
+    if (replacing?.replacing !== undefined) {
+      earliest(replacing.replacing.startedAt);
+    }
+  }
+  return since;
+}
+
+/**
+ * What `keyState` reads once per batch: the stores whose keys share the
+ * job store's key space (every app store for an app store, else the store
+ * alone), and, for an app store, `openUploadsSince` over them.
+ */
+type KeySpace = { stores: string[]; openSince: number | undefined };
+
+async function keySpaceOf(
+  ctx: Pick<QueryCtx, "db">,
+  store: NamedStore,
+): Promise<KeySpace> {
+  if (filesOf(store.config) !== "app") {
+    return { stores: [store.name], openSince: undefined };
+  }
+  const stores = [...new Set([store.name, ...(await appStores(ctx)).keys()])];
+  return { stores, openSince: await openUploadsSince(ctx, stores) };
+}
+
+/**
+ * Whether a listed object's `key` is registered (a live row holds it, in
+ * any tenant: keys are shared across tenants; for an app key, in any app
+ * store), held, or free to adopt. Held: an upload that may claim it is open
+ * (an app file created at or after `space.openSince`), a delete still owes
  * its bytes a cleanup, an open replacement writes it, an immutable store
  * keeps it for good, or its bytes were deleted since the listing taken at
  * `listedAt` (the cleaned-keys log), which may so show bytes that are gone
@@ -295,19 +414,31 @@ export const recordMissing = internalMutation({
 async function keyState(
   ctx: Pick<QueryCtx, "db">,
   store: NamedStore,
-  key: string,
+  space: KeySpace,
+  { key, lastModified }: { key: string; lastModified: number },
   listedAt: number,
 ): Promise<"registered" | "held" | "free"> {
   const rows = await rowsAtKey(ctx, store.name, key);
   if (rows.some((r) => LIVE.has(r.status))) return "registered";
+  for (const other of space.stores) {
+    if (other === store.name) continue;
+    const theirs = await rowsAtKey(ctx, other, key);
+    if (theirs.some((r) => LIVE.has(r.status))) return "registered";
+  }
+  if (space.openSince !== undefined && lastModified >= space.openSince) {
+    return "held";
+  }
   if (
     store.config.immutable &&
     (rows.length > 0 || (await isRetired(ctx, store.name, key)))
   ) {
     return "held";
   }
-  if (await cleanedSince(ctx, store.name, key, listedAt)) return "held";
-  return (await keyHeld(ctx, store.name, key)) ? "held" : "free";
+  if (await cleanedSince(ctx, space.stores, key, listedAt)) return "held";
+  for (const name of space.stores) {
+    if (await keyHeld(ctx, name, key)) return "held";
+  }
+  return "free";
 }
 
 /** The job's store, from the config it was started under. */
@@ -324,22 +455,23 @@ async function storeOfJob(
   return storeOf(config, job.params.store);
 }
 
-/** Reconciliation: how many of `keys` adoption would register (`free`), and how many it would skip (`held`). */
+/** Reconciliation: how many of the listed `items` adoption would register (`free`), and how many it would skip (`held`). */
 export const unregistered = internalQuery({
   args: {
     jobId: v.id("jobs"),
-    keys: v.array(v.string()),
+    items: v.array(vListed),
     listedAt: v.number(),
   },
   returns: v.object({ free: v.number(), held: v.number() }),
-  handler: async (ctx, { jobId, keys, listedAt }) => {
+  handler: async (ctx, { jobId, items, listedAt }) => {
     const job = await runningJob(ctx, jobId);
     if (job === null) return { free: 0, held: 0 };
     const store = await storeOfJob(ctx, job);
+    const space = await keySpaceOf(ctx, store);
     let free = 0;
     let held = 0;
-    for (const key of keys) {
-      const state = await keyState(ctx, store, key, listedAt);
+    for (const item of items) {
+      const state = await keyState(ctx, store, space, item, listedAt);
       if (state === "free") free++;
       else if (state === "held") held++;
     }
@@ -409,12 +541,13 @@ async function ownersOf(
 
 /**
  * Registers a batch (at most 250) of listed keys the register lacks, if the
- * job's listing still stands at `cursor`: each `ready`, `origin:
- * "adopted"`, an app key (no `componentKey`), the job's tenant (or the
- * one the owner query answered for the key) and config,
- * the listing's size and etag, `readyAt` the object's `lastModified`, and
- * counted in the store's quota (never refused by it: the bytes are already
- * stored). No expiry is set and no `onUploaded` queued: nothing was
+ * job's listing still stands at `cursor` (in the list phase): each `ready`,
+ * `origin: "adopted"`, an app key (no `componentKey`; on the app's storage,
+ * where Convex chose the key, `componentKey`), the job's tenant (or the
+ * one the owner query answered for the key) and config, the listing's
+ * size, etag and well-formed content type, `readyAt` the object's
+ * `lastModified`, and counted in the store's quota (never refused by it:
+ * the bytes are already stored). No expiry is set and no `onUploaded` queued: nothing was
  * uploaded. The owner query is asked once, for the keys still free. Returns
  * how many keys were skipped (held, or mapped to `null`); `null` if the job
  * moved on.
@@ -430,12 +563,14 @@ export const register = internalMutation({
   handler: async (ctx, { jobId, cursor, items, listedAt }) => {
     const job = await runningJob(ctx, jobId);
     if (job === null || job.cursor !== cursor) return null;
+    if ((job.phase ?? "list") !== "list") return null;
     const store = await storeOfJob(ctx, job);
+    const space = await keySpaceOf(ctx, store);
     const { owner, tenant } = job.params;
     let skipped = 0;
     const free: typeof items = [];
     for (const item of items) {
-      const state = await keyState(ctx, store, item.key, listedAt);
+      const state = await keyState(ctx, store, space, item, listedAt);
       if (state === "held") skipped++;
       else if (state === "free") free.push(item);
     }
@@ -450,6 +585,7 @@ export const register = internalMutation({
             free.map((i) => i.key),
           );
     const now = Date.now();
+    const componentKey = filesOf(store.config) === "app";
     let objects = 0;
     let bytes = 0;
     for (const [i, item] of free.entries()) {
@@ -473,6 +609,10 @@ export const register = internalMutation({
         configHash: job.configHash,
         createdAt: now,
         readyAt: item.lastModified,
+        ...(componentKey ? { componentKey } : {}),
+        ...(item.contentType !== undefined && validContentType(item.contentType)
+          ? { contentType: item.contentType }
+          : {}),
         ...(keyTenant === undefined ? {} : { tenant: keyTenant }),
       });
       await adjust(ctx, store, keyTenant, who, {
@@ -494,10 +634,11 @@ export const register = internalMutation({
 });
 
 /**
- * A listed page is merged, if the job's listing still stands at `cursor`:
- * its skipped keys (and, reconciling, the keys found unregistered) are
- * counted, the listing moves to `next` and the merge to `hi`, and the next
- * step is queued; after the last page the job is done.
+ * A listed page is merged, if the job's listing still stands at `cursor`
+ * in the list phase: its skipped keys (and, reconciling, the keys found
+ * unregistered) are counted, the listing moves to `next` and the merge to
+ * `hi`, and the next step is queued; after the last page the job is done,
+ * or, on a store listed in creation order, moves to the missing phase.
  */
 export const pageDone = internalMutation({
   args: {
@@ -512,11 +653,26 @@ export const pageDone = internalMutation({
   handler: async (ctx, { jobId, cursor, next, hi, skipped, found }) => {
     const job = await runningJob(ctx, jobId);
     if (job === null || job.cursor !== cursor) return null;
+    if ((job.phase ?? "list") !== "list") return null;
     const progress = {
       ...job.progress,
       objects: job.progress.objects + found,
       skipped: (job.progress.skipped ?? 0) + skipped,
     };
+    if (
+      next === undefined &&
+      (await storeOfJob(ctx, job)).adapter.listOrder === "creation"
+    ) {
+      // Every file is listed: now the register's rows whose file is gone.
+      await ctx.db.patch(jobId, {
+        phase: "missing",
+        progress,
+        cursor: undefined,
+        after: undefined,
+      });
+      await enqueue(ctx, jobId);
+      return null;
+    }
     if (next === undefined) {
       await ctx.db.patch(jobId, {
         status: "done",
@@ -540,13 +696,67 @@ export const pageDone = internalMutation({
 });
 
 /**
+ * One step of the missing pass, on a store listed in creation order: up to
+ * 8 batches of the register's rows (250 each, in key order, from where the
+ * pass stands), each checked at the provider in one `headMany`, the rows
+ * whose file is gone written as `missing` items; then the next step is
+ * queued, or, the register read to its end, the job is done. Rows
+ * registered after the job began (`createdAt`) are not checked.
+ */
+async function missingPass(
+  ctx: ActionCtx,
+  jobId: Id<"jobs">,
+  job: { after?: string; createdAt: number },
+  adapter: ObjectAdapter,
+  actx: AdapterContext,
+): Promise<void> {
+  let after = job.after;
+  for (let batch = 1; ; batch++) {
+    const page = await ctx.runQuery(internal.jobs.adopt.registerPage, {
+      jobId,
+      listedAt: job.createdAt,
+      ...(after === undefined ? {} : { after }),
+    });
+    if (page.last !== undefined) {
+      const keys = page.rows.map((r) => r.key);
+      const metas =
+        keys.length === 0
+          ? []
+          : adapter.headMany
+            ? await adapter.headMany(actx, keys)
+            : await Promise.all(keys.map((k) => adapter.head(actx, k)));
+      const next = !page.done && batch === MISSING_BATCHES;
+      const moved = await ctx.runMutation(internal.jobs.adopt.recordMissing, {
+        jobId,
+        phase: "missing",
+        to: page.last,
+        rows: page.rows.filter((_, i) => metas[i] === null),
+        ...(after === undefined ? {} : { from: after }),
+        ...(next ? { next } : {}),
+      });
+      if (!moved || next) return;
+      after = page.last;
+    }
+    if (page.done) {
+      await ctx.runMutation(internal.jobs.adopt.missingDone, {
+        jobId,
+        ...(after === undefined ? {} : { from: after }),
+      });
+      return;
+    }
+  }
+}
+
+/**
  * One step of an adoption: lists one provider page (1000 keys) and merges
  * it with the register's range up to the page's last key (to the prefix's
  * end after the last page), 250 register rows at a time, writing the rows
  * whose object is gone as `missing` items. Then the page's keys the register
  * can take are registered (or counted, reconciling) 250 at a time, and the
- * page is done. Provider errors throw, scrubbed of every credential, for the
- * pool to retry.
+ * page is done. A page listed in creation order has no key range: it is not
+ * merged, and the missing pass (`missingPass`) follows the last page.
+ * Provider errors throw, scrubbed of every credential, for the pool to
+ * retry.
  */
 export const step = internalAction({
   args: { jobId: v.id("jobs") },
@@ -560,6 +770,11 @@ export const step = internalAction({
       const actx = await adapterContext(ctx, job, "list", (c) => {
         secrets = secretsOf(c);
       });
+      if (job.phase === "missing") {
+        await missingPass(ctx, jobId, job, adapter, actx);
+        return null;
+      }
+      const byKey = adapter.listOrder !== "creation";
       const listedAt = Date.now();
       const listing = await adapter.list(actx, job.prefix, {
         limit: LIST_PAGE,
@@ -569,12 +784,15 @@ export const step = internalAction({
       // The page's share of the register: up to its last key, or to the
       // prefix's end after the last page.
       const hi =
-        listing.cursor === undefined ? undefined : listing.items.at(-1)?.key;
+        !byKey || listing.cursor === undefined
+          ? undefined
+          : listing.items.at(-1)?.key;
       let after = job.after;
       // Nothing to read once the merge is past `hi` (a page listed again
       // after a retry, shorter now).
-      const scan =
-        listing.cursor === undefined
+      const scan = !byKey
+        ? false
+        : listing.cursor === undefined
           ? true
           : hi !== undefined &&
             (after === undefined || compareUtf8(after, hi) < 0);
@@ -619,7 +837,7 @@ export const step = internalAction({
         if (job.mode === "report") {
           const counted = await ctx.runQuery(internal.jobs.adopt.unregistered, {
             jobId,
-            keys: items.map((x) => x.key),
+            items,
             listedAt,
           });
           found += counted.free;
