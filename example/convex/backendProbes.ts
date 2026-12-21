@@ -24,6 +24,7 @@ import {
   type UploadTarget,
 } from "../../src/client/index.js";
 import { components, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import {
   type ActionCtx,
   internalAction,
@@ -264,6 +265,124 @@ export const convexStorage = internalAction({
       ranged,
       wholeEqual: whole !== null && equalBytes(whole, pattern(0, size)),
     };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// The app's own file storage (`app` store): the upload URL comes from a
+// component mutation calling the app's mutation through a function handle.
+
+/** An `app` store's upload, started in a mutation: the component calls the app's `uploadUrl` mutation. */
+export const signAppUpload = internalMutation({
+  args: { size: v.number() },
+  handler: async (ctx, { size }): Promise<Signed> =>
+    await objects.createUpload(ctx, {
+      store: "app",
+      owner: OWNER,
+      contentType: "application/octet-stream",
+      size,
+    }),
+});
+
+/** The app's own serving URL for a storage id. */
+export const appFileUrl = internalQuery({
+  args: { storageId: v.string() },
+  handler: async (ctx, { storageId }): Promise<string | null> =>
+    await ctx.storage.getUrl(storageId as Id<"_storage">),
+});
+
+/** The component's download link for an `app` object, signed in a query. */
+export const appDownloadUrl = internalQuery({
+  args: { id: v.string() },
+  handler: async (ctx, { id }): Promise<string | null> =>
+    await objects.downloadUrl(ctx, id as ObjectId),
+});
+
+export const appStorage = internalAction({
+  args: {},
+  handler: async (
+    ctx,
+  ): Promise<{
+    id: string;
+    postStatus: number;
+    status: string;
+    key: string | null;
+    storageId: string;
+    downloadUrl: string | null;
+    appUrl: string | null;
+    bytesEqual: boolean;
+  }> => {
+    const size = 4096;
+    const { id, target } = await ctx.runMutation(
+      internal.backendProbes.signAppUpload,
+      { size },
+    );
+    if (target.kind !== "convex") throw new Error(`a ${target.kind} target`);
+    const post = await fetch(target.url, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: pattern(0, size),
+    });
+    const { storageId } = (await post.json()) as { storageId: string };
+    await objects.completeUpload(ctx, { id, storageId });
+    const status = await settled(ctx, objects, id);
+    const info = await objects.get(ctx, id);
+    const downloadUrl = await ctx.runQuery(
+      internal.backendProbes.appDownloadUrl,
+      { id },
+    );
+    const appUrl = await ctx.runQuery(internal.backendProbes.appFileUrl, {
+      storageId,
+    });
+    const got =
+      downloadUrl === null
+        ? null
+        : new Uint8Array(await (await fetch(downloadUrl)).arrayBuffer());
+    await objects.delete(ctx, id);
+    return {
+      id,
+      postStatus: post.status,
+      status,
+      key: info?.key ?? null,
+      storageId,
+      downloadUrl,
+      appUrl,
+      bytesEqual: got !== null && equalBytes(got, pattern(0, size)),
+    };
+  },
+});
+
+/**
+ * Five files stored in the app's own storage, then `listProvider` walked
+ * with `limit` 2: the pages, and whether every stored file was listed. The
+ * files are deleted afterwards.
+ */
+export const appListing = internalAction({
+  args: {},
+  handler: async (
+    ctx,
+  ): Promise<{ stored: string[]; pages: number[]; listed: string[] }> => {
+    const stored: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const id = await ctx.storage.store(new Blob([`app listing ${i}`]));
+      stored.push(id);
+    }
+    const pages: number[] = [];
+    const listed: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await objects.listProvider(ctx, {
+        store: "app",
+        prefix: "",
+        limit: 2,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      pages.push(page.items.length);
+      for (const item of page.items) listed.push(item.key);
+      cursor = page.cursor;
+    } while (cursor !== undefined);
+    for (const id of stored) await ctx.storage.delete(id as Id<"_storage">);
+    return { stored, pages, listed };
   },
 });
 

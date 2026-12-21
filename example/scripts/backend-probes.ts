@@ -288,6 +288,43 @@ await probe("Convex storage upload and ranged read", async () => {
   );
 });
 
+await probe("app storage upload from a mutation", async () => {
+  const r = await call<{
+    id: string;
+    postStatus: number;
+    status: string;
+    key: string | null;
+    storageId: string;
+    downloadUrl: string | null;
+    appUrl: string | null;
+    bytesEqual: boolean;
+  }>("backendProbes:appStorage");
+  check(
+    "app storage: createUpload in a mutation, POST, completeUpload, ready",
+    r.postStatus === 200 && r.status === "ready" && r.key === r.storageId,
+    r,
+  );
+  check(
+    "app storage: downloadUrl is the app's own getUrl",
+    r.downloadUrl !== null && r.downloadUrl === r.appUrl && r.bytesEqual,
+    { downloadUrl: r.downloadUrl, appUrl: r.appUrl, bytesEqual: r.bytesEqual },
+  );
+});
+
+await probe("app storage listProvider walk", async () => {
+  const r = await call<{ stored: string[]; pages: number[]; listed: string[] }>(
+    "backendProbes:appListing",
+  );
+  check(
+    "app storage: listProvider with limit 2 lists all 5 files in pages of at most 2",
+    r.pages.every((n) => n <= 2) &&
+      r.pages.length >= 3 &&
+      r.stored.every((id) => r.listed.includes(id)) &&
+      new Set(r.listed).size === r.listed.length,
+    r,
+  );
+});
+
 await probe('redirect: "manual"', async () => {
   const r = await call<{
     status: number;

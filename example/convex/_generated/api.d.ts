@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as appStorage from "../appStorage.js";
 import type * as auth from "../auth.js";
 import type * as backendProbes from "../backendProbes.js";
 import type * as fileNames from "../fileNames.js";
@@ -30,6 +31,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  appStorage: typeof appStorage;
   auth: typeof auth;
   backendProbes: typeof backendProbes;
   fileNames: typeof fileNames;
