@@ -1,6 +1,6 @@
 # Convex file storage
 
-This page declares a store on Convex's own file storage, the quickest way to start because it needs no bucket and no key, and says what such a store can't do.
+This page declares a store on Convex's own file storage, the quickest way to start because it needs no bucket and no key, and says what such a store can't do. The files live in the component's storage, apart from your app's; for files your app already keeps, registered where they are, see [Your app's own file storage](app-storage.md).
 
 ## The store
 
@@ -71,7 +71,7 @@ Convex file storage has the fewest capabilities of any store ([Capabilities](../
 
 - **No keys of your own.** Convex names each file by its storage id, which becomes the object's key. [`keyPrefix`](../reference/stores.md#storeskeyprefix) must be empty, and an upload with a `key` throws `CAPABILITY`.
 - **Links don't expire.** A download link is the file's serving URL: unguessable, but not time-limited. [`downloadUrl`](../reference/downloads.md#downloadurl) with a `ttl` throws `CAPABILITY expiringLinks`; without one it returns the URL. Decide whether the caller may read the object before you hand it over, as on any store.
-- **No listing**, so no [`adopt`](../reference/jobs.md#adopt), [`reconcile`](../reference/jobs.md#reconcile) or [`listProvider`](../reference/server-side.md#listprovider).
+- **No listing**, so no [`adopt`](../reference/jobs.md#adopt), [`reconcile`](../reference/jobs.md#reconcile) or [`listProvider`](../reference/server-side.md#listprovider). Files already in your app's own storage can be adopted in place on an `app` store instead: [Your app's own file storage](app-storage.md).
 - **No multipart.** One upload carries the whole file, up to the store's limit. That limit (`maxSinglePut`) is set to 2 GiB as a placeholder until a live probe confirms Convex's own; set [`maxSize`](../reference/stores.md#storesmaxsize) to what you mean to allow.
 - **No stored headers, no response overrides.** [`cacheControl`](../reference/stores.md#storescachecontrol), a `contentDisposition` on upload, and a download `filename` are all refused.
 - **No public URLs** ([`publicBaseUrl`](../reference/stores.md#storespublicbaseurl)).

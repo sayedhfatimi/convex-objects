@@ -15,12 +15,14 @@ import type {
 import { register } from "../../src/test.js";
 import { clock, NOW } from "../../test/harness.js";
 import { api, internal } from "./_generated/api.js";
+import type { Id } from "./_generated/dataModel.js";
 import {
   credentialCache,
   files,
   jobs,
   members,
   objects,
+  userFiles,
 } from "./readmeExamples.js";
 import exampleSchema from "./schema.js";
 
@@ -33,6 +35,7 @@ const schema = defineSchema({
   members,
   jobs,
   credentialCache,
+  userFiles,
 });
 
 const HOUR = 3_600_000;
@@ -282,6 +285,88 @@ describe("README and topic-page samples", () => {
         size: 4,
       }),
     ).rejects.toThrow(/does not accept/);
+  });
+
+  test("uploadPhoto stores the bytes and registers them as the caller's; a refused file is deleted by the action", async () => {
+    const { t, ann, info } = setup();
+    const png = new TextEncoder().encode("png!").buffer;
+    const id = await ann.action(api.readmeExamples.uploadPhoto, {
+      bytes: png,
+      contentType: "image/png",
+    });
+    const object = await info(id);
+    expect(object).toMatchObject({
+      status: "ready",
+      store: "photos",
+      owner: "ann",
+      origin: "adopted",
+      size: 4,
+      contentType: "image/png",
+    });
+    const storageId = object?.key as string;
+    const rows = await t.run((ctx) => ctx.db.query("userFiles").collect());
+    expect(rows).toMatchObject([{ owner: "ann", storageId }]);
+    // The link is the app's own serving URL for the file.
+    const own = await t.run((ctx) =>
+      ctx.storage.getUrl(storageId as Id<"_storage">),
+    );
+    expect(await t.run((ctx) => objects.downloadUrl(ctx, id))).toBe(own);
+    // Not an image: refused before anything is registered, and the action
+    // deletes the file it stored.
+    await expect(
+      ann.action(api.readmeExamples.uploadPhoto, {
+        bytes: png,
+        contentType: "text/plain",
+      }),
+    ).rejects.toThrow(/does not accept/);
+    const files = await t.run((ctx) =>
+      ctx.db.system.query("_storage").collect(),
+    );
+    expect(files.map((f) => f._id)).toEqual([storageId]);
+  });
+
+  test("adoptPhotos registers the files a userFiles row names; forgetPhoto lets one go and leaves its file", async () => {
+    const { t, settle, info } = setup();
+    const store = (body: string) =>
+      t.run((ctx) =>
+        ctx.storage.store(new Blob([body], { type: "image/png" })),
+      );
+    const anns = await store("ann's");
+    const bobs = await store("bob's");
+    const nobodys = await store("nobody's");
+    await t.run(async (ctx) => {
+      await ctx.db.insert("userFiles", { owner: "ann", storageId: anns });
+      await ctx.db.insert("userFiles", { owner: "bob", storageId: bobs });
+    });
+    const jobId = await t.mutation(internal.readmeExamples.adoptPhotos, {});
+    await settle();
+    expect(await t.run((ctx) => objects.job(ctx, jobId))).toMatchObject({
+      status: "done",
+      progress: { objects: 2, skipped: 1 },
+    });
+    const byKey = (key: string) =>
+      t.run((ctx) => objects.getByKey(ctx, "photos", key));
+    expect(await byKey(anns)).toMatchObject({
+      owner: "ann",
+      status: "ready",
+      origin: "adopted",
+      contentType: "image/png",
+    });
+    expect(await byKey(bobs)).toMatchObject({ owner: "bob" });
+    expect(await byKey(nobodys)).toBeNull();
+
+    const id = (await byKey(anns))?.id as string;
+    await t.mutation(internal.readmeExamples.forgetPhoto, { id });
+    expect(await info(id)).toMatchObject({
+      status: "deleted",
+      forgotten: true,
+    });
+    const files = await t.run((ctx) =>
+      ctx.db.system.query("_storage").collect(),
+    );
+    expect(files.map((f) => f._id).sort()).toEqual(
+      [anns, bobs, nobodys].sort(),
+    );
   });
 
   test("copy makes a new object, move keeps the id; only the starter sees the job", async () => {

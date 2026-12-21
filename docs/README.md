@@ -8,6 +8,7 @@ These are the pages of the convex-objects documentation, in reading order. They 
 - [What your app writes](what-your-app-writes.md): the `Objects` client, store declarations, the `credentials` query and the hooks.
 - [Buckets](get-started/buckets.md): the bucket, a scoped key and CORS on Amazon S3, R2, B2, MinIO and MaxIO.
 - [Convex file storage](get-started/convex-storage.md): a store on Convex's own file storage, and what it can't do.
+- [Your app's own file storage](get-started/app-storage.md): a store on the files your app already keeps, registered in place, and what the component never deletes there.
 
 ## Use the component
 
@@ -15,7 +16,7 @@ These are the pages of the convex-objects documentation, in reading order. They 
 - [Downloads](downloads.md): signed links, the ticking `at`, file names, batches and public URLs.
 - [Server-side work](server-side.md): `put`, `read`, `head` and `listProvider` from your actions.
 - [Copy and move](copy-and-move.md): copies and moves across stores and providers, and URL transfers.
-- [Adoption](adoption.md): registering what is already in a bucket, and finding drift.
+- [Adoption](adoption.md): registering what is already in a bucket or your app's own file storage, and finding drift.
 - [Bucket check](bucket-check.md): the read-only check of a store's set-up.
 - [Tenants and quotas](tenants-and-quotas.md): several customers in one deployment, keys across tenants, and limits.
 - [Housekeeping](housekeeping.md): expiry, deletes and tombstones, the sweep, and deleting a prefix.
@@ -38,16 +39,16 @@ These are the pages of the convex-objects documentation, in reading order. They 
 ## API reference
 
 - [API reference](reference/README.md): what is public, which `ctx` each method takes, and the entry format.
-- [Objects client](reference/objects-client.md): the `Objects` constructor and its options.
+- [Objects client](reference/objects-client.md): the `Objects` constructor and its options, `appStorage` among them.
 - [Stores](reference/stores.md): every field of a store declaration.
 - [Mounting](reference/mounting.md): `convex.config` and `ComponentApi`.
 - [Uploads](reference/uploads.md): `createUpload`, `uploadLinks`, `uploadTarget`, `completeUpload`, `replace`.
 - [Downloads](reference/downloads.md): `downloadUrl`, `downloadUrls`, `publicUrl`.
-- [The register](reference/register.md): `get`, `getByKey`, `list`, `listPrefix`, `usage`, `updateMetadata`, `delete`, `deleteMany`.
+- [The register](reference/register.md): `get`, `getByKey`, `list`, `listPrefix`, `usage`, `updateMetadata`, `register`, `forget`, `delete`, `deleteMany`.
 - [Server-side](reference/server-side.md): `put`, `read`, `head`, `listProvider`, `deletePrefix`.
 - [Jobs](reference/jobs.md): `copy`, `move`, `copyToUrl`, `restoreFromUrl`, `createFromUrl`, `adopt`, `reconcile`, `job`, `jobItems`.
 - [Bucket check](reference/check.md): `check`.
-- [Hooks and callbacks](reference/hooks.md): `credentials`, `onUploaded`, `onDeleted`, `envCredentials`, `credentialsArgs`.
+- [Hooks and callbacks](reference/hooks.md): `credentials`, `onUploaded`, `onDeleted`, `envCredentials`, `credentialsArgs`, `appStorageFunctions`.
 - [React](reference/react.md): `uploadTo`, `useUpload`, `useTimeBucket`.
 - [Types](reference/types.md): every exported type, `ObjectsError` and the validators.
 - [Testing](reference/testing.md): the `@sayedhfatimi/convex-objects/test` helper.

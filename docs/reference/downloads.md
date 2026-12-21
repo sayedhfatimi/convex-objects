@@ -29,7 +29,7 @@ A signed `GET` for one object. It works from a query, a mutation or an action; i
 - `link ttl must be a whole number of seconds, got`: `ttl` as a number is not a whole number of at least 1. A plain `Error`.
 - `invalid duration: "`: `ttl` as a string is not a duration. A plain `Error`, from the client.
 - `at must be a time in ms, got`: `at` is not a finite number. A plain `Error`.
-- `is not supported by this store`: the store can't serve what was asked, for any registered object, ready or not. The code is `CAPABILITY`, with `data.capability` naming it: `expiringLinks` for a `ttl` on Convex storage (`a download link that expires is not supported by this store (expiringLinks)`), or `responseOverrides` for a `filename` or `disposition` on a provider without response overrides, unless they match the object's own `Content-Disposition`.
+- `is not supported by this store`: the store can't serve what was asked, for any registered object, ready or not. The code is `CAPABILITY`, with `data.capability` naming it: `expiringLinks` for a `ttl` on Convex storage, the component's or your app's (`a download link that expires is not supported by this store (expiringLinks)`), or `responseOverrides` for a `filename` or `disposition` on a provider without response overrides, unless they match the object's own `Content-Disposition`.
 - `credentials callback failed`: your [`credentials`](hooks.md#credentials) query threw, or returned nothing usable for an S3 store (the other `CREDENTIALS` messages of [`createUpload`](uploads.md#createupload)). The code is `CREDENTIALS`.
 
 **Behaviour:**
@@ -38,7 +38,7 @@ A signed `GET` for one object. It works from a query, a mutation or an action; i
 - The link is signed for the five-minute bucket `at` falls in, and is valid for `ttl` plus five minutes from the start of that bucket: every call in one bucket returns the identical URL, valid for at least `ttl` from any moment in the bucket. `at` is clamped to within five minutes of the server's clock, so it shifts a link's validity window by at most five minutes either way: a link stays valid at most `ttl` plus ten minutes from the server's clock. A client clock more than five minutes off is corrected to that bound: its link can be valid up to five minutes less, or more, than `ttl` from the client's point of view.
 - The lifetime is capped at the provider's longest link (7 days on SigV4 providers). When `ttl` is within five minutes of that cap, the cap wins and the link may be valid up to five minutes less than `ttl`.
 - A subscribed query is not re-run as time passes, only when its arguments or the data it read change. Without a ticking `at` a link signed in a query is valid for `ttl` from when the query last ran, not from when the page reads it.
-- On Convex storage the link is the file's serving URL, which doesn't expire.
+- On Convex storage the link is the file's serving URL, which doesn't expire. On an `app` store it is exactly the string `ctx.storage.getUrl` gives your app for the file, so links your app published before registering it stay the same.
 - Without `responseOverrides`, a `filename` and `disposition` that produce exactly the object's own `Content-Disposition` (set at upload) are allowed, and the link serves that header as it is.
 - Credentials are asked for once per call, store and tenant, with the purpose `"download"`.
 

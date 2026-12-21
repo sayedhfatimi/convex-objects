@@ -232,7 +232,7 @@ Report uploads sent, so the component verifies them. It works from a mutation (a
 - `input` ([`CompleteUploadInput`](types.md#completeuploadinput)), required. Either one upload by `id`, with its `parts` or `storageId`, or many by `ids`:
   - `id` ([`ObjectId`](types.md#objectid)), optional. One upload, or a replacement, to report.
   - `parts` (`{ partNumber: number; etag: string }[]`), optional. With `id`, for a multipart upload: each part's number and the `ETag` its `PUT` answered. Required for a multipart upload, refused for any other.
-  - `storageId` (`string`), optional. With `id`, for Convex storage: the `storageId` the upload URL answered. Required on a Convex store, refused on an S3 store.
+  - `storageId` (`string`), optional. With `id`, for Convex storage (a `convex` or `app` store): the `storageId` the upload URL answered. Required there, refused on an S3 store.
   - `ids` (`ObjectId[]`), optional. Many single-`PUT` uploads, such as a worker's batch from `uploadLinks`.
 
 **Returns:** `Promise<void>`. Read the outcome with [`get`](register.md#get): the object becomes `ready` or `failed`.
@@ -245,9 +245,11 @@ Report uploads sent, so the component verifies them. It works from a mutation (a
 - `is not multipart: it takes no parts`: `parts` was given for a single-`PUT` upload. A plain `Error`.
 - `complete it with its storageId`: an upload to a Convex store was reported without `storageId`. A plain `Error`.
 - `a storageId is only for Convex stores`: `storageId` was given for an upload to an S3 store. A plain `Error`.
-- `no Convex file with id`: `storageId` names no file of the component. The code is `NOT_FOUND`.
+- `no Convex file with id`: on a `convex` store, `storageId` names no file of the component. The code is `NOT_FOUND`.
+- `no file with id `: on an `app` store, `storageId` names no file in your app's storage. The code is `NOT_FOUND`; the message reads `no file with id <storageId> in the app's storage`.
 - `was stored before upload`: the file was stored before the upload was created, so it can't be this upload's. The code is `KEY_INVALID`.
-- `is already registered in store`: another object, in any Convex store, already holds the file. The code is `KEY_TAKEN`.
+- `is already registered in store`: on a `convex` store, another object, in any `convex` store, already holds the file. The code is `KEY_TAKEN`.
+- `is already registered in an app store`: on an `app` store, another object, in any `app` store, already holds the file. The code is `KEY_TAKEN`.
 
 **Behaviour:**
 
@@ -255,6 +257,9 @@ Report uploads sent, so the component verifies them. It works from a mutation (a
 - For each upload the component joins a multipart upload's parts at the provider, then checks the object: it must exist, fit the store's `maxSize`, be stored with the declared type, and its real size must still fit the quota. It then becomes `ready` with its real size and ETag, and [`onUploaded`](hooks.md#onuploaded) runs. Otherwise its bytes are deleted from the provider, and it becomes `failed` with the reason in `failure`, its quota released. Its key is free again once its cleanup has run, which is once its upload link has expired unless the provider delete keeps failing; on an [`immutable`](stores.md#storesimmutable) store it stays taken.
 - A `PUT` retried after its first attempt landed gets HTTP 412 where the link signed `If-None-Match: *`; report the upload anyway, and the bytes that are there are verified.
 - An upload nobody reports is settled by the sweep when its `pendingTtl` runs out, with `completedBy: "sweep"` in the hook's event.
+- On an `app` store the file is your app's, and its storage id came from the caller: an upload or replacement that fails verification keeps its file, and its `failure` ends `; the file <storageId> was left in the app's storage`. A delete or expiry of the object before its verification leaves the file too ([What the component deletes in your storage](../get-started/app-storage.md#what-the-component-deletes-in-your-storage)).
+
+> **Warning: on an `app` store, `storageId` can claim any newer file.** The checks above (the file exists, was stored after the upload was created, and no object holds it) are all the component can see. Your app's storage also holds files your other code stored, so a caller who completes their own upload with the id of a newer file that no object holds claims that file, and may later delete it. Where your own code stored the file, call [`register`](register.md#register) instead, with the id `ctx.storage.store` returned.
 
 **Example:**
 

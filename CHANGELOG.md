@@ -4,11 +4,28 @@
 
 ### Added
 
-- A store provider `app`: files in the app's own Convex file storage, reached through the five internal functions `appStorageFunctions()` builds and the new `appStorage` option. This is the contract only; the behaviour lands in the commits that follow.
-  - `appStorageFunctions()`, `AppStorageApi`, `AppStorageHandles`, `FileMeta`, `vFileMeta` and `APP_CAPABILITIES` (`list` and `batchDelete` on top of Convex storage's capabilities).
-  - `register` and `forget` on `Objects`, and `forgotten` on `ObjectInfo`.
-  - `provider: "app"` in `ProviderName`; an `app` store needs an empty `keyPrefix`, no `cacheControl`, and the `appStorage` option (`new Objects` throws without it).
-  - Provider listings (`listProvider`, `server.list`) carry each item's `contentType` where the provider says it.
+- A store provider `app`: files in your app's own Convex file storage, registered where they are, their storage ids and `ctx.storage.getUrl` URLs unchanged. The component reaches that storage through five internal functions of your app, which `appStorageFunctions()` builds (`export const { uploadUrl, fileUrls, fileMeta, filePage, deleteFiles } = appStorageFunctions();` in one file), passed as the new `appStorage` option (`internal.<module>`). Experimental until it has run on Convex's cloud; its paths pass on a self-hosted backend in CI.
+  - An `app` store needs an empty `keyPrefix` and no `cacheControl`, and `new Objects` throws without the `appStorage` option. Its capabilities are `APP_CAPABILITIES`, exported: Convex storage's, with `list` and `batchDelete`. So uploads, downloads (the link is exactly the app's `getUrl` string; a `ttl` is `CAPABILITY expiringLinks`), `replace`, `put`, `read`, `head`, copies and moves both ways, URL transfers, quotas, tenants, expiry, deletes and the bucket check work on it, and so do `adopt`, `reconcile` (with an empty prefix) and `listProvider`. A move between two `app` stores copies the bytes to a new storage id.
+  - `adopt` and `reconcile` on an `app` store list the app's storage in creation order, then check the register for files that are gone in a second pass. They skip, and count in `progress.skipped`, files created since the oldest upload or replacement still waiting for its file's id began, which that upload may yet claim; a later run takes them.
+  - The component deletes a file in the app's storage only when told to (`delete`, `deleteMany`, `deletePrefix`, expiry, the previous version after a verified `replace`, a `move`'s source) or when it wrote the file itself and couldn't record it. A file a caller named with `completeUpload` and nobody verified is never deleted: a failed upload or replacement keeps it, its `failure` ending `; the file <id> was left in the app's storage`, and so does a delete or expiry before verification. There is no sweep of the app's storage.
+  - Every `app` store of a mount shares one key space: a storage id is held by at most one object across them, so `completeUpload`, `register`, adoption, copies, `put` and URL transfers into an `app` store refuse (`KEY_TAKEN`) or skip a file another object holds.
+- `register(ctx, { store, key, owner, tenant?, metadata?, expiresAt? })`, from a mutation or an action, on `app` stores only (`CAPABILITY register` elsewhere): registers a file already in the app's storage under its storage id as a `ready` object (`origin: "adopted"`), with the file's own size, `sha256` and type. It refuses, before writing anything and without deleting the file, a missing file (`NOT_FOUND`), one another object holds (`KEY_TAKEN`), and one over the store's `maxSize`, outside its `accept` or over its quota. No `onUploaded`, and no `expireAfter`: only an explicit `expiresAt`.
+- `forget(ctx, ref)`, from a mutation or an action, on every store: a `ready` object becomes a tombstone without any provider delete, its quota released and no `onDeleted`; `ObjectInfo.forgotten` is `true` on such a tombstone. Refused (`NOT_READY`) while the object is `pending`, `deleting`, being replaced or having its type changed, and while a failed object's cleanup is still owed. An unknown ref is `NOT_FOUND`; a tombstone is left alone.
+- Exported: `appStorageFunctions`, `APP_CAPABILITIES`, and the types `AppStorageApi`, `AppStorageHandles`, `FileMeta`, `RegisterInput`, with the validator `vFileMeta`.
+- Docs: a new page, Your app's own file storage (`docs/get-started/app-storage.md`), and app storage on Adoption, Security, Housekeeping, Capabilities and the reference.
+
+### Changed
+
+- Provider listings (`listProvider`, and the listing `adopt` and `reconcile` read) may carry each item's `contentType` where the provider gives one: an `app` store's files do, S3 listings don't. The item type gains the optional field.
+- The bucket check on Convex storage (`convex` stores too) reads `cors` as `not applicable: Convex file storage`, with no fix, where it passed with a note to check the rule in a dashboard. A probe file left by a failed delete is named by its storage id, with a fix that says where in the Convex dashboard to delete it, instead of a bucket path and Object Lock advice.
+- New schema fields and an index, written only by the features above: `forgotten` on objects, `replacing.callerNamed`, `phase` on jobs, `appStorage` in a store's recorded config, and the index `by_store_replacing_started` on `objects` (one more index entry per write of an object).
+
+### Notes
+
+- **On an `app` store, `completeUpload`'s `storageId` comes from the caller.** The component checks that the file exists, was stored after the upload was created, and that no object holds it, but your app's storage also holds files your other code stored: a caller who completes their own upload with the id of a newer file that no object holds claims it, and could later delete it. Where your own code stored the file, call `register` with the id `ctx.storage.store` returned.
+- **One mount per app's storage.** Declare `app` stores in one mount of the component only. Two mounts keep separate registers, so each could register, and delete, the same file.
+- Keep the module that mounts `appStorageFunctions()` at its path: background work calls the functions through the handles recorded with each object's configuration, as it calls the `credentials` query.
+- Downgrading: once 0.4.0 has recorded an `app` store's configuration, made a `forget` tombstone, completed a replacement on an `app` store, or adopted or reconciled an `app` store, 0.3.3's schema no longer validates those rows (`provider: "app"`, `appStorage`, `forgotten`, `callerNamed`, `phase`), so a deploy of 0.3.3 over that data fails its schema check. Upgrade only once you mean to stay.
 
 ## 0.3.3 — 2026-12-17
 

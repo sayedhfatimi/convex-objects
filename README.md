@@ -30,6 +30,7 @@ Guides: [profile pictures, large video uploads, and a worker writing many files]
 - **Server-side work.** `put` a small object, `read` a range, `head`, list the bucket, from your actions.
 - **Copy and move across providers**, as jobs that stream large objects in resumable parts; a copy or a move of one object can go to an exact key with its own content type. A move keeps each object's id, so changing provider is a data job, not a code change.
 - **Adoption.** Register what is already in a bucket, and find objects the bucket has lost.
+- **Your app's own file storage.** An `app` store registers the files your app already keeps with `ctx.storage` where they are, storage ids and URLs unchanged, and deletes one only when told to (experimental until its cloud run).
 - **A bucket check** that says what to fix in the provider's dashboard: credentials, the bucket, write, read, delete, the clock, CORS.
 - **Tenants, quotas and expiry**, with tombstones and a sweep that completes uploads a worker never reported.
 - **Hooks**: `onUploaded` and `onDeleted` run your mutations.
@@ -156,7 +157,7 @@ export function FileLink({ id }: { id: string }) {
 
 The documentation is at [convex-objects.dev](https://convex-objects.dev), built from [`docs/`](https://github.com/sayedhfatimi/convex-objects/tree/main/docs) at each release.
 
-- [Get started](https://convex-objects.dev/get-started/): install, one store, a first upload and download; buckets on each provider; Convex file storage.
+- [Get started](https://convex-objects.dev/get-started/): install, one store, a first upload and download; buckets on each provider; Convex file storage; your app's own file storage.
 - [Guides](https://convex-objects.dev/guides/): profile pictures, video uploads, and worker outputs.
 - [Uploads](https://convex-objects.dev/uploads/), [Downloads](https://convex-objects.dev/downloads/), [Server-side work](https://convex-objects.dev/server-side/), [Copy and move](https://convex-objects.dev/copy-and-move/), [Adoption](https://convex-objects.dev/adoption/), [Tenants and quotas](https://convex-objects.dev/tenants-and-quotas/), [Housekeeping](https://convex-objects.dev/housekeeping/).
 - [Capabilities](https://convex-objects.dev/providers/): every provider preset, and what each can do.
@@ -170,7 +171,7 @@ The documentation is at [convex-objects.dev](https://convex-objects.dev), built 
 - `bun install`
 - `bun run check` runs Biome, `tsc --noEmit` for `src`, `example/convex`, `example/web` and `example/scripts`, and the vitest suite (`vitest run --typecheck`), which includes checks that every code sample in these docs is copied from a type-checked file.
 - `bun run test:integration` runs the provider suite and the component end to end (`convex-test` with the real S3 adapter: uploads, the sweep, copies between the two servers including one of 300 MiB, adoption, the bucket check) against real S3-compatible servers: start local MinIO and MaxIO with `scripts/s3-up.sh` and export the `S3_TEST_TARGETS` line it prints.
-- `example/scripts/backend-probes.ts` checks the component on a real self-hosted Convex backend: links signed in a mutation and a query, Convex storage uploads and ranged reads, 200 MiB streamed from MinIO into Convex storage, a `plainPut` upload and a copy to an exact key on MinIO, moves keeping their ids, `redirect: "manual"`, the orphan sweep's index, mutation and query timings for full batches, the register's key order, and an export with file storage. `scripts/convex-up.sh` starts the backend on the `co-net` docker network, which `CO_NETWORK=co-net scripts/s3-up.sh` puts MinIO and MaxIO on; the script's header has the steps.
+- `example/scripts/backend-probes.ts` checks the component on a real self-hosted Convex backend: links signed in a mutation and a query, Convex storage uploads and ranged reads, uploads, links and listing on an `app` store, 200 MiB streamed from MinIO into Convex storage, a `plainPut` upload and a copy to an exact key on MinIO, moves keeping their ids, `redirect: "manual"`, the orphan sweep's index, mutation and query timings for full batches, the register's key order, and an export with file storage. `scripts/convex-up.sh` starts the backend on the `co-net` docker network, which `CO_NETWORK=co-net scripts/s3-up.sh` puts MinIO and MaxIO on; the script's header has the steps.
 - CI runs both on every PR (the `integration` and `backend` jobs). The containers are pinned by digest: MinIO `cgr.dev/chainguard/minio@sha256:b76ffa2ab2e8ce1e2616995370c6c512c8acca40643f3c4240be6b1a67ae504c`, MaxIO `ghcr.io/coollabsio/maxio@sha256:2e7fc2a32d66fb31c44ce366e8a289218d3c38fcbe25bd6fa575b4df7c0e0272` and the Convex backend `ghcr.io/convex/convex-backend@sha256:2b4141b902e6557e4f238f0dd40d2cd5ab77f5094995d4d0339570a186549bf4` (built 2026-11-30).
 - `bun run build` emits `dist`.
 - `bun run build:codegen` regenerates `src/component/_generated`, then builds. It needs a Convex deployment, so run it locally against a local deployment after you change a component function. `bunx convex codegen` does the same for the example app's `example/convex/_generated`. The generated files are committed, and CI relies on them.

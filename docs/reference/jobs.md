@@ -57,7 +57,8 @@ Start copying one object, or every registered object under a prefix, to a store,
 - A prefix copy reads the register under the prefix, 100 objects a page, and copies each `ready` one of its tenant. It never takes an object twice: one the app renames (a [`move`](#move) to a key) into the part of the prefix not read yet is not taken again, and one renamed into the part already read is not taken at all. A prefix move does the same. An item that fails (over a limit, a refused type, a source replaced mid-copy or having its content type changed) is recorded in [`jobItems`](#jobitems) and the job carries on.
 - Same provider and same access key: the provider copies server-side, with no bytes through Convex. Otherwise the bytes stream through an action, never held in memory: in one `PUT` up to the destination store's [`streamCopyMax`](stores.md#storesstreamcopymax), past it as a multipart upload, one part per step, resuming after a failure without re-sending finished parts.
 - Every copy pins its source with `If-Match` on the ETag it started from, so a source replaced while it is copied fails that item rather than mixing two versions.
-- Convex storage works as a source and as a destination. On a self-hosted backend this needs `CONVEX_CLOUD_ORIGIN` reachable from inside the backend.
+- Convex storage, the component's or your app's, works as a source and as a destination. On a self-hosted backend this needs `CONVEX_CLOUD_ORIGIN` reachable from inside the backend.
+- Into an `app` store the bytes are written to a new file of your app's storage, whose storage id becomes the copy's key, between two `app` stores too. An item whose new file another object came to hold before the copy recorded it (a caller completed an upload with that storage id) fails with `KEY_TAKEN`, and the file is left to that object.
 
 **Example:**
 
@@ -110,6 +111,7 @@ Start moving one object, or every registered object under a prefix, to a store, 
 - With `to.key`, the object is repointed to that key (and to `to.contentType`, if given). A move to an exact key registers its destination at the call, as a `copy` with `to.key` does, so a key taken or a quota used up throws there and no job starts. An object at a key the component chose takes the key your app chose, and a later [`replace`](uploads.md#replace) overwrites it in place.
 - A move fires no hooks: the object is the same, in a new place. The row it leaves at the source is hidden from every read and purged once the source bytes are cleaned up, and runs no `onDeleted`.
 - Under a quota, a move within one store counts the object twice until it finishes.
+- A move between two `app` stores copies the bytes too: the object's key becomes the new file's storage id, and the source file is deleted once the object is repointed.
 - To change provider for a whole store, move every object under the prefix `""`.
 
 **Example:**
@@ -207,6 +209,7 @@ Refill an object's bytes from a URL, such as a backup's signed `GET`, keeping it
 - `bytes is over store "`: the length is over the store's `maxSize` or the provider's single-upload limit. The code is `TOO_LARGE`.
 - `'s quota of`: the new size would take the owner or the tenant over a quota. The code is `QUOTA`.
 - `the object changed while it was restored`: a replace started on the object during the restore, or a type change completed between its start and its write. The code is `NOT_READY`.
+- `is held by another object`: on an `app` store, another object came to hold the file the restore wrote before it could be recorded (a caller completed an upload with the new file's storage id). The code is `KEY_TAKEN`; the object stays `ready` on its previous file, and the new file is left to the object that holds it.
 - `nothing was found at the destination`: after the write, the provider held nothing at the key. The code is `PROVIDER`. Bytes of another length or type fail the same way, with the reason as the message.
 
 **Behaviour:**
@@ -259,6 +262,7 @@ Register a new object and fill it from a URL. It needs an action, runs inline, a
 - `could not be reached on`: the request failed before an answer. The code is `PROVIDER`.
 - `bytes is over store "`: the length is over the store's `maxSize` or the provider's single-upload limit. The code is `TOO_LARGE`.
 - `nothing was found at the destination`: after the write, the provider held nothing at the key. The code is `PROVIDER`. Bytes of another length or type fail the same way, with the reason as the message.
+- `is held by another object`: on an `app` store, another object came to hold the file this call wrote before the call could record it (a caller completed an upload with the new file's storage id). The code is `KEY_TAKEN`; the object is `failed`, and the file is left to the object that holds it.
 
 **Behaviour:**
 
@@ -315,19 +319,21 @@ Register the objects already in a store under a prefix, as a job. It works from 
 **Errors:**
 
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
-- `is not supported by this store`: the store is on Convex storage, which can't list. The code is `CAPABILITY`; the message reads `adopting objects is not supported by this store (list)`.
+- `is not supported by this store`: the store is on the component's own Convex storage, which can't list. The code is `CAPABILITY`; the message reads `adopting objects is not supported by this store (list)`.
 - `invalid prefix: not well-formed`: `prefix` holds a lone surrogate (it is not well-formed Unicode), which no key may hold. The code is `KEY_INVALID`.
 - `invalid prefix: "`: `prefix` is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
+- `which has no key prefixes: list it with an empty prefix`: the store is an `app` store and `prefix` is not `""`. The code is `KEY_INVALID`; no job is created.
 
 **Behaviour:**
 
 - The provider is listed a page of 1000 keys at a time and merged with the register. Each key not yet registered becomes a `ready` object with `origin: "adopted"`: its key exactly as listed, the listing's size and ETag, `readyAt` its last-modified time, counted in the store's quota. Nothing is copied or renamed, and no hook runs.
-- An adopted object has no `contentType`, because a listing doesn't return one. Set it with [`updateMetadata`](register.md#updatemetadata).
+- An adopted object in an S3 store has no `contentType`, because a listing doesn't return one. Set it with [`updateMetadata`](register.md#updatemetadata). On an `app` store it keeps the file's own type.
 - Skipped and counted in `progress.skipped`: keys the register can't take (a folder placeholder such as `dir/`, an empty segment), keys the owner query maps to `null`, keys a delete still holds, and on an [`immutable`](stores.md#storesimmutable) store keys anything was ever registered at.
 - Registered objects of `tenant` under the prefix that the provider no longer has become `missing` items in [`jobItems`](#jobitems).
 - A second run registers nothing new, so it is safe to repeat. An owner query that answers a list of another length than its keys fails the job: its `error` reads `the owner query must answer one owner (a string, or null to skip the key) per key: asked for <n>`. So does an answer for a key that is not a string, an `AdoptOwner` (no other field) or `null`: its `error` reads `the owner query's answer for key "<key>" is not an owner: <what is wrong>`, naming the field at fault.
 - An owner query's `AdoptOwner` answer sets that key's tenant, for the object and for the quota it is counted in: its `tenant`, or none for `tenant: null`. Left out, the key takes the job's `tenant`.
 - Tenants per key assume one bucket the tenants share: the job lists the provider with the job `tenant`'s credentials, whatever tenant each key gets. The `missing` report still covers only the job's `tenant`.
+- On an `app` store the job lists your app's whole file storage, in creation order, and then reads the store's register 250 objects at a time for files that are gone, its `missing` pass. A file any `app` store's object holds is left alone. A file created at or after the start of the oldest upload or replacement of any `app` store still waiting for its file's id is skipped and counted in `progress.skipped`, since that upload may yet claim it; a later run takes it. A fixed `owner` registers every other file of your storage into the store: answer `null` from an owner query for the files that aren't its own. See [Your app's own file storage](../adoption.md#your-apps-own-file-storage).
 
 **Example:**
 
@@ -367,13 +373,14 @@ Report the drift between a prefix in a store and the register, as a job that wri
 **Errors:**
 
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
-- `is not supported by this store`: the store is on Convex storage, which can't list. The code is `CAPABILITY`; the message reads `reconciling the register is not supported by this store (list)`.
+- `is not supported by this store`: the store is on the component's own Convex storage, which can't list. The code is `CAPABILITY`; the message reads `reconciling the register is not supported by this store (list)`.
 - `invalid prefix: not well-formed`: `prefix` holds a lone surrogate (it is not well-formed Unicode), which no key may hold. The code is `KEY_INVALID`.
 - `invalid prefix: "`: `prefix` is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
+- `which has no key prefixes: list it with an empty prefix`: the store is an `app` store and `prefix` is not `""`. The code is `KEY_INVALID`; no job is created.
 
 **Behaviour:**
 
-- Keys adoption would register are counted in `progress.objects`, and keys it would skip in `progress.skipped`.
+- Keys adoption would register are counted in `progress.objects`, and keys it would skip in `progress.skipped`. On an `app` store, `progress.objects` counts the files of your app's storage that no `app` store holds and adoption would take.
 - Registered objects of the `tenant` passed whose bytes the provider no longer has become `missing` items in [`jobItems`](#jobitems). Run it once per tenant to cover them all. What to do about a missing object (delete it, restore it with [`restoreFromUrl`](#restorefromurl)) is your app's call.
 
 **Example:**

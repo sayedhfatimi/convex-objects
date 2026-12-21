@@ -50,6 +50,6 @@ The `cors` step requires the headers browser uploads to that store send: `conten
 - **On R2**, only an admin token may read CORS; the bucket-scoped token with Object Read & Write that [Buckets](get-started/buckets.md#cloudflare-r2) prescribes may not. Its `AccessDenied` passes the step, as on B2, with a note to check the rule under the bucket's **Settings → CORS policy**, and a `fix` holding the policy to paste. An admin token's read is checked as on Amazon S3.
 - **A missing R2 bucket** answers a bucket-scoped token with `AccessDenied`, not `NoSuchBucket`, so on R2 the `bucket` step's fix names both causes: create the bucket, or scope the token to it.
 - **MinIO** keeps CORS for the whole server rather than per bucket, so the step reports "no CORS rules" even when browser uploads work ([Buckets](get-started/buckets.md#minio)).
-- **Convex storage** has no bucket, key or CORS; the check still writes, reads and deletes its probe file there.
+- **Convex storage**, the component's or your app's, has no bucket, key or CORS: those steps pass as not needed or not applicable. The check still writes, reads and deletes its probe file there, named by its storage id. On an `app` store, the `bucket` step lists your app's storage through the functions [`appStorageFunctions`](reference/hooks.md#appstoragefunctions) builds, and fails when they can't be reached.
 
 With no origins, the `cors` step is skipped and passes. [Buckets](get-started/buckets.md) has the rule to set for each provider.
