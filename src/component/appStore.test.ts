@@ -2,7 +2,17 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as appStorageModule from "../../test/app/appStorage.js";
 import { resetScript, script } from "../../test/app/script.js";
-import { HOUR, minio, NOW, type Row, setup } from "../../test/harness.js";
+import {
+  app,
+  appFiles,
+  complete,
+  createIn,
+  readyIn,
+  serveConvexStorage,
+  storeInApp,
+  storeInComponent,
+} from "../../test/appFiles.js";
+import { HOUR, minio, NOW, setup } from "../../test/harness.js";
 import { resetAdapters } from "../providers/registry.js";
 import type { ObjectId } from "../shared/types.js";
 
@@ -18,73 +28,7 @@ afterEach(() => {
   resetAdapters();
 });
 
-const app = { provider: "app" as const };
-
 type Harness = ReturnType<typeof setup>;
-
-type AppCtx = {
-  db: { system: { query(table: "_storage"): { collect(): Promise<Row[]> } } };
-  storage: {
-    store(blob: Blob): Promise<string>;
-    get(id: string): Promise<Blob | null>;
-    getUrl(id: string): Promise<string | null>;
-  };
-};
-
-/**
- * Runs `fn` in the app, even when called from inside a component's
- * function: `t.run` runs in the caller's component, so a `fetch` stub the
- * component's action calls names the app (the root component) explicitly.
- */
-const inApp = <T>(h: Harness, fn: (ctx: AppCtx) => Promise<T>) =>
-  (
-    h.t as unknown as {
-      runInComponent(path: string, fn: (ctx: AppCtx) => Promise<T>): Promise<T>;
-    }
-  ).runInComponent("", fn);
-
-/** The app's own `_storage` rows. */
-const appFiles = (h: Harness) =>
-  h.t.run(
-    async (ctx) =>
-      (await ctx.db.system.query("_storage").collect()) as unknown as Row[],
-  );
-
-/** A file stored in the app's own storage, as the browser's POST to its upload URL would. */
-const storeInApp = (h: Harness, body: string, type = "text/plain") =>
-  h.t.run((ctx) => ctx.storage.store(new Blob([body], { type })));
-
-/** A file stored in the component's own storage. */
-const storeInComponent = (h: Harness, body: string, type = "text/plain") =>
-  h.inComponent<string>((ctx) => ctx.storage.store(new Blob([body], { type })));
-
-/** A `pending` upload in `store`, made from a mutation. */
-const createIn = (h: Harness, store: string, size = 5) =>
-  h.t.run((ctx) =>
-    h.objects.createUpload(ctx, {
-      store,
-      owner: "user_1",
-      contentType: "text/plain",
-      size,
-    }),
-  );
-
-const complete = (h: Harness, id: ObjectId, storageId: string) =>
-  h.t.run((ctx) => h.objects.completeUpload(ctx, { id, storageId }));
-
-/** A `ready` object in `store` whose file was stored by `put` (the app's or the component's storage). */
-async function readyIn(
-  h: Harness,
-  store: string,
-  body: string,
-  put: (h: Harness, body: string) => Promise<string>,
-) {
-  const { id } = await createIn(h, store, body.length);
-  const storageId = await put(h, body);
-  await complete(h, id, storageId);
-  await h.settle();
-  return { id, storageId };
-}
 
 describe("an app store", () => {
   test("createUpload from a mutation returns the app's upload URL, without credentials or the orphan sweep", async () => {
@@ -99,7 +43,7 @@ describe("an app store", () => {
 
   test("a stored file completed by its id is verified ready, keyed by that id", async () => {
     const h = setup({ files: app });
-    const { id, storageId } = await readyIn(h, "files", "hello", storeInApp);
+    const { id, storageId } = await readyIn(h, "files", "hello");
     const [file] = await appFiles(h);
     expect(await h.row(id)).toMatchObject({
       status: "ready",
@@ -113,7 +57,7 @@ describe("an app store", () => {
 
   test("downloadUrl is the app's own serving URL for the file; a ttl is CAPABILITY expiringLinks", async () => {
     const h = setup({ files: app });
-    const { id, storageId } = await readyIn(h, "files", "hello", storeInApp);
+    const { id, storageId } = await readyIn(h, "files", "hello");
     const own = await h.t.run((ctx) => ctx.storage.getUrl(storageId));
     expect(own).toEqual(expect.any(String));
     expect(await h.t.run((ctx) => h.objects.downloadUrl(ctx, id))).toBe(own);
@@ -136,11 +80,11 @@ describe("an app store", () => {
       media: { provider: "convex" },
       files: minio,
     });
-    const a1 = await readyIn(h, "a", "one", storeInApp);
-    const a2 = await readyIn(h, "a", "two", storeInApp);
-    const gone = await readyIn(h, "a", "gone", storeInApp);
-    const b1 = await readyIn(h, "b", "three", storeInApp);
-    const m1 = await readyIn(h, "media", "four", storeInComponent);
+    const a1 = await readyIn(h, "a", "one");
+    const a2 = await readyIn(h, "a", "two");
+    const gone = await readyIn(h, "a", "gone");
+    const b1 = await readyIn(h, "b", "three");
+    const m1 = await readyIn(h, "media", "four", { put: storeInComponent });
     const s1 = await h.ready({ size: 4 }, "five");
     await h.t.run((ctx) => ctx.storage.delete(gone.storageId as never));
     const own = async (storageId: string) =>
@@ -193,7 +137,7 @@ describe("an app store", () => {
     });
 
     const other = await createIn(h, "b");
-    const held = await readyIn(h, "a", "hello", storeInApp);
+    const held = await readyIn(h, "a", "hello");
     await expect(complete(h, other.id, held.storageId)).rejects.toMatchObject({
       data: { code: "KEY_TAKEN" },
     });
@@ -273,37 +217,11 @@ describe("an app store", () => {
   test("check passes, probing with a file it reads and deletes by its storage id", async () => {
     const h = setup({ files: app });
     const posted: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (init?.method === "POST") {
-          const type = new Headers(init.headers).get("content-type") ?? "";
-          const bytes = await new Response(init.body as BodyInit).blob();
-          const storageId = await inApp(h, (ctx) =>
-            ctx.storage.store(new Blob([bytes], { type })),
-          );
-          posted.push(storageId);
-          return Response.json({ storageId });
-        }
-        const files = await inApp(h, (ctx) =>
-          ctx.db.system.query("_storage").collect(),
-        );
-        for (const f of files) {
-          const served = await inApp(h, (ctx) => ctx.storage.getUrl(f._id));
-          if (served === url) {
-            // A function returns bytes, not a Blob.
-            const bytes = await inApp(
-              h,
-              async (ctx) =>
-                await (await ctx.storage.get(f._id))?.arrayBuffer(),
-            );
-            return new Response(bytes);
-          }
-        }
-        return new Response(null, { status: 404 });
+    serveConvexStorage(h, {
+      posted: async (storageId) => {
+        posted.push(storageId);
       },
-    );
+    });
     const report = await h.t.action((ctx) =>
       h.objects.check(ctx, { store: "files", origins: [] }),
     );
@@ -482,13 +400,13 @@ describe("register", () => {
 
   test("a key held in another app store, or by an open replacement, is KEY_TAKEN", async () => {
     const h = setup({ files: app, other: app });
-    const { storageId } = await readyIn(h, "files", "hello", storeInApp);
+    const { storageId } = await readyIn(h, "files", "hello");
     await expect(
       reg(h, { store: "other", key: storageId }),
     ).rejects.toMatchObject({ data: { code: "KEY_TAKEN" } });
 
     // An open replacement's key: its file was reported and is being verified.
-    const { id } = await readyIn(h, "files", "first", storeInApp);
+    const { id } = await readyIn(h, "files", "first");
     const { id: same } = await h.t.run((ctx) =>
       h.objects.replace(ctx, id, { contentType: "text/plain", size: 6 }),
     );
