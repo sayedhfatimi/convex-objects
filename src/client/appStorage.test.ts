@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { describe, expect, test } from "vitest";
 import appSchema from "../../test/app/schema.js";
 import { appStorage } from "../../test/harness.js";
+import { appStorageFunctions } from "./appStorage.js";
 
 const appModules = import.meta.glob("../../test/app/**/*.*s");
 
@@ -115,5 +116,61 @@ describe("the app functions, mounted in a module of the app", () => {
     await expect(t.mutation(appStorage.deleteFiles, { ids })).rejects.toThrow(
       /at most 100/,
     );
+  });
+});
+
+describe("a real backend's null content type", () => {
+  // A real backend gives a file stored without a type `contentType: null`
+  // (convex-test leaves it out), which the functions' own `returns`
+  // validators would refuse; both answer "no type" by leaving the field out.
+  const row = {
+    _id: "file-1",
+    _creationTime: 7,
+    size: 3,
+    sha256: "abc",
+    contentType: null,
+  };
+  const ctx = {
+    db: {
+      system: {
+        normalizeId: (_t: string, id: string) => id,
+        get: async () => row,
+        query: () => ({
+          order: () => ({
+            paginate: async () => ({
+              page: [row],
+              isDone: true,
+              continueCursor: "",
+            }),
+          }),
+        }),
+      },
+    },
+  };
+  const handler = (fn: unknown) =>
+    (
+      fn as {
+        _handler: (c: unknown, a: unknown) => Promise<unknown>;
+      }
+    )._handler;
+
+  test("fileMeta leaves the type out", async () => {
+    const out = (await handler(appStorageFunctions().fileMeta)(ctx, {
+      ids: ["file-1"],
+    })) as Record<string, unknown>[];
+    expect(out[0]).toEqual({ size: 3, sha256: "abc", creationTime: 7 });
+  });
+
+  test("filePage leaves the type out", async () => {
+    const out = (await handler(appStorageFunctions().filePage)(ctx, {
+      cursor: null,
+      numItems: 10,
+    })) as { files: Record<string, unknown>[] };
+    expect(out.files[0]).toEqual({
+      id: "file-1",
+      size: 3,
+      sha256: "abc",
+      creationTime: 7,
+    });
   });
 });
