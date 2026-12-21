@@ -168,13 +168,14 @@ Your app's storage holds files the register has never seen, so the component del
 - a registered file (an upload it verified, a file you registered or adopted) on [`delete`](../reference/register.md#delete), [`deleteMany`](../reference/register.md#deletemany), [`deletePrefix`](../reference/server-side.md#deleteprefix) and expiry;
 - the previous version of an object once a [`replace`](../reference/uploads.md#replace) of it is verified;
 - a [`move`](../reference/jobs.md#move)'s source, once the object is repointed;
-- a file it wrote itself ([`put`](../reference/server-side.md#put), a copy or move into the store, a URL transfer) that it then couldn't record, or that failed verification.
+- a file it wrote itself ([`put`](../reference/server-side.md#put), a copy or move into the store, a URL transfer) that it then couldn't record, or that failed verification;
+- the [bucket check](../reference/check.md#check)'s probe file, which it writes, reads back and deletes.
 
 It never deletes:
 
 - a file a caller named with `completeUpload` that was never verified: when its upload or replacement fails verification, the object's `failure` ends `; the file <id> was left in the app's storage`, and a delete or expiry of the object while it awaits verification leaves the file too;
 - a file another object of any `app` store holds;
-- a file no object holds. There is no sweep of your storage, as there is of the component's own ([Housekeeping](../housekeeping.md#uploads-nobody-finished)).
+- a file no object holds that the component didn't write. There is no sweep of your storage, as there is of the component's own ([Housekeeping](../housekeeping.md#uploads-nobody-finished)).
 
 A file the component wrote is lost to a crash between its write and its delete, as on any provider.
 
