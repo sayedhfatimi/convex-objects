@@ -207,7 +207,8 @@ immutable?: boolean;
 Whether the store's objects never change under their key, for files a CDN caches for good.
 
 - Default `false`.
-- When `true`, a key is taken for good once anything registered it, a tombstone or a failed upload included, and after their rows are purged (`KEY_TAKEN`); `replace`, a `put` to a registered key and a content-type change through `updateMetadata` throw `IMMUTABLE`.
+- When `true`, a key is taken once anything registered it, a tombstone or a failed upload included (`KEY_TAKEN`); `replace`, a `put` to a registered key and a content-type change through `updateMetadata` throw `IMMUTABLE`.
+- On a store whose keys your app chooses (an S3 store) the key stays taken for good, after those rows are purged too. On Convex storage (`convex` and `app` stores) it stays taken while a row is kept at it, a tombstone included; once the last is purged, only the same file can be registered again, since Convex never reuses a storage id and a stored file never changes.
 
 ## `stores.quota`
 

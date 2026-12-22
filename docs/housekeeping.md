@@ -81,7 +81,7 @@ The object becomes `deleting` at once, so it gets no more links, and the provide
 
 [`forget`](reference/register.md#forget) is the other way out of the register: the object becomes a tombstone at once (`forgotten: true`) and its quota is released. `forget` itself deletes nothing of the object's file, so no `onDeleted` runs; strays the object already owed (such as a previous version a verified `replace` queued for deletion) are still cleaned. It is for an object registered by mistake, or whose file your app deleted itself, on an `app` or S3 store. On a `convex` store the file stays in the component's own storage, where the orphan sweep may delete it and nothing can register it again.
 
-Tombstones stay listable for the store's [`tombstoneRetention`](reference/stores.md#storestombstoneretention) (30 days by default), so your app can see what was removed and when, and are then purged. A failed upload is kept the same way once its stray bytes are cleaned up, a cleanup that starts as soon as it fails. On an [`immutable`](reference/stores.md#storesimmutable) store the key stays taken after the purge.
+Tombstones stay listable for the store's [`tombstoneRetention`](reference/stores.md#storestombstoneretention) (30 days by default), so your app can see what was removed and when, and are then purged. A failed upload is kept the same way once its stray bytes are cleaned up, a cleanup that starts as soon as it fails. On an [`immutable`](reference/stores.md#storesimmutable) store whose keys your app chooses (an S3 store) the key stays taken after the purge; on Convex storage (`convex` and `app` stores) only the same file can be registered at it again.
 
 ## Uploads nobody finished
 
