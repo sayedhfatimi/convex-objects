@@ -11,7 +11,12 @@ import {
   type MutationCtx,
   mutation,
 } from "../_generated/server.js";
-import { type NamedStore, recordConfig, storeOf } from "../config.js";
+import {
+  assertWholeStore,
+  type NamedStore,
+  recordConfig,
+  storeOf,
+} from "../config.js";
 import { resolveRef } from "../queries.js";
 import { refuseWhileRetyping } from "../uploadChecks.js";
 import { insertPending, type PendingInput } from "../uploads.js";
@@ -314,10 +319,15 @@ export const copy = mutation({
       ...(owner === undefined ? {} : { owner }),
     };
     if (isPrefix(from)) {
-      storeOf(config, from.store);
+      const source = storeOf(config, from.store);
       // Any prefix may be copied (`""` is the whole store), but not one
       // with a lone surrogate: the register's range would be malformed.
       assertWellFormedPrefix(from.prefix);
+      assertWholeStore(
+        source,
+        from.prefix,
+        `a prefix ${kind} takes only the empty prefix, every object`,
+      );
       // Destination keys inside the source range would be read again by a
       // later page, and copied again.
       if (from.store === to.store && rereads(from.prefix, to, dest)) {

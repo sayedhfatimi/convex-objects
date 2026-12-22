@@ -178,7 +178,7 @@ One page of what the provider holds under a prefix, registered or not. It needs 
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
 - `invalid prefix: not well-formed`: `prefix` holds a lone surrogate (it is not well-formed Unicode), which no key may hold. The code is `KEY_INVALID`.
 - `invalid prefix: "`: `prefix` is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
-- `which has no key prefixes: list it with an empty prefix`: the store is an `app` store and `prefix` is not `""`. The code is `KEY_INVALID`.
+- `list it with an empty prefix`: the store is an `app` store and `prefix` is not `""`. The code is `KEY_INVALID`; the message reads `invalid prefix: store "<store>" is on the app's storage, which has no key prefixes: list it with an empty prefix`.
 - `limit must be a whole number from 1 to`: `limit` is out of range. A plain `Error`.
 - `is not supported by this store`: the store is on the component's own Convex storage (`provider: "convex"`), which can't list. The code is `CAPABILITY`, with `data.capability` `list`.
 - `credentials callback failed`: as for `read`. The code is `CREDENTIALS`.
@@ -229,6 +229,7 @@ Delete every registered object under a prefix whose tenant is the one passed, as
 - `unknown store "`: `store` is not declared. The code is `NOT_FOUND`.
 - `invalid prefix: not well-formed`: `prefix` holds a lone surrogate (it is not well-formed Unicode), which no key may hold. The code is `KEY_INVALID`.
 - `invalid prefix: "`: `prefix` is not under the store's `keyPrefix`. The code is `KEY_INVALID`.
+- `deletePrefix takes only the empty prefix, every object`: the store is an `app` store and `prefix` is not `""`: storage ids have no prefixes. The code is `KEY_INVALID`; the message reads `invalid prefix: store "<store>" is on the app's storage, which has no key prefixes: deletePrefix takes only the empty prefix, every object`, and no job is created.
 
 **Behaviour:**
 
