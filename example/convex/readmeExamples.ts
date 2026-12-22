@@ -144,13 +144,14 @@ export const records: StoreInput = {
 /** Photos in your app's own file storage: the files and their storage ids stay your app's. */
 export const photos: StoreInput = {
   provider: "app",
-  maxSize: "20 MB",
+  maxSize: "10 MB",
   accept: ["image/*"],
 };
 
-// Not in the docs: this file runs only in `readmeExamples.test.ts`, where
-// this mount is the only one with an app store. A real deployment declares
-// its app stores in one mount (the example app's are in `objects.ts`).
+// Not in the docs: this file is deployed with the example but called only
+// by `readmeExamples.test.ts`, where this mount is the only one with an app
+// store. A real deployment declares its app stores in one mount (the
+// example app's are in `objects.ts`).
 export const objects = new Objects(components.docs, {
   credentials: internal.readmeExamples.credentials,
   appStorage: internal.appStorage,

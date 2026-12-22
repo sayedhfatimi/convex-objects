@@ -34,7 +34,7 @@ Pass the module as the [`appStorage`](../reference/objects-client.md#appstorage)
 /** Photos in your app's own file storage: the files and their storage ids stay your app's. */
 export const photos: StoreInput = {
   provider: "app",
-  maxSize: "20 MB",
+  maxSize: "10 MB",
   accept: ["image/*"],
 };
 ```
@@ -66,7 +66,7 @@ Uploads work as on a `convex` store ([Convex file storage](convex-storage.md#the
 
 ## Register a file your code stored
 
-[`register`](../reference/register.md#register) registers one file that is already in your app's storage, under its storage id, as a `ready` object. Call it where your code stores the file, so the id is one it just got from `ctx.storage.store`, never a caller's argument. Here an action stores the bytes and a mutation registers them, in one transaction with the app's own row for the file:
+[`register`](../reference/register.md#register) registers one file that is already in your app's storage, under its storage id, as a `ready` object. Call it where your code stores the file, so the id is one it just got from `ctx.storage.store`, never a caller's argument. Here an action stores the bytes and a mutation registers them, in one transaction with the app's own row for the file. Bytes passed as a function's argument are bounded by Convex's limit on argument size, which is why the store's `maxSize` above is 10 MB; for larger files, use an upload.
 
 ```ts
 /** Takes a photo's bytes and stores them itself, so the storage id it registers is never a caller's. */
