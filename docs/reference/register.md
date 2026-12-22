@@ -299,7 +299,7 @@ Register a file that is already in your app's own Convex storage, under its stor
 - `is not supported by this store`: `store` is not an `app` store. The code is `CAPABILITY`, with `data.capability` `register`.
 - `expiresAt must be a finite time`: `expiresAt` is `NaN` or infinite. A plain `Error`; the message reads `expiresAt must be a finite time (ms since the epoch), got <value>`.
 - `no file with id `: `key` names no file in the app's storage. The code is `NOT_FOUND`; the message reads `no file with id <key> in the app's storage`.
-- `is already registered in an app store`: an object in this or another app store, or an open replacement or cleanup, holds the file. The code is `KEY_TAKEN`.
+- `is already registered in an app store`: an object in this or another app store, or an open replacement or cleanup, holds the file, or `store` is [`immutable`](stores.md#storesimmutable) and an object of it held the file before (its tombstone is still kept). The code is `KEY_TAKEN`.
 - `bytes is over store "`: the file is over the store's `maxSize`. The code is `TOO_LARGE`.
 - `" does not accept`: the file's type is outside the store's `accept`. The code is `TYPE_REFUSED`.
 - `an upload needs a declared content type`: the file has no valid content type and the store has `accept`. The code is `TYPE_REFUSED`.
@@ -308,7 +308,7 @@ Register a file that is already in your app's own Convex storage, under its stor
 **Behaviour:**
 
 - The object is `ready` at once, with `origin: "adopted"`: its `size`, `etag` (the file's `sha256`) and `contentType` are the file's own, and `readyAt` is the file's creation time. No `onUploaded` runs, and the store's `expireAfter` does not apply: only `expiresAt` expires it.
-- Everything is checked before anything is written, and a refusal never deletes the file: an unknown store (`NOT_FOUND`), a store that is not an `app` store (`CAPABILITY`, capability `register`), a bad `expiresAt`, a storage id that names no file (`NOT_FOUND`), a file another object already holds (`KEY_TAKEN`), a file over the store's `maxSize` (`TOO_LARGE`) or of a type outside its `accept` (`TYPE_REFUSED`), and a quota that would be passed (`QUOTA`).
+- Everything is checked before anything is written, and a refusal never deletes the file: an unknown store (`NOT_FOUND`), a store that is not an `app` store (`CAPABILITY`, capability `register`), a bad `expiresAt`, a storage id that names no file (`NOT_FOUND`), a file another object already holds, or on an `immutable` store held before (`KEY_TAKEN`), a file over the store's `maxSize` (`TOO_LARGE`) or of a type outside its `accept` (`TYPE_REFUSED`), and a quota that would be passed (`QUOTA`).
 - Registering a storage id claims that file for the owner you name: the component can't tell whose file an id is. Take the id from a file your own code just stored, never from a client's arguments.
 
 **See also:** [`forget`](#forget), [`adopt`](jobs.md#adopt), [`completeUpload`](uploads.md#completeupload).
@@ -337,12 +337,12 @@ Let the register go of an object without touching its file. It works from a muta
 
 **Behaviour:**
 
-- A `ready` object becomes a tombstone (`deleted`) at once, with `forgotten: true` ([`ObjectInfo`](types.md#objectinfo)), kept for the store's [`tombstoneRetention`](stores.md#storestombstoneretention). Its quota share is released, strays included. `forget` itself deletes nothing of the object's own file, and no [`onDeleted`](hooks.md#ondeleted) runs. On an `app` or S3 store the file stays where it is, and `register` or an adoption may register it again.
+- A `ready` object becomes a tombstone (`deleted`) at once, with `forgotten: true` ([`ObjectInfo`](types.md#objectinfo)), kept for the store's [`tombstoneRetention`](stores.md#storestombstoneretention). Its quota share is released, strays included. `forget` itself deletes nothing of the object's own file, and no [`onDeleted`](hooks.md#ondeleted) runs. On an `app` or S3 store the file stays where it is, and `register` or an adoption may register it again, except on an `immutable` store (below).
 - Strays the object already owed are still cleaned: a previous version a verified `replace` queued for deletion is deleted as it would have been.
 - On a `convex` store the file stays in the component's own storage, which no object holds any more. The component's orphan sweep deletes it if it has not checked the file yet (as for any file stored less than the longest `pendingTtl` plus `uploadTtl` of your Convex stores, plus an hour, ago); a file the sweep already checked stays there for good. Either way nothing can register it again: a `convex` store can't be listed, so it can't be adopted. Use `delete` there unless you mean to drop the file.
 - An object already `deleted` is left alone, and a retried `forget` is harmless.
 - A `failed` object whose cleanup has run becomes a tombstone too: it released its quota when it failed, so nothing more is released. Strays the object holds stay owed and are still cleaned.
-- Its key is free again once it is a tombstone. On an `immutable` store whose keys your app chooses (an S3 store), the key stays taken after the tombstone is purged, as after a delete. A storage id (a `convex` or `app` store) is never reused by Convex, so only the same file can take it again: on an `app` store, by `register` or an adoption.
+- Its key is free again once it is a tombstone, except on an `immutable` store. On an `immutable` store whose keys your app chooses (an S3 store), the key stays taken, after the tombstone is purged too, as after a delete. A storage id (a `convex` or `app` store) is never reused by Convex, so only the same file can take it again: on an `app` store, by `register`, [`completeUpload`](uploads.md#completeupload) or an adoption. On an `immutable` `app` store none of them takes it while its tombstone is kept (the store's `tombstoneRetention`): `register` and `completeUpload` throw `KEY_TAKEN`, and an adoption skips it.
 
 **See also:** [`delete`](#delete), [`register`](#register).
 

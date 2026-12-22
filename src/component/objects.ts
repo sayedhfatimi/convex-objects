@@ -28,7 +28,7 @@ import {
 import { appContext, configForRow, recordConfig, storeOf } from "./config.js";
 import { scrubError, secretsOf } from "./credentials.js";
 import { enqueueClean } from "./deletes.js";
-import { keyHeldInFiles, resolveRef } from "./queries.js";
+import { assertAppFileFree, resolveRef } from "./queries.js";
 import { refuseWhileRetyping } from "./uploadChecks.js";
 import { reserve } from "./usage.js";
 import { adapterContext, RETRY, verifyPool } from "./verify.js";
@@ -39,10 +39,13 @@ import { adapterContext, RETRY, verifyPool } from "./verify.js";
  * and creation time the file's own. Everything is checked before anything is
  * written, in this order: the store (`NOT_FOUND`), that it is an `app` store
  * (`CAPABILITY register`), `expiresAt`, that the file exists (`NOT_FOUND`),
- * that no app store holds its id (`KEY_TAKEN`), its size (`TOO_LARGE`), its
- * type as verification judges a stored one (`TYPE_REFUSED`: `accept` applies
- * to a valid type, a file with none or a malformed one counts as typeless),
- * then the quota (`QUOTA`). A refusal never deletes the file. No
+ * that it is free as adoption judges it (`KEY_TAKEN`, `assertAppFileFree`:
+ * no app store holds its id, and on an `immutable` store no row of the
+ * store, a tombstone included, is at it, nor was it retired), its size
+ * (`TOO_LARGE`), its type as verification judges a stored one
+ * (`TYPE_REFUSED`: `accept` applies to a valid type, a file with none or a
+ * malformed one counts as typeless), then the quota (`QUOTA`). A refusal
+ * never deletes the file. No
  * `onUploaded` runs and `expireAfter` doesn't apply: only `expiresAt` expires it.
  */
 export const register = mutation({
@@ -73,12 +76,7 @@ export const register = mutation({
         `no file with id ${key} in the app's storage`,
       );
     }
-    if (await keyHeldInFiles(ctx, store, key)) {
-      throw new ObjectsError(
-        "KEY_TAKEN",
-        `the app's file ${key} is already registered in an app store`,
-      );
-    }
+    await assertAppFileFree(ctx, store, key);
     checkSize(store, meta.size);
     const stored =
       meta.contentType !== undefined && validContentType(meta.contentType)

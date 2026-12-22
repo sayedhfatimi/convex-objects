@@ -41,9 +41,14 @@ import {
   storeOf,
 } from "./config.js";
 import { sweepConvexWrites } from "./orphans.js";
-import { keyHeld, keyHeldInFiles, resolveRef, rowsAtKey } from "./queries.js";
+import {
+  assertAppFileFree,
+  immutableKeyTaken,
+  keyHeld,
+  resolveRef,
+  rowsAtKey,
+} from "./queries.js";
 import { openReplacement } from "./replace.js";
-import { isRetired } from "./retired.js";
 import { partPlan, type Signer, signer, signParts } from "./uploadChecks.js";
 import { reserve } from "./usage.js";
 import { awaited, type CompletedParts, enqueueVerify } from "./verify.js";
@@ -71,8 +76,7 @@ async function checkAppKey(
   // never changes under its URL. An open replacement's key is held as a
   // live row's is.
   const taken =
-    (store.config.immutable &&
-      (rows.length > 0 || (await isRetired(ctx, store.name, key)))) ||
+    (await immutableKeyTaken(ctx, store, key, rows)) ||
     (await keyHeld(ctx, store.name, key));
   if (taken) {
     throw new ObjectsError(
@@ -765,11 +769,6 @@ async function checkAppFile(
       `the app's file ${storageId} was stored before upload ${row._id} was created`,
     );
   }
-  if (await keyHeldInFiles(ctx, store, storageId)) {
-    throw new ObjectsError(
-      "KEY_TAKEN",
-      `the app's file ${storageId} is already registered in an app store`,
-    );
-  }
+  await assertAppFileFree(ctx, store, storageId);
   return storageId;
 }

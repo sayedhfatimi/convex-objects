@@ -249,7 +249,7 @@ Report uploads sent, so the component verifies them. It works from a mutation (a
 - `no file with id `: on an `app` store, `storageId` names no file in your app's storage. The code is `NOT_FOUND`; the message reads `no file with id <storageId> in the app's storage`.
 - `was stored before upload`: the file was stored before the upload was created, so it can't be this upload's. The code is `KEY_INVALID`.
 - `is already registered in store`: on a `convex` store, another object, in any `convex` store, already holds the file. The code is `KEY_TAKEN`.
-- `is already registered in an app store`: on an `app` store, another object, in any `app` store, already holds the file. The code is `KEY_TAKEN`.
+- `is already registered in an app store`: on an `app` store, another object, in any `app` store, already holds the file, or the store is [`immutable`](stores.md#storesimmutable) and an object of it held the file before (its tombstone is still kept). The code is `KEY_TAKEN`.
 
 **Behaviour:**
 

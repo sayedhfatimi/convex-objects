@@ -28,6 +28,7 @@ import {
   type NamedStore,
   storeOf,
 } from "./config.js";
+import { isRetired } from "./retired.js";
 import { usageOf } from "./usage.js";
 
 export const ping = query({
@@ -147,6 +148,45 @@ export async function keyHeldInFiles(
   except?: Id<"objects">,
 ): Promise<boolean> {
   return await keyHeldIn(ctx, await appKeySpace(ctx, store), key, except);
+}
+
+/**
+ * Whether an `immutable` store keeps `key` taken for good: a row of any
+ * status is at it in the store (`rows`, read here when not given), or it was
+ * retired once none was left (`retiredKeys`). Never on any other store.
+ */
+export async function immutableKeyTaken(
+  ctx: Pick<QueryCtx, "db">,
+  store: Pick<NamedStore, "name" | "config">,
+  key: string,
+  rows?: readonly Doc<"objects">[],
+): Promise<boolean> {
+  if (!store.config.immutable) return false;
+  const at = rows ?? (await rowsAtKey(ctx, store.name, key));
+  return at.length > 0 || (await isRetired(ctx, store.name, key));
+}
+
+/**
+ * Refuses, with `KEY_TAKEN`, to register the app's file `key` in the app
+ * store `store` (`register`, `completeUpload`) when adoption would skip it
+ * as held: another object of any app store holds it (`keyHeldInFiles`), or
+ * the store is `immutable` and one of its objects ever held it
+ * (`immutableKeyTaken`).
+ */
+export async function assertAppFileFree(
+  ctx: Pick<QueryCtx, "db">,
+  store: Pick<NamedStore, "name" | "config">,
+  key: string,
+): Promise<void> {
+  if (
+    (await keyHeldInFiles(ctx, store, key)) ||
+    (await immutableKeyTaken(ctx, store, key))
+  ) {
+    throw new ObjectsError(
+      "KEY_TAKEN",
+      `the app's file ${key} is already registered in an app store`,
+    );
+  }
 }
 
 /**
