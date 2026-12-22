@@ -207,8 +207,10 @@ immutable?: boolean;
 Whether the store's objects never change under their key, for files a CDN caches for good.
 
 - Default `false`.
-- When `true`, a key is taken once anything registered it, a tombstone or a failed upload included (`KEY_TAKEN`); `replace`, a `put` to a registered key and a content-type change through `updateMetadata` throw `IMMUTABLE`.
-- On a store whose keys your app chooses (an S3 store) the key stays taken for good, after those rows are purged too. On Convex storage (`convex` and `app` stores) it stays taken while a row is kept at it, a tombstone included; once the last is purged, only the same file can be registered again, since Convex never reuses a storage id and a stored file never changes.
+- When `true`, `replace`, a `put` to a registered key and a content-type change through `updateMetadata` throw `IMMUTABLE`, and a key once registered is kept from reuse (`KEY_TAKEN`):
+  - On a store whose keys your app chooses (an S3 store), for good once anything registered it, a tombstone or a failed upload included, and after their rows are purged.
+  - On an `app` store, while a row is kept at it, a tombstone included. Once the last is purged, only the same file can be registered again: Convex never reuses a storage id, and a stored file never changes.
+  - On a `convex` store, Convex never reuses a storage id, so a key only ever names the same file.
 
 ## `stores.quota`
 
@@ -238,7 +240,7 @@ tombstoneRetention?: Duration;
 How long a deleted object's tombstone (and a failed upload, once its stray bytes are cleaned up) stays listable before it is purged.
 
 - Default `"30d"`.
-- On an [`immutable`](#storesimmutable) store a purged row's key stays taken.
+- On an [`immutable`](#storesimmutable) store whose keys your app chooses (an S3 store) a purged row's key stays taken; on Convex storage only the same file can take it again ([`stores.immutable`](#storesimmutable)).
 
 **See also:** [Deletes and tombstones](../housekeeping.md#deletes-and-tombstones).
 
