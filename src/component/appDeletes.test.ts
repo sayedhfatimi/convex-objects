@@ -450,6 +450,46 @@ describe("completeUpload completes only an upload", () => {
     expect(await appFileIds(h)).toContain(victim);
   });
 
+  test("a put's replacement of an S3 key a crashed action left can't be completed by a caller, and the sweep still settles it", async () => {
+    const h = setup({ files: { ...minio, pendingTtl: "1h" } });
+    const { id } = await h.ready(
+      { key: "a.txt", contentType: "text/plain" },
+      "old!",
+    );
+    // The put's action dies once its bytes are written, before it settles.
+    vi.spyOn(
+      serverModule.settlePut as unknown as { _handler: () => unknown },
+      "_handler",
+    ).mockRejectedValue(new Error("the action died"));
+    await expect(
+      h.t.action((ctx) =>
+        h.objects.put(ctx, {
+          store: "files",
+          key: "a.txt",
+          owner: "user_1",
+          contentType: "text/plain",
+          body: "hello",
+        }),
+      ),
+    ).rejects.toThrow();
+    vi.restoreAllMocks();
+    const row = await h.row(id);
+    const replacing = (r: Row | null) => r?.replacing as Row | undefined;
+    expect(row).toMatchObject({
+      status: "replacing",
+      replacing: { key: "a.txt" },
+    });
+    expect(replacing(row)?.completedBy).toBeUndefined();
+    await expect(
+      h.t.run((ctx) => h.objects.completeUpload(ctx, { id })),
+    ).rejects.toMatchObject(refused(id));
+    expect(replacing(await h.row(id))?.completedBy).toBeUndefined();
+    await h.advance(2 * HOUR);
+    const settled = await h.row(id);
+    expect(settled).toMatchObject({ status: "ready", key: "a.txt", size: 5 });
+    expect(settled?.replacing).toBeUndefined();
+  });
+
   test.each(["copy", "url"] as const)(
     "a %s's pending destination is refused",
     async (origin) => {
