@@ -261,6 +261,8 @@ export async function openReplacement(
         : {}),
       ...(key === undefined ? {} : { key }),
       ...(expiresAt === undefined ? {} : { expiresAt }),
+      // The component's own write: `completeUpload` refuses it.
+      ...(mode === "server" ? { server: true as const } : {}),
     },
   });
   await syncStrayKeys(ctx, row._id);

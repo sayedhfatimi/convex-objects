@@ -99,6 +99,12 @@ export default defineSchema({
          * app's, so the component never deletes it (`namedByCaller`).
          */
         callerNamed: v.optional(v.literal(true)),
+        /**
+         * Opened by a server-side `put` (`openReplacement`'s `server` mode):
+         * the component writes it and settles it (`settlePut`, `failPut`, or
+         * the sweep should its action die), so `completeUpload` refuses it.
+         */
+        server: v.optional(v.literal(true)),
       }),
     ),
     /**

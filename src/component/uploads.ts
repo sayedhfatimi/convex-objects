@@ -624,14 +624,17 @@ export const complete = mutation({
       const id = ctx.db.normalizeId("objects", raw);
       const row = id === null ? null : await ctx.db.get(id);
       const upload = row === null ? null : awaited(row);
-      // A pending row a server write, copy or URL transfer opened awaits
-      // the component's own write, never a caller's: on an app store, a
-      // storage id named for it would be taken for a file the component
-      // wrote, and deleted with it.
+      // A pending row a server write, copy or URL transfer opened, or a
+      // replacement a server write opened, awaits the component's own
+      // write, never a caller's: on Convex storage, a storage id named for
+      // it would be taken for a file the component wrote, and deleted with
+      // it.
       if (
         row === null ||
         upload === null ||
-        (!upload.replacement && row.origin !== "upload")
+        (upload.replacement
+          ? row.replacing?.server === true
+          : row.origin !== "upload")
       ) {
         throw new ObjectsError(
           "NOT_FOUND",
