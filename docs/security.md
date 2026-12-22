@@ -155,7 +155,7 @@ Run the action once by hand after deploying, so the cache exists before the firs
 ## What stays your app's job
 
 - **Which file an `app` upload names.** The `storageId` passed to `completeUpload` comes from the caller: see the warning below.
-- **Files left in your app's storage.** Failed and abandoned uploads on `app` stores leave their files, which the component never deletes: [Files left for you to clean up](get-started/app-storage.md#files-left-for-you-to-clean-up).
+- **Files left in your app's storage.** On `app` stores, an upload a caller completed with `completeUpload` that then failed, or was deleted before it was verified, leaves its file, and so does an abandoned upload (a file `POST`ed and never reported); the component never deletes those: [Files left for you to clean up](get-started/app-storage.md#files-left-for-you-to-clean-up). A failed `put`, copy or URL transfer's file is the component's own write, and is deleted.
 - **Who may do what.** The component can't see who is calling. Your functions authorise each caller and derive `owner` and `tenant` from `ctx.auth` or your own records, never from arguments, before calling the component.
 - **The bucket's own settings**: keeping it private, its CORS rule, its key's scope, lifecycle rules, Object Lock. The component never changes a bucket; the [bucket check](bucket-check.md) reads what it can.
 - **URLs from users.** The URL guard checks addresses written literally, not names that resolve to private addresses; check user-supplied URLs against your own rules.

@@ -319,6 +319,15 @@ describe("README and topic-page samples", () => {
         contentType: "text/plain",
       }),
     ).rejects.toThrow(/does not accept/);
+    // Over the store's 10 MB, under Convex's limit on an argument's size.
+    await expect(
+      ann.action(api.readmeExamples.uploadPhoto, {
+        bytes: new Uint8Array(10_000_001).buffer,
+        contentType: "image/png",
+      }),
+    ).rejects.toThrow(
+      /10000001 bytes is over store "photos"'s limit of 10000000/,
+    );
     const files = await t.run((ctx) =>
       ctx.db.system.query("_storage").collect(),
     );
