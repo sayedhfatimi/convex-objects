@@ -247,6 +247,43 @@ describe("forget on an app store", () => {
     expect(await usage(h)).toHaveLength(2);
   });
 
+  test("on an immutable app store the key stays taken: register and completeUpload refuse it", async () => {
+    const h = setup({ files: { ...app.files, immutable: true } });
+    const upload = await createIn(h, "files");
+    const { id, key } = await registered(h);
+    await forget(h, id);
+    await expect(
+      h.t.run((ctx) =>
+        h.objects.register(ctx, { store: "files", key, owner: "user_2" }),
+      ),
+    ).rejects.toMatchObject({
+      data: {
+        code: "KEY_TAKEN",
+        message: `the app's file ${key} is already registered in an app store`,
+      },
+    });
+    await expect(complete(h, upload.id, key)).rejects.toMatchObject({
+      data: {
+        code: "KEY_TAKEN",
+        message: `the app's file ${key} is already registered in an app store`,
+      },
+    });
+    expect(await h.row(upload.id)).toMatchObject({ status: "pending" });
+    expect((await h.rows("objects")).filter((r) => r.key === key)).toEqual([
+      expect.objectContaining({ _id: id, status: "deleted" }),
+    ]);
+  });
+
+  test("on an app store that isn't immutable, completeUpload takes a forgotten file", async () => {
+    const h = setup(app);
+    const upload = await createIn(h, "files");
+    const { id, key } = await registered(h);
+    await forget(h, id);
+    await complete(h, upload.id, key);
+    await h.settle();
+    expect(await h.row(upload.id)).toMatchObject({ status: "ready", key });
+  });
+
   test("a forgotten file is adopted again by the next adopt", async () => {
     const h = setup(app);
     const { id, key } = await registered(h);

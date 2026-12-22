@@ -28,8 +28,13 @@ import {
   storeOf,
 } from "../config.js";
 import { scrubError, secretsOf } from "../credentials.js";
-import { appKeySpace, keyHeldIn, LIVE, rowsAtKey } from "../queries.js";
-import { isRetired } from "../retired.js";
+import {
+  appKeySpace,
+  immutableKeyTaken,
+  keyHeldIn,
+  LIVE,
+  rowsAtKey,
+} from "../queries.js";
 import { adjust } from "../usage.js";
 import { adapterContext, RETRY } from "../verify.js";
 import { createJob, failJob, jobConfig, transferPool } from "./jobs.js";
@@ -425,12 +430,7 @@ async function keyState(
   if (space.openSince !== undefined && lastModified >= space.openSince) {
     return "held";
   }
-  if (
-    store.config.immutable &&
-    (rows.length > 0 || (await isRetired(ctx, store.name, key)))
-  ) {
-    return "held";
-  }
+  if (await immutableKeyTaken(ctx, store, key, rows)) return "held";
   if (await cleanedSince(ctx, space.stores, key, listedAt)) return "held";
   if (await keyHeldIn(ctx, space.stores, key)) return "held";
   return "free";
