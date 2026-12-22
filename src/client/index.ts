@@ -809,8 +809,12 @@ export class Objects {
    * Reports uploads as sent: the component verifies each on the provider (it
    * exists, fits `maxSize`, has the declared type), then marks it `ready`
    * and runs `onUploaded`, or deletes the bytes and marks it `failed` with
-   * the reason. Every id must be `pending` (`NOT_FOUND` otherwise). One
-   * mutation takes at most 500 ids; from an action a longer list is split.
+   * the reason. On an `app` store the file a caller named is kept: its
+   * `failure` ends `; the file <storageId> was left in the app's storage`.
+   * Every id must await a caller's upload or replacement (`NOT_FOUND`
+   * otherwise, as for one a server-side `put`, a copy or a URL transfer is
+   * writing). One mutation takes at most 500 ids; from an action a longer
+   * list is split.
    */
   async completeUpload(
     ctx: RunMutationCtx,
