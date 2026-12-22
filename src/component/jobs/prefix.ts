@@ -13,7 +13,12 @@ import {
   mutation,
   type QueryCtx,
 } from "../_generated/server.js";
-import { configForRow, recordConfig, storeOf } from "../config.js";
+import {
+  assertWholeStore,
+  configForRow,
+  recordConfig,
+  storeOf,
+} from "../config.js";
 import { scrubError, secretsOf } from "../credentials.js";
 import {
   cleanupPool,
@@ -100,7 +105,13 @@ export const deletePrefix = mutation({
   returns: v.string(),
   handler: async (ctx, { config, store: name, prefix, tenant }) => {
     await recordConfig(ctx, config);
-    assertPrefix(storeOf(config, name), prefix);
+    const store = storeOf(config, name);
+    assertPrefix(store, prefix);
+    assertWholeStore(
+      store,
+      prefix,
+      "deletePrefix takes only the empty prefix, every object",
+    );
     const params: PrefixParams = {
       store: name,
       prefix,

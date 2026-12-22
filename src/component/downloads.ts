@@ -159,6 +159,12 @@ async function signerFor(
   if (prefetched !== undefined) {
     return async (key) => prefetched.get(key) ?? null;
   }
+  if (filesOf(store.config) === "app") {
+    // Never signed with credentials: its links are the app's own URLs.
+    throw new Error(
+      `store "${store.name}" is on the app's storage: its links are read ahead, and none were`,
+    );
+  }
   const ttl = linkExpires(o.ttl ?? store.config.linkTtl, store.caps.maxLinkTtl);
   if (filesOf(store.config) === "component") {
     return async (key) => {
@@ -260,13 +266,12 @@ async function linksFor(
   const signedAt = signingTime(o.at, Date.now());
   const rows: (Doc<"objects"> | null)[] = [];
   for (const ref of refs) rows.push(await resolveRef(ctx, ref));
-  const prefetched = await appLinks(ctx, config, rows);
+  // Every refusal before any app storage is asked for a URL.
   const stores = new Map<string, NamedStore>();
-  const signers = new Map<string, Promise<Sign>>();
-  const links: (string | null)[] = [];
+  const asked: (ReturnType<typeof overridesFor> | null)[] = [];
   for (const row of rows) {
     if (row === null || !config.stores[row.store]) {
-      links.push(null);
+      asked.push(null);
       continue;
     }
     let store = stores.get(row.store);
@@ -274,7 +279,23 @@ async function linksFor(
       store = storeOf(config, row.store);
       stores.set(row.store, store);
     }
-    const overrides = overridesFor(store, row, o);
+    asked.push(overridesFor(store, row, o));
+  }
+  const prefetched = await appLinks(ctx, config, rows);
+  const signers = new Map<string, Promise<Sign>>();
+  const links: (string | null)[] = [];
+  for (const [i, row] of rows.entries()) {
+    const overrides = asked[i];
+    const store = row === null ? undefined : stores.get(row.store);
+    if (
+      row === null ||
+      store === undefined ||
+      overrides === null ||
+      overrides === undefined
+    ) {
+      links.push(null);
+      continue;
+    }
     if (!SERVED.has(row.status) || row.key === undefined) {
       links.push(null);
       continue;

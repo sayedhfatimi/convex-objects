@@ -61,6 +61,11 @@ describe("an app store", () => {
     const own = await h.t.run((ctx) => ctx.storage.getUrl(storageId));
     expect(own).toEqual(expect.any(String));
     expect(await h.t.run((ctx) => h.objects.downloadUrl(ctx, id))).toBe(own);
+    // A ttl is refused before the app's storage is asked for any URL.
+    const fileUrls = vi.spyOn(
+      appStorageModule.fileUrls as unknown as { _handler: () => unknown },
+      "_handler",
+    );
     await expect(
       h.t.run((ctx) => h.objects.downloadUrl(ctx, id, { ttl: 60 })),
     ).rejects.toMatchObject({
@@ -71,6 +76,7 @@ describe("an app store", () => {
     ).rejects.toMatchObject({
       data: { code: "CAPABILITY", capability: "expiringLinks" },
     });
+    expect(fileUrls).not.toHaveBeenCalled();
   });
 
   test("downloadUrls over mixed refs reads each app store's links with one fileUrls call", async () => {

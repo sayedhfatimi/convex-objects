@@ -251,6 +251,60 @@ describe("a destination app store", () => {
   });
 });
 
+describe("a prefix job on an app store", () => {
+  test("refuses a non-empty prefix at the call, KEY_INVALID, with no job; the empty prefix is the whole store", async () => {
+    const h = stores();
+    const { id, storageId } = await readyIn(h, "files", "hello");
+    const prefix = storageId.slice(0, 3);
+    const refused = (use: string) => ({
+      data: {
+        code: "KEY_INVALID",
+        message: `invalid prefix: store "files" is on the app's storage, which has no key prefixes: ${use}`,
+      },
+    });
+    await expect(
+      h.t.run((ctx) => h.objects.deletePrefix(ctx, { store: "files", prefix })),
+    ).rejects.toMatchObject(
+      refused("deletePrefix takes only the empty prefix, every object"),
+    );
+    await expect(
+      h.t.run((ctx) =>
+        h.objects.copy(ctx, {
+          from: { store: "files", prefix },
+          to: { store: "other" },
+        }),
+      ),
+    ).rejects.toMatchObject(
+      refused("a prefix copy takes only the empty prefix, every object"),
+    );
+    await expect(
+      h.t.run((ctx) =>
+        h.objects.move(ctx, {
+          from: { store: "files", prefix },
+          to: { store: "bucket", keyPrefix: "moved/" },
+        }),
+      ),
+    ).rejects.toMatchObject(
+      refused("a prefix move takes only the empty prefix, every object"),
+    );
+    expect(await h.rows("jobs")).toEqual([]);
+    expect(await h.row(id)).toMatchObject({ status: "ready", key: storageId });
+    // The empty prefix copies every object.
+    await h.t.run((ctx) =>
+      h.objects.copy(ctx, {
+        from: { store: "files", prefix: "" },
+        to: { store: "other" },
+      }),
+    );
+    await h.settle();
+    expect(
+      (await h.rows("objects")).filter(
+        (r) => r.store === "other" && r.status === "ready",
+      ),
+    ).toHaveLength(1);
+  });
+});
+
 describe("URL transfers and put", () => {
   /** Serves `url` as the bytes `body` (typed text/plain), and Convex storage. */
   const serving = (h: Harness, url: string, body: string) =>
