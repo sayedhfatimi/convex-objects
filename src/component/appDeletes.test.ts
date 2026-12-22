@@ -185,6 +185,21 @@ describe("an app store keeps a file a caller named and nobody verified", () => {
     expect(script.deleted).toMatchObject([{ id, key: old }]);
   });
 
+  test("a sweep that finds invalid bytes at a key a caller named leaves the file", async () => {
+    const h = setup({ files: { ...app, maxSize: 4, pendingTtl: "1h" } });
+    const asked = deletesAsked();
+    const { id } = await createIn(h, "files", 4);
+    const file = await storeInApp(h, "hello");
+    // An upload holding a caller's key that nobody is verifying: the sweep
+    // verifies it (no public call leaves a row so; the sweep must still
+    // keep the file).
+    await h.inComponent((ctx) => ctx.db.patch(id, { key: file }));
+    await h.advance(2 * HOUR);
+    expect(await h.row(id)).toBeNull();
+    expect(await appFileIds(h)).toEqual([file]);
+    expect(asked()).toEqual([]);
+  });
+
   test("a pending upload expiring with no key deletes nothing", async () => {
     const h = setup({ files: { ...app, pendingTtl: "1h" } });
     const seeded = await storeInApp(h, "nobody's");
@@ -382,6 +397,119 @@ describe("an app store deletes what it registered or wrote, and nothing else", (
     await h.settle();
     expect(written.length).toBeGreaterThan(0);
     expect(await appFileIds(h)).toEqual([seeded]);
+  });
+});
+
+/** completeUpload's refusal of a row that awaits no caller's upload. */
+const refused = (id: string) => ({
+  data: {
+    code: "NOT_FOUND",
+    message: `no pending upload or replacement with id ${id}`,
+  },
+});
+
+describe("completeUpload completes only an upload", () => {
+  test("a put in flight on an app store can't be completed with another file's id, which is never deleted", async () => {
+    const h = setup({ files: { ...app, accept: ["text/plain"] } });
+    let reached!: () => void;
+    const atPost = new Promise<void>((r) => {
+      reached = r;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    serveConvexStorage(h, {
+      posted: async () => {
+        reached();
+        await gate;
+      },
+    });
+    const put = h.t.action((ctx) =>
+      h.objects.put(ctx, {
+        store: "files",
+        owner: "user_1",
+        contentType: "text/plain",
+        body: "hello",
+      }),
+    );
+    await atPost;
+    // Another feature's file, stored after the put's row was created.
+    const victim = await storeInApp(h, "someone else's", "image/png");
+    const [row] = (await h.rows("objects")) as Row[];
+    const id = row?._id as string;
+    expect(row).toMatchObject({ status: "pending", origin: "put" });
+    await expect(complete(h, id as ObjectId, victim)).rejects.toMatchObject(
+      refused(id),
+    );
+    release();
+    await put;
+    await h.settle();
+    expect(await h.row(id)).toMatchObject({ status: "ready" });
+    expect((await h.row(id))?.key).not.toBe(victim);
+    expect(await appFileIds(h)).toContain(victim);
+  });
+
+  test.each(["copy", "url"] as const)(
+    "a %s's pending destination is refused",
+    async (origin) => {
+      const h = setup({ files: minio });
+      const { id } = await createIn(h, "files", 5);
+      // As a transfer registers its destination: held by the job.
+      await h.inComponent((ctx) =>
+        ctx.db.patch(id, { origin, completedBy: "app" }),
+      );
+      await expect(
+        h.t.run((ctx) => h.objects.completeUpload(ctx, { id })),
+      ).rejects.toMatchObject(refused(id));
+    },
+  );
+});
+
+describe.each([
+  { kind: "an S3 store", files: minio },
+  { kind: "a Convex store", files: { provider: "convex" as const } },
+  { kind: "an app store", files: app },
+])("on $kind, a put a crashed action left", ({ files }) => {
+  test("can't be completed by a caller, and the sweep still settles it", async () => {
+    const h = setup({ files: { ...files, pendingTtl: "1h" } });
+    const s3 = files.provider === "minio";
+    if (!s3) serveConvexStorage(h);
+    // The put's action dies once its bytes are written, before it settles.
+    vi.spyOn(
+      serverModule.settlePut as unknown as { _handler: () => unknown },
+      "_handler",
+    ).mockRejectedValue(new Error("the action died"));
+    await expect(
+      h.t.action((ctx) =>
+        h.objects.put(ctx, {
+          store: "files",
+          owner: "user_1",
+          contentType: "text/plain",
+          body: "hello",
+        }),
+      ),
+    ).rejects.toThrow();
+    vi.restoreAllMocks();
+    const [row] = (await h.rows("objects")) as Row[];
+    const id = row?._id as string;
+    expect(row).toMatchObject({ status: "pending", origin: "put" });
+    expect(row?.completedBy).toBeUndefined();
+    const storageId = s3
+      ? undefined
+      : files.provider === "convex"
+        ? await storeInComponent(h, "other")
+        : await storeInApp(h, "other");
+    await expect(
+      h.t.run((ctx) =>
+        h.objects.completeUpload(ctx, {
+          id: id as ObjectId,
+          ...(storageId === undefined ? {} : { storageId }),
+        }),
+      ),
+    ).rejects.toMatchObject(refused(id));
+    await h.advance(2 * HOUR);
+    expect(await h.row(id)).toMatchObject({ status: "ready", key: row?.key });
   });
 });
 

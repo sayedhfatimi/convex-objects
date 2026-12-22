@@ -20,6 +20,10 @@
 - The bucket check on Convex storage (`convex` stores too) reads `cors` as `not applicable: Convex file storage`, with no fix, where it passed with a note to check the rule in a dashboard. A probe file left by a failed delete is named by its storage id, with a fix that says where in the Convex dashboard to delete it, instead of a bucket path and Object Lock advice.
 - New schema fields and an index, written only by the features above: `forgotten` on objects, `replacing.callerNamed`, `phase` on jobs, `appStorage` in a store's recorded config, and the index `by_store_replacing_started` on `objects` (one more index entry per write of an object).
 
+### Fixed
+
+- `completeUpload` refuses an object that a server-side `put`, a copy or move, or a URL transfer opened, on every store: it throws `no pending upload or replacement with id <id>` (`NOT_FOUND`), as for an object awaiting no upload. Until now a `put`'s `pending` row (while its write was in flight, or after its action crashed) could be completed by a caller. On an S3 store that only reported the put's own key early, but on Convex storage the caller's `storageId` replaced the put's key: any newer file no object held (on a `convex` store, another upload's file not yet reported; on an `app` store, any file of your app's), which the component then took for a file the put wrote, so the put's failure or a delete deleted it. A copy's or URL transfer's destination was already left alone (the call did nothing); it is now refused the same way. A put whose action crashed is still settled by the sweep.
+
 ### Notes
 
 - **On an `app` store, `completeUpload`'s `storageId` comes from the caller.** The component checks that the file exists, was stored after the upload was created, and that no object holds it, but your app's storage also holds files your other code stored: a caller who completes their own upload with the id of a newer file that no object holds claims it, and could later delete it. Where your own code stored the file, call `register` with the id `ctx.storage.store` returned.
