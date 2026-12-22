@@ -319,7 +319,7 @@ Register a file that is already in your app's own Convex storage, under its stor
 forget(ctx: MutationCtx | ActionCtx, ref: ObjectRef): Promise<void>;
 ```
 
-Let the register go of an object without touching its file. It works from a mutation or an action, on every store.
+Let the register go of an object without touching its file. It works from a mutation or an action, on every store, and is meant for `app` and S3 stores: on a `convex` store the file stays in the component's own storage, where nothing can reach it again (see Behaviour).
 
 **Parameters:**
 
@@ -337,10 +337,12 @@ Let the register go of an object without touching its file. It works from a muta
 
 **Behaviour:**
 
-- A `ready` object becomes a tombstone (`deleted`) at once, with `forgotten: true` ([`ObjectInfo`](types.md#objectinfo)), kept for the store's [`tombstoneRetention`](stores.md#storestombstoneretention). Its quota share is released, strays included. Nothing is deleted at the provider, and no [`onDeleted`](hooks.md#ondeleted) runs: the bytes are still there, and an adoption may register them again.
+- A `ready` object becomes a tombstone (`deleted`) at once, with `forgotten: true` ([`ObjectInfo`](types.md#objectinfo)), kept for the store's [`tombstoneRetention`](stores.md#storestombstoneretention). Its quota share is released, strays included. `forget` itself deletes nothing of the object's own file, and no [`onDeleted`](hooks.md#ondeleted) runs. On an `app` or S3 store the file stays where it is, and `register` or an adoption may register it again.
+- Strays the object already owed are still cleaned: a previous version a verified `replace` queued for deletion is deleted as it would have been.
+- On a `convex` store the file stays in the component's own storage, which no object holds any more. The component's orphan sweep deletes it if it has not checked the file yet (as for any file stored less than the longest `pendingTtl` plus `uploadTtl` of your Convex stores, plus an hour, ago); a file the sweep already checked stays there for good. Either way nothing can register it again: a `convex` store can't be listed, so it can't be adopted. Use `delete` there unless you mean to drop the file.
 - An object already `deleted` is left alone, and a retried `forget` is harmless.
 - A `failed` object whose cleanup has run becomes a tombstone too: it released its quota when it failed, so nothing more is released. Strays the object holds stay owed and are still cleaned.
-- Its key is free again once it is a tombstone, except on an `immutable` store, which keeps it taken.
+- Its key is free again once it is a tombstone. On an `immutable` store whose keys your app chooses (an S3 store), the key stays taken after the tombstone is purged, as after a delete. A storage id (a `convex` or `app` store) is never reused by Convex, so only the same file can take it again: on an `app` store, by `register` or an adoption.
 
 **See also:** [`delete`](#delete), [`register`](#register).
 

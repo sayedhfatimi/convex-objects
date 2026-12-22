@@ -159,7 +159,7 @@ export const forgetPhoto = internalMutation({
 });
 ```
 
-The object becomes a tombstone with `forgotten: true`, its quota share is released, and no [`onDeleted`](../reference/hooks.md#ondeleted) runs, because nothing was deleted. `forget` works on every store.
+The object becomes a tombstone with `forgotten: true`, its quota share is released, and no [`onDeleted`](../reference/hooks.md#ondeleted) runs, because `forget` deletes nothing of its file (strays the object already owed, such as a previous version a verified `replace` queued, are still cleaned). `forget` works on every store, and is meant for `app` and S3 stores: on a component (`convex`) store the file stays in the component's own storage, where the orphan sweep may delete it and nothing can register it again.
 
 ## What the component deletes in your storage
 
