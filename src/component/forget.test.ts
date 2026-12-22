@@ -1,7 +1,13 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../test/app/script.js";
-import { appFiles, storeInApp } from "../../test/appFiles.js";
+import {
+  appFiles,
+  complete,
+  createIn,
+  storeInApp,
+  storeInComponent,
+} from "../../test/appFiles.js";
 import { minio, NOW, type Row, setup } from "../../test/harness.js";
 import { resetAdapters } from "../providers/registry.js";
 
@@ -312,5 +318,44 @@ describe("forget on an app store", () => {
     await h.advance(DAY);
     expect(await appFiles(h)).toHaveLength(1);
     expect(await h.row(id)).toBeNull();
+  });
+});
+
+describe("forget on a Convex store", () => {
+  /** Files can be claimed for at most 1 h 15 min: the orphan sweep's horizon is 2 h 15 min. */
+  const convex = {
+    files: {
+      provider: "convex" as const,
+      pendingTtl: "1h",
+      uploadTtl: "15m",
+      tombstoneRetention: "1d",
+    },
+  };
+  const componentFiles = async (h: Harness) =>
+    (
+      await h.inComponent<Row[]>((ctx) =>
+        ctx.db.system.query("_storage").collect(),
+      )
+    ).map((f) => f._id);
+
+  test("the row becomes a tombstone and nothing is deleted at once; the orphan sweep may delete the file later", async () => {
+    const h = setup(convex);
+    const { id } = await createIn(h, "files", 5);
+    const file = await storeInComponent(h, "hello");
+    await complete(h, id, file);
+    await h.settle();
+    expect(await h.row(id)).toMatchObject({ status: "ready", key: file });
+    await forget(h, id);
+    await h.settle();
+    expect(await h.row(id)).toMatchObject({
+      status: "deleted",
+      forgotten: true,
+    });
+    expect(await componentFiles(h)).toEqual([file]);
+    expect(await h.rows("cleaned")).toEqual([]);
+    // The key is free, and the file is the component's: once it ages past
+    // the horizon the orphan sweep finds nothing holding it.
+    await h.advance(3 * 3_600_000);
+    expect(await componentFiles(h)).toEqual([]);
   });
 });
