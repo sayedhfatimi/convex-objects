@@ -240,7 +240,7 @@ Report uploads sent, so the component verifies them. It works from a mutation (a
 **Errors:**
 
 - `completeUpload takes at most`: from a mutation, `ids` has more than 500 entries. A plain `Error`; call it from an action to split a longer list.
-- `no pending upload or replacement with id`: an id names no object awaiting an upload: unknown, already verified, failed or deleted, or an object a server-side `put`, a copy or move, or a URL transfer is writing. The code is `NOT_FOUND`.
+- `no pending upload or replacement with id`: an id names no object awaiting an upload: unknown, already verified, failed or deleted, or an object a server-side `put`, a copy or move, or a `createFromUrl` is writing. The code is `NOT_FOUND`. An object a `restoreFromUrl` is rewriting is left alone instead: the call returns, does nothing for it and takes no file.
 - `is multipart: complete it with its parts`: a multipart upload was reported without `parts`. A plain `Error`.
 - `is not multipart: it takes no parts`: `parts` was given for a single-`PUT` upload. A plain `Error`.
 - `complete it with its storageId`: an upload to a Convex store was reported without `storageId`. A plain `Error`.

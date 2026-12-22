@@ -812,9 +812,10 @@ export class Objects {
    * the reason. On an `app` store the file a caller named is kept: its
    * `failure` ends `; the file <storageId> was left in the app's storage`.
    * Every id must await a caller's upload or replacement (`NOT_FOUND`
-   * otherwise, as for one a server-side `put`, a copy or a URL transfer is
-   * writing). One mutation takes at most 500 ids; from an action a longer
-   * list is split.
+   * otherwise, as for one a server-side `put`, a copy or move, or a
+   * `createFromUrl` is writing). An object a `restoreFromUrl` is rewriting
+   * is left alone: the call does nothing for it and takes no file. One
+   * mutation takes at most 500 ids; from an action a longer list is split.
    */
   async completeUpload(
     ctx: RunMutationCtx,
