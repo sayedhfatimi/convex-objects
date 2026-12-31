@@ -1,0 +1,50 @@
+{
+  "get-started/README.md": { "title": "Get started", "weight": 10 },
+  "get-started/buckets.md": { "title": "Buckets", "weight": 20 },
+  "get-started/convex-storage.md": {
+    "title": "Convex file storage",
+    "weight": 30
+  },
+  "get-started/app-storage.md": {
+    "title": "Your app's file storage",
+    "weight": 35
+  },
+  "what-your-app-writes.md": { "title": "What your app writes", "weight": 40 },
+  "uploads.md": { "title": "Uploads", "weight": 50 },
+  "downloads.md": { "title": "Downloads", "weight": 60 },
+  "server-side.md": { "title": "Server-side work", "weight": 70 },
+  "copy-and-move.md": { "title": "Copy and move", "weight": 80 },
+  "adoption.md": { "title": "Adoption", "weight": 90 },
+  "bucket-check.md": { "title": "Bucket check", "weight": 100 },
+  "tenants-and-quotas.md": { "title": "Tenants and quotas", "weight": 110 },
+  "housekeeping.md": { "title": "Housekeeping", "weight": 120 },
+  "self-hosting.md": { "title": "Self-hosting", "weight": 130 },
+  "security.md": {
+    "title": "Credentials and the security model",
+    "weight": 140
+  },
+  "verified-live.md": { "title": "Verified live", "weight": 150 },
+  "guides/README.md": { "title": "Guides", "weight": 160 },
+  "guides/profile-pictures.md": { "title": "Profile pictures", "weight": 170 },
+  "guides/video-uploads.md": { "title": "Video uploads", "weight": 180 },
+  "guides/worker-outputs.md": { "title": "Worker outputs", "weight": 190 },
+  "providers/README.md": { "title": "Providers", "weight": 200 },
+  "providers/changing-provider.md": {
+    "title": "Changing provider",
+    "weight": 210
+  },
+  "reference/README.md": { "title": "API reference", "weight": 220 },
+  "reference/objects-client.md": { "title": "Objects client", "weight": 230 },
+  "reference/stores.md": { "title": "Stores", "weight": 240 },
+  "reference/mounting.md": { "title": "Mounting", "weight": 250 },
+  "reference/uploads.md": { "title": "Uploads", "weight": 260 },
+  "reference/downloads.md": { "title": "Downloads", "weight": 270 },
+  "reference/register.md": { "title": "The register", "weight": 280 },
+  "reference/server-side.md": { "title": "Server-side", "weight": 290 },
+  "reference/jobs.md": { "title": "Jobs", "weight": 300 },
+  "reference/check.md": { "title": "Bucket check", "weight": 310 },
+  "reference/hooks.md": { "title": "Hooks and callbacks", "weight": 320 },
+  "reference/react.md": { "title": "React", "weight": 330 },
+  "reference/types.md": { "title": "Types", "weight": 340 },
+  "reference/testing.md": { "title": "Testing", "weight": 350 }
+}
